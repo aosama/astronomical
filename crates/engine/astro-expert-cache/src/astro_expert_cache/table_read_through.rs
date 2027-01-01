@@ -2,7 +2,7 @@
 //! for the experts the table does not hold.
 //!
 //! This is the lookup a host step does inside the graph of a reply token
-//! (Qwen's is `in_graph_table_serving.rs` in the `qwen35` crate): the GPU has just routed, the GPU's
+//! (for example, `in_graph_table_serving.rs` in the `qwen4-hybrid` crate): the GPU has just routed, the GPU's
 //! next kernel multiplies from the table, and in between each routed expert
 //! needs a slot. An expert the table holds has one. An expert it lacks is
 //! given a slot and read into it by `direct_fetch`, by the same rules as a

@@ -216,11 +216,11 @@ async fn report_phase_telemetry(
 
 fn enable_draft_and_memory_logging() {
     let draft_and_memory_filter = tracing_subscriber::EnvFilter::new(
-        "qwen35::qwen3_5_text::inference_execution::drafting::draft_round_payoff=info,\
-         qwen35::qwen3_5_text::inference_execution::decode::decode_expert_memory_handoff=info,\
-         qwen_backbone::model::speculative::draft_round_costs=info,\
-         qwen_backbone::model::memory::capacity_reporting=info,\
-         qwen_backbone::model::memory::system_wired_governance=info,\
+        "qwen4_hybrid::qwen3_5_text::inference_execution::drafting::draft_round_payoff=info,\
+         qwen4_hybrid::qwen3_5_text::inference_execution::decode::decode_expert_memory_handoff=info,\
+         qwen4_hybrid::qwen3_5_text::model::speculative::draft_round_costs=info,\
+         qwen4_hybrid::qwen3_5_text::model::memory::capacity_reporting=info,\
+         qwen4_hybrid::qwen3_5_text::model::memory::system_wired_governance=info,\
          astro_expert_cache::astro_expert_cache::reclamation=info",
     );
     let _ = tracing_subscriber::fmt()

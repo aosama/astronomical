@@ -47,7 +47,7 @@
 // @compile-with T=bfloat16_t TW=float H_Q=16 H_KV=2 D=256 ROT_DIM=64 USE_POSITIONS=0 GATE_COL_OFFSET=5760
 // @compile-with T=float16_t TW=float16_t H_Q=16 H_KV=2 D=128 ROT_DIM=128 USE_POSITIONS=0 GATE_COL_OFFSET=0
 // @compile-with T=float16_t TW=float16_t H_Q=16 H_KV=2 D=128 ROT_DIM=128 USE_POSITIONS=0 GATE_COL_OFFSET=2560
-// @contract qwen35 model_primitives::fused_norm_rope_gate::fused_norm_rope_and_gate::fused_norm_rope_and_gate_tests
+// @contract model-primitives model_primitives::fused_norm_rope_gate::fused_norm_rope_and_gate_tests
 // @probe none, uses only standard Metal simd_sum and float32 trigonometry
 
     const uint lane = thread_index_in_simdgroup;

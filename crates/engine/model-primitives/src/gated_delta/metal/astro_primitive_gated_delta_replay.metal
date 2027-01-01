@@ -26,7 +26,7 @@
 // @template Hv int
 // @compile-with InT=bfloat16_t StT=float Dk=128 Dv=128 Hk=16 Hv=48
 // @compile-with InT=float16_t StT=float Dk=128 Dv=16 Hk=1 Hv=2
-// @contract crates/families/text/qwen35/src/qwen3_5_core/model_math/gated_delta/gated_delta_tree_tests.rs
+// @contract crates/engine/model-primitives/src/gated_delta/gated_delta_tree_tests.rs
 // @probe none, declared only when draft tree verification is enabled, so no worker-start probe runs it; its test compares it with the sequence kernel's final state bit for bit
 
     const int kept_row_count = kept_rows_shape[0];

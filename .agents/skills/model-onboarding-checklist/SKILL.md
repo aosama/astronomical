@@ -21,14 +21,20 @@ Follow `AGENTS.md`, `docs/glossary.md`, `profiling-and-measuring-llm-gpu-perform
 `cargo xtask check-architecture` and `cargo xtask check-duplication` enforce strict one-way boundaries across the Cargo dependency graph. Design the onboarding around them from day one:
 
 - [ ] **Choose the right home (new family vs variant vs weight-format crate):**
-  - **New model family:** `crates/families/<kind>/<family>/` + `crates/families/<kind>/<family>/discovery/`, registered in `crates/families/registry/model-family-registry/src/model_families.list` (specific matchers before general ones) and wired in `crates/engine/model-serving/`.
+  - **New model family:** `crates/families/<kind>/<family>/` (registered in `crates/families/registry/model-family-registry/` and `crates/foundation/model-discovery/src/families/`, and wired behind an optional `family-<name>` feature in `crates/serving/model-serving/`). For text families, follow the four isolated Qwen-lineage family crates created by Epic #3721:
+    - `crates/families/text/prism-ternary` (Prism Hadamard folded-ternary models; zero dependency on `astro-expert-cache`, `expert-atlas`, or `neural-engine`).
+    - `crates/families/text/qwen35-dense` (dense Qwen 3.5 models).
+    - `crates/families/text/qwen35-moe` (sparse Qwen 3.5 MoE models).
+    - `crates/families/text/qwen4-hybrid` (Qwen 4 hybrid MoE + n-gram models).
   - **New architecture variant in an existing family:** isolate variant-specific layers and per-request state cleanly (e.g. `Qwen4ExpRequestState`) rather than scattering boolean flags through unrelated modules.
+  - **Shared text format/config/vision helpers:** place family-neutral Qwen format, config, tokenizer, and vision traits in the narrow support crate `crates/families/text/qwen-format` (`family-role = "support"`), never inside another family crate.
   - **New quantization / weight layout:** place reusable format decoding in `crates/weight-formats/` or `crates/engine/model-primitives`, never entangled with `model-serving`.
-- [ ] **Respect the four hard layering rules (`cargo xtask check-architecture`):**
-  1. `family-without-other-family`: a family crate must **never** depend on another family crate. Shared logic between two families of the same kind belongs in the kind's shell crate (e.g. `crates/families/text/text-generation`).
-  2. `family-without-serving` / `model-primitives-without-serving` / `engine-core-without-serving`: lower crates never reach upward into `model-serving`.
-  3. `discovery-without-mlx-bindings` / `policy-without-mlx-bindings`: `astronomicald` links discovery crates (`<family>/discovery/`, `model-family-registry`, `model-discovery`) and `memory-policy`, and `astronomicald` **never links MLX**. No discovery or policy crate may reach `mlx-bridge` or `mlx-c-fork`, even transitively via build or dev dependencies.
-  4. `check-crates-alone` & `model-serving-default-features`: every crate compiles cleanly in isolation with proper `direct-mlx` feature gating.
+- [ ] **Respect the hard layering rules (`cargo xtask check-architecture`):**
+  1. `family-without-other-family`: a family crate must **never** depend on another family crate—within the same kind or across kinds—with zero exceptions. Shared logic between families of the same kind belongs in the kind's shell crate (e.g. `crates/families/text/text-generation`) or an explicit `family-role = "support"` crate (`crates/families/text/qwen-format`, `crates/families/decision/qwen-decision-backbone`).
+  2. `support-crate-dependency-ceiling`: narrow support crates (`qwen-format`, `text-generation`) must **never** transitively reach architecture-specific hardware or weight-format crates (`astro-expert-cache`, `expert-atlas`, `neural-engine`, `prism-hadamard`, `qwen4-ngram-store`).
+  3. `family-without-serving` / `model-primitives-without-serving` / `engine-core-without-serving`: lower crates never reach upward into `model-serving`.
+  4. `model-discovery-without-mlx-bindings` / `policy-without-mlx-bindings`: `astronomicald` links `model-discovery` and `memory-policy`, and `astronomicald` **never links MLX**. No discovery or policy crate may reach `mlx-bridge` or `mlx-c-fork`, even transitively via build or dev dependencies.
+  5. `check-crates-alone` & `model-serving-default-features`: every crate compiles cleanly in isolation with proper `direct-mlx` feature gating, and `cargo xtask check-crates-alone` checks `model-serving` with `--no-default-features --features <family>` (and `direct-mlx,<family>`) for every `family-*` feature declared by `model-serving`.
 - [ ] **Audit and reuse existing shared crates before authoring new code:**
   - **`crates/engine/model-primitives`** (and `src/metal_common/`):
     - `affine_quantized_linear` & `affine_quantization_scheme` for quantized linears.

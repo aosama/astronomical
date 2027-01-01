@@ -2143,14 +2143,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qwen-backbone"
-version = "0.2.184"
-
-[[package]]
-name = "qwen-core"
-version = "0.2.184"
-
-[[package]]
 name = "qwen-decision-backbone"
 version = "0.2.184"
 dependencies = [
@@ -2224,14 +2216,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qwen-model-core"
-version = "0.2.184"
-
-[[package]]
-name = "qwen35"
-version = "0.2.184"
-
-[[package]]
 name = "qwen35-dense"
 version = "0.2.184"
 dependencies = [
@@ -2278,10 +2262,6 @@ dependencies = [
  "thiserror",
  "tracing",
 ]
-
-[[package]]
-name = "qwen4-flash-next"
-version = "0.2.184"
 
 [[package]]
 name = "qwen4-hybrid"

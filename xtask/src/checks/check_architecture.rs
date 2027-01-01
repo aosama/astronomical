@@ -84,25 +84,6 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         forbidden_crate: "model-serving",
         rationale: "the engine core must build and test without pulling in the serving crate, because every model family builds on it",
     },
-    // Family-neutral machinery moves out of the Qwen 3.5 family into the
-    // engine core (issue #2473, Step 3), starting with the custom kernel
-    // capability registry. An edge from the engine core back to the family
-    // would let that machinery name a family type again.
-    ForbiddenDependencyRule {
-        rule_name: "engine-core-without-qwen35-family",
-        source_crate: "engine-core",
-        forbidden_crate: "qwen35",
-        rationale: "the engine core holds machinery every model family shares, so it must build without any family crate; a family supplies its parts through the engine core's traits",
-    },
-    // The Qwen 3.5 backbone for Kev and Clef lives in `qwen-decision-backbone`
-    // (issue #3198), so the shared decision shell stays free of `qwen35` and
-    // ModernBERT families never compile it.
-    ForbiddenDependencyRule {
-        rule_name: "decision-models-without-qwen35",
-        source_crate: "decision-models",
-        forbidden_crate: "qwen35",
-        rationale: "the decision shell must build without qwen35 so ModernBERT families stay decoupled; Qwen-backed decision helpers live in qwen-decision-backbone",
-    },
     // Standalone weight-format crates sit below families and never reach serving.
     ForbiddenDependencyRule {
         rule_name: "prism-hadamard-without-serving",
@@ -173,16 +154,11 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
     },
     // The Neural Engine program lifecycle crate (#3001) sits in the engine
     // layer above crates/hardware/neural-engine and below model families, so
-    // it must stay free of qwen35, model-serving, and MLX fork bindings.
+    // it must stay free of model-serving and MLX fork bindings (family crates
+    // are also excluded generically by the layer-boundary rules).
     // (crates/hardware/neural-engine declares an optional mlx-hand-off feature
     // on mlx-bridge, so raw metadata reachability sees that optional edge;
     // neural-engine-runtime never enables mlx-hand-off.)
-    ForbiddenDependencyRule {
-        rule_name: "neural-engine-runtime-without-qwen35",
-        source_crate: "neural-engine-runtime",
-        forbidden_crate: "qwen35",
-        rationale: "neural-engine-runtime holds family-neutral program lifecycle machinery and must never depend on qwen35",
-    },
     ForbiddenDependencyRule {
         rule_name: "neural-engine-runtime-without-serving",
         source_crate: "neural-engine-runtime",

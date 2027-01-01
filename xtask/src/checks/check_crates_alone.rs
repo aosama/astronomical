@@ -30,6 +30,14 @@ use crate::step_log::log_line;
 /// The feature that switches a crate's direct MLX engine code on.
 pub(crate) const DIRECT_MLX_FEATURE: &str = "direct-mlx";
 
+/// The serving crate whose `family-*` features are checked in isolation so
+/// cross-family coupling or missing `#[cfg]` gates cannot hide behind the
+/// default all-families build.
+const MODEL_SERVING_PACKAGE: &str = "model-serving";
+
+/// Prefix marking optional per-family feature flags on `model-serving`.
+const FAMILY_FEATURE_PREFIX: &str = "family-";
+
 /// How many of cargo's last lines the first failure prints. A failing build
 /// script (a native library that is not provisioned, say) puts its cause
 /// after the error line, which alone says only that the script failed.
@@ -42,13 +50,19 @@ const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CrateCheck {
     pub(crate) package_name: String,
-    /// `None` checks the crate's default features alone.
-    pub(crate) added_feature: Option<&'static str>,
+    pub(crate) uses_default_features: bool,
+    /// `None` checks with no explicit `--features` argument.
+    pub(crate) features: Option<String>,
 }
 
 impl CrateCheck {
-    pub(crate) fn feature_set_label(&self) -> &'static str {
-        self.added_feature.unwrap_or("default")
+    pub(crate) fn feature_set_label(&self) -> String {
+        match (self.uses_default_features, &self.features) {
+            (true, None) => "default".to_owned(),
+            (true, Some(features)) => features.clone(),
+            (false, None) => "no-default".to_owned(),
+            (false, Some(features)) => format!("no-default:{features}"),
+        }
     }
 }
 
@@ -75,7 +89,8 @@ pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
 
 /// Every crate under the workspace's `crates/` folder that this host can
 /// build, in metadata order: its default features, then `direct-mlx` when
-/// the crate declares that feature.
+/// the crate declares that feature, followed by isolated per-family checks of
+/// `model-serving` for every `family-*` feature it declares.
 pub(crate) fn crate_checks_to_run(
     workspace_metadata: &Value,
     packages_left_out: &[String],
@@ -86,16 +101,75 @@ pub(crate) fn crate_checks_to_run(
     {
         crate_checks.push(CrateCheck {
             package_name: package_name.to_owned(),
-            added_feature: None,
+            uses_default_features: true,
+            features: None,
         });
         if workspace_package["features"][DIRECT_MLX_FEATURE].is_array() {
             crate_checks.push(CrateCheck {
                 package_name: package_name.to_owned(),
-                added_feature: Some(DIRECT_MLX_FEATURE),
+                uses_default_features: true,
+                features: Some(DIRECT_MLX_FEATURE.to_owned()),
             });
         }
     }
+    crate_checks.extend(model_serving_family_checks_to_run(
+        workspace_metadata,
+        packages_left_out,
+    ));
     Ok(crate_checks)
+}
+
+/// Checks every `family-*` feature declared by `model-serving` with
+/// `--no-default-features`, plus `direct-mlx,<family>` when `direct-mlx` is
+/// declared, in sorted order so CI logs remain deterministic.
+fn model_serving_family_checks_to_run(
+    workspace_metadata: &Value,
+    packages_left_out: &[String],
+) -> Vec<CrateCheck> {
+    let is_left_out = packages_left_out
+        .iter()
+        .any(|left_out| left_out == MODEL_SERVING_PACKAGE);
+    if is_left_out {
+        return Vec::new();
+    }
+    let Some(model_serving_package) =
+        workspace_metadata["packages"]
+            .as_array()
+            .and_then(|packages| {
+                packages
+                    .iter()
+                    .find(|package| package["name"].as_str() == Some(MODEL_SERVING_PACKAGE))
+            })
+    else {
+        return Vec::new();
+    };
+    let Some(feature_map) = model_serving_package["features"].as_object() else {
+        return Vec::new();
+    };
+    let has_direct_mlx = feature_map.contains_key(DIRECT_MLX_FEATURE);
+    let mut family_features: Vec<&str> = feature_map
+        .keys()
+        .map(String::as_str)
+        .filter(|feature_name| feature_name.starts_with(FAMILY_FEATURE_PREFIX))
+        .collect();
+    family_features.sort_unstable();
+
+    let mut family_checks = Vec::new();
+    for family_feature in family_features {
+        family_checks.push(CrateCheck {
+            package_name: MODEL_SERVING_PACKAGE.to_owned(),
+            uses_default_features: false,
+            features: Some(family_feature.to_owned()),
+        });
+        if has_direct_mlx {
+            family_checks.push(CrateCheck {
+                package_name: MODEL_SERVING_PACKAGE.to_owned(),
+                uses_default_features: false,
+                features: Some(format!("{DIRECT_MLX_FEATURE},{family_feature}")),
+            });
+        }
+    }
+    family_checks
 }
 
 /// `--locked` as the daemon build beside it: a night must fail on a lock file
@@ -111,8 +185,11 @@ pub(crate) fn crate_check_command(repository_root: &Path, crate_check: &CrateChe
         "--message-format",
         "short",
     ]);
-    if let Some(added_feature) = crate_check.added_feature {
-        check_command.args(["--features", added_feature]);
+    if !crate_check.uses_default_features {
+        check_command.arg("--no-default-features");
+    }
+    if let Some(features) = &crate_check.features {
+        check_command.args(["--features", features]);
     }
     check_command
 }
