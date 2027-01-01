@@ -5,7 +5,7 @@ description: End-to-end 360-degree architecture, correctness, and performance ch
 
 # Model onboarding checklist (360°)
 
-Follow `AGENTS.md`, `docs/glossary.md`, `profiling-and-measuring-llm-gpu-performance`, and `developing-and-optimizing-gpu-kernels-and-operations`. This skill is the complete engineering standard for bringing a model from raw weights to production-grade serving in Astronomical — without architectural drift, duplicated code, left-on-the-table GPU performance, or silent capability gaps.
+Follow `AGENTS.md`, `docs/glossary.md`, `profiling-and-measuring-llm-gpu-performance`, `developing-and-optimizing-gpu-kernels-and-operations`, and `developing-and-optimizing-neural-engine-programs`. This skill is the complete engineering standard for bringing a model from raw weights to production-grade serving in Astronomical — without architectural drift, duplicated code, left-on-the-table GPU performance, or silent capability gaps.
 
 ## Core principles
 
@@ -149,7 +149,7 @@ Follow `AGENTS.md`, `docs/glossary.md`, `profiling-and-measuring-llm-gpu-perform
 - [ ] **Speech / TTS:** voice catalog, English number/phoneme normalization (`english-number-words`, `english-phonemes`), `/v1/audio/speech`, `astronomical speak`.
 - [ ] **Embeddings:** single + batch inputs, vector dimension and norm bounds across GPUs, `/v1/embeddings`.
 - [ ] **Decision models:** inference + LoRA/adapter training (`crates/tooling/decision-training/`).
-- [ ] **Apple Neural Engine:** Core ML multifunction/stateful compilation, `astro_neural_engine_program_cache` weight-fingerprint keying, SSE keep-alives during first compile, and clean non-macOS unavailability reporting.
+- [ ] **Apple Neural Engine:** Follow `developing-and-optimizing-neural-engine-programs` — public CoreML8 multifunction/stateful compilation, `MLComputePlan` `off_ane == 0` / `gpu == 0` residency proof, `astro_neural_engine_program_cache` weight-fingerprint keying, SSE keep-alives during first compile, and clean non-macOS unavailability reporting.
 
 ---
 
