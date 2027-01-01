@@ -305,7 +305,7 @@ fn should_reject_invalid_one_row_shapes_dtypes_and_chunk_divisibility() {
 
 #[test]
 #[file_serial]
-#[ignore = "runs Apple M5 matrix-unit (NAX) kernels on GPU; run via cargo test -p qwen35 --features direct-mlx --lib row_exact_one_row_attention_tests -- --ignored"]
+#[ignore = "runs Apple M5 matrix-unit (NAX) kernels on GPU; run via cargo test -p model-primitives --features direct-mlx --lib row_exact_one_row_attention_tests -- --ignored"]
 fn should_match_multi_row_tree_anchor_bit_for_bit_across_tile_and_chunk_boundaries() {
     let runtime = test_runtime();
     let kernels = RowExactTreeAttentionKernels::declare().expect("kernels declare");

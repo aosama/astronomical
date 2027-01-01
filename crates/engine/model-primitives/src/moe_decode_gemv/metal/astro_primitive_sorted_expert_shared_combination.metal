@@ -27,7 +27,7 @@
 // @template output_dimension int
 // @compile-with OutputT=bfloat16_t selected_expert_count=8 output_dimension=2048
 // @compile-with OutputT=bfloat16_t selected_expert_count=1 output_dimension=4
-// @contract qwen35 qwen3_5_core::model_math::moe::sorted_expert_shared_combination_tests
+// @contract model-primitives model_primitives::moe_decode_gemv::sorted_expert_shared_combination_tests
 // @probe sorted_expert_shared_combination
 
     OutputT sparse_expert_output = (OutputT)weighted_sum;

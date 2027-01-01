@@ -34,7 +34,7 @@
 // @compile-with T=bfloat16_t TW=float H_V=32 D=128 USE_SIGMOID=1 GATE_COL_OFFSET=0
 // @compile-with T=bfloat16_t TW=bfloat16_t H_V=32 D=128 USE_SIGMOID=1 GATE_COL_OFFSET=8192
 // @compile-with T=float16_t TW=float16_t H_V=32 D=128 USE_SIGMOID=0 GATE_COL_OFFSET=0
-// @contract qwen35 model_primitives::fused_norm_rope_gate::fused_norm_rope_and_gate::fused_norm_rope_and_gate_tests
+// @contract model-primitives model_primitives::fused_norm_rope_gate::fused_norm_rope_and_gate_tests
 // @probe none, uses only standard Metal simd_sum and float32 exp
 
     const uint lane = thread_index_in_simdgroup;

@@ -22,7 +22,7 @@
 // @compile-with InT=bfloat16_t StT=float Dk=128 Dv=128 Hk=16 Hv=32
 // @compile-with InT=bfloat16_t StT=float Dk=128 Dv=128 Hk=16 Hv=48
 // @compile-with InT=float16_t StT=float Dk=128 Dv=16 Hk=1 Hv=2
-// @contract crates/families/text/qwen-model-core/src/model_math/gated_delta/gated_delta_tree_tests.rs
+// @contract crates/engine/model-primitives/src/gated_delta/gated_delta_tree_tests.rs
 // @probe none, declared only when draft tree verification is enabled; proven bit-identical to replay
 
     const int kept_row_count = kept_rows_shape[0];

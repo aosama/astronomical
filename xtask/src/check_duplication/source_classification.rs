@@ -19,10 +19,9 @@ pub(crate) enum SourceLanguage {
 /// Crates that hold several model families side by side, with how many
 /// folders below the crate's own folder the family's folder sits. Reporting
 /// them as one area would hide the copies between their families, which are
-/// what issue #2473 is after: `qwen35/src/qwen3_5_text` names its area
+/// what issue #2473 is after: `image-generation/src/flux2_klein` names its area
 /// two folders down, and `speech/src/speech_models/kokoro` three.
-const FAMILY_HOLDING_CRATE_AREA_OFFSETS: [(&str, usize); 4] = [
-    ("qwen35", 2),
+const FAMILY_HOLDING_CRATE_AREA_OFFSETS: [(&str, usize); 3] = [
     ("image-generation", 2),
     ("speech", 3),
     ("decision-models", 3),
@@ -66,7 +65,7 @@ fn is_test_directory_name(directory_name: &str) -> bool {
 
 /// The area a file is reported under: its crate or app (`crates/foundation/config`,
 /// `apps/daemon`), the family folder inside a family-holding crate
-/// (`crates/families/text/qwen35/qwen3_5_text`), or `xtask` for the tooling crate.
+/// (`crates/families/speech/speech/kokoro`), or `xtask` for the tooling crate.
 pub(crate) fn area_of(relative_path: &str) -> String {
     let path_components: Vec<&str> = relative_path.split('/').collect();
     if path_components.first() == Some(&"xtask") {
@@ -86,7 +85,7 @@ pub(crate) fn area_of(relative_path: &str) -> String {
 
 /// The index of a crate's own folder in a path under `crates/`: crates sit
 /// one folder per layer (`crates/foundation/config`), and family crates one
-/// folder deeper, per kind (`crates/families/text/qwen35`).
+/// folder deeper, per kind (`crates/families/text/qwen35-dense`).
 fn crate_folder_index(path_components: &[&str]) -> Option<usize> {
     match path_components {
         ["crates", "families", _, _, ..] => Some(3),
@@ -96,7 +95,7 @@ fn crate_folder_index(path_components: &[&str]) -> Option<usize> {
 }
 
 /// The family folder or module file name of a path inside a family-holding
-/// crate, without `.rs` (`crates/families/text/qwen35/src/qwen3_5_core.rs` belongs with the
+/// crate, without `.rs` (`crates/families/image/image-generation/src/flux2_klein.rs` belongs with the
 /// folder it declares); `None` for any other path, and for a file that sits
 /// above the family folders.
 fn family_folder_name<'path>(path_components: &[&'path str]) -> Option<&'path str> {

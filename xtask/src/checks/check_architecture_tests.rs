@@ -31,7 +31,6 @@ fn clean_rule_packages() -> Vec<(&'static str, Vec<&'static str>, &'static str)>
         ("image-generation", vec!["mlx-bridge"], "normal"),
         ("artifact-validation", Vec::new(), "normal"),
         ("engine-core", vec!["mlx-bridge"], "normal"),
-        ("qwen35", vec!["mlx-bridge"], "normal"),
         ("decision-models", vec!["mlx-bridge"], "normal"),
         ("speech", vec!["mlx-bridge"], "normal"),
         ("model-primitives", vec!["mlx-bridge"], "normal"),
@@ -107,12 +106,6 @@ fn should_pass_clean_workspace_and_detect_serving_engine_and_family_layer_breach
             "model-serving",
             "engine-core-without-serving",
         ),
-        ("engine-core", "qwen35", "engine-core-without-qwen35-family"),
-        (
-            "decision-models",
-            "qwen35",
-            "decision-models-without-qwen35",
-        ),
         (
             "prism-hadamard",
             "model-serving",
@@ -166,11 +159,6 @@ fn should_forbid_non_engine_crates_from_reaching_mlx_bindings_or_serving() {
             "model-library",
             "model-serving",
             "model-library-without-serving",
-        ),
-        (
-            "neural-engine-runtime",
-            "qwen35",
-            "neural-engine-runtime-without-qwen35",
         ),
         (
             "neural-engine-runtime",

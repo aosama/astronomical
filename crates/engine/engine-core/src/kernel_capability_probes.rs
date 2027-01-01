@@ -2,8 +2,8 @@
 //!
 //! Named `kernel_capability_probes` at the crate root (beside
 //! `kernel_capability_registry` and `kernel_capability_report`) so
-//! `model-serving`'s glob re-export of both `engine_core::*` and `qwen35::*`
-//! does not collide on `qwen35::kernel_capability`.
+//! downstream glob re-exports of `engine_core::*` do not collide with any
+//! family's `kernel_capability` module.
 
 #[path = "kernel_capability/gated_delta_probes.rs"]
 pub mod gated_delta_probes;

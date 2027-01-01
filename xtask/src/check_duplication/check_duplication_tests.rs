@@ -184,12 +184,16 @@ fn should_classify_skipped_directories_and_workspace_areas() {
         ("apps/daemon/src/worker/decisions_request.rs", "apps/daemon"),
         ("xtask/src/check_duplication.rs", "xtask"),
         (
-            "crates/families/text/qwen35/src/qwen3_5_text/inference_execution/mod.rs",
-            "crates/families/text/qwen35/qwen3_5_text",
+            "crates/families/text/qwen35-dense/src/model/mod.rs",
+            "crates/families/text/qwen35-dense",
         ),
         (
-            "crates/families/text/qwen35/src/qwen3_5_core.rs",
-            "crates/families/text/qwen35/qwen3_5_core",
+            "crates/families/image/image-generation/src/flux2_klein/engine.rs",
+            "crates/families/image/image-generation/flux2_klein",
+        ),
+        (
+            "crates/families/image/image-generation/src/flux2_klein.rs",
+            "crates/families/image/image-generation/flux2_klein",
         ),
         (
             "crates/families/speech/speech/src/speech_models/kokoro/engine.rs",

@@ -1,8 +1,8 @@
 //! The chat construction contract the worker builds by kind.
 //!
-//! Qwen startup stays in `qwen35` and returns that crate's own bundle. The
-//! contract lives here, above every family, so a second chat family can
-//! implement it without depending on `qwen35`.
+//! Each text family crate returns its own bundle behind this contract. The
+//! contract lives here, above every family, so any chat family can implement
+//! it without depending on another family crate.
 
 use std::path::PathBuf;
 
