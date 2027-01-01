@@ -155,7 +155,3 @@ fn digest_positioned_spans(
     }
     hasher.finalize().into()
 }
-
-#[cfg(test)]
-#[path = "block_causal_input_tests.rs"]
-mod block_causal_input_tests;

@@ -2,11 +2,7 @@
 //! source page payload sizing and the expert-streaming session counters,
 //! kept beside the MLX bindings that act on them.
 
-#[cfg(any(feature = "direct-mlx", test))]
 mod page_materialization;
-
-#[cfg(test)]
-mod page_materialization_tests;
 
 // Session counters are pure arithmetic. Direct-MLX streaming owns them at
 // runtime; the unit tests own them without the graphics-processor runtime.
@@ -18,7 +14,6 @@ mod streaming_stats;
 mod streaming_stats_tests;
 #[cfg(feature = "direct-mlx")]
 pub use model_primitives::performance_attribution::StreamedPageSourcePlan;
-#[cfg(feature = "direct-mlx")]
 pub use page_materialization::source_expert_page_payload_bytes;
 #[cfg(any(feature = "direct-mlx", test))]
 pub use streaming_stats::{

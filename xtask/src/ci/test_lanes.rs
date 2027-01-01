@@ -32,7 +32,7 @@ pub(crate) const LANE_COMMANDS: &[LaneCommand] = &[
         alias_name: "test-integration",
         lane_name: "integration",
         leading_words: "test --no-fail-fast",
-        target_words: "--lib --test integration_tests --test hardware_journeys",
+        target_words: "--lib --test unit_tests --test integration_tests --test hardware_journeys",
     },
     LaneCommand {
         alias_name: "compile-ci-integration",
@@ -44,19 +44,19 @@ pub(crate) const LANE_COMMANDS: &[LaneCommand] = &[
         alias_name: "compile-ci-unit-lib",
         lane_name: "integration",
         leading_words: "test --no-fail-fast",
-        target_words: "--lib",
+        target_words: "--lib --test unit_tests",
     },
     LaneCommand {
         alias_name: "nextest-integration",
         lane_name: "nextest",
         leading_words: "nextest run --no-fail-fast",
-        target_words: "--lib --test integration_tests",
+        target_words: "--lib --test unit_tests --test integration_tests",
     },
     LaneCommand {
         alias_name: "nextest-archive-unit-lib",
         lane_name: "integration",
         leading_words: "nextest archive --profile ci-without-daemon-executables --archive-file target/nextest-archives/unit-lib.tar.zst",
-        target_words: "--lib",
+        target_words: "--lib --test unit_tests",
     },
     LaneCommand {
         alias_name: "nextest-archive-integration",
@@ -80,13 +80,13 @@ pub(crate) const LANE_COMMANDS: &[LaneCommand] = &[
         alias_name: "test-integration-and-rest",
         lane_name: "integration-and-rest",
         leading_words: "test --no-fail-fast",
-        target_words: "--lib --test integration_tests --test hardware_journeys --test rest_api_tests",
+        target_words: "--lib --test unit_tests --test integration_tests --test hardware_journeys --test rest_api_tests",
     },
     LaneCommand {
         alias_name: "test-direct-mlx",
         lane_name: "direct-mlx",
         leading_words: "test --no-fail-fast",
-        target_words: "--lib --test direct_mlx --test mlx_c_coverage_contract_tests -- --test-threads=1",
+        target_words: "--lib --test unit_tests --test direct_mlx --test mlx_c_coverage_contract_tests -- --test-threads=1",
     },
 ];
 

@@ -1,0 +1,229 @@
+use ipc_protocol::{
+    ChatAssistantToolCall, ChatAssistantToolFunction, ChatGenerationCommand,
+    ChatGenerationSettings, ChatGenerationValidationError, ChatMessage, ChatToolChoice,
+    ChatToolDefinition, RequestId,
+};
+use rest_contract::{
+    OpenAiResponseInputItemParts, OpenAiResponseInputParts, OpenAiResponseToolChoiceParts,
+    OpenAiResponsesRequest, OpenAiResponsesRequestParts, OpenAiResponsesValidationError,
+};
+use thiserror::Error;
+
+use crate::rest::chronological_instruction::append_instruction;
+use crate::rest::tool_result_images::{chat_image_input, chat_image_inputs};
+
+/// Translates one validated Responses request into the existing worker command.
+pub fn translate_openai_responses_request(
+    request_id: RequestId,
+    request: OpenAiResponsesRequest,
+) -> Result<ChatGenerationCommand, OpenAiResponsesTranslationError> {
+    let request_parts = request
+        .into_parts()
+        .map_err(OpenAiResponsesTranslationError::PublicValidation)?;
+    translate_openai_responses_request_parts(request_id, request_parts)
+}
+
+pub fn translate_openai_responses_request_parts(
+    request_id: RequestId,
+    request_parts: OpenAiResponsesRequestParts,
+) -> Result<ChatGenerationCommand, OpenAiResponsesTranslationError> {
+    let mut chat_messages = Vec::new();
+    if let Some(instructions) = request_parts.instructions {
+        chat_messages.push(ChatMessage::System {
+            content: instructions,
+        });
+    }
+    match request_parts.input {
+        OpenAiResponseInputParts::Text(input_text) => chat_messages.push(ChatMessage::User {
+            content: input_text,
+            images: Vec::new(),
+        }),
+        OpenAiResponseInputParts::Items(response_input_items) => {
+            translate_response_input_items(response_input_items, &mut chat_messages);
+        }
+    }
+    let maximum_output_tokens = request_parts
+        .maximum_output_tokens
+        .map(|actual_output_tokens| {
+            u16::try_from(actual_output_tokens).map_err(|_| {
+                OpenAiResponsesTranslationError::OutputTokenCountTooLarge {
+                    actual_output_tokens,
+                }
+            })
+        })
+        .transpose()?;
+    let structured_output = request_parts.structured_output;
+    let enforced_structured_generation = request_parts.enforced_structured_generation;
+    let chat_generation_command = ChatGenerationCommand {
+        request_id,
+        model: request_parts.model,
+        messages: chat_messages,
+        tools: request_parts
+            .tools
+            .into_iter()
+            .map(|function_tool| {
+                let parameters_json = serde_json::to_string(&function_tool.parameters)
+                    .map_err(OpenAiResponsesTranslationError::ToolSchemaSerialization)?;
+                Ok(ChatToolDefinition {
+                    name: function_tool.name,
+                    description: function_tool.description,
+                    parameters_json,
+                })
+            })
+            .collect::<Result<Vec<_>, OpenAiResponsesTranslationError>>()?,
+        tool_choice: match request_parts.tool_choice {
+            OpenAiResponseToolChoiceParts::Auto => ChatToolChoice::Auto,
+            OpenAiResponseToolChoiceParts::None => ChatToolChoice::None,
+        },
+        settings: ChatGenerationSettings {
+            max_output_tokens: maximum_output_tokens,
+            temperature_thousandths: translate_thousandths(
+                request_parts.temperature,
+                "temperature",
+            )?,
+            top_p_thousandths: translate_thousandths(request_parts.top_p, "top_p")?,
+            // The OpenAI responses surface does not expose a repetition penalty
+            // in this change; the model's configured default always applies.
+            repetition_penalty_thousandths: None,
+            seed: None,
+            thinking_budget: request_parts
+                .thinking_budget
+                .map(u16::try_from)
+                .transpose()
+                .map_err(|_| OpenAiResponsesTranslationError::ThinkingBudgetTooLarge)?,
+            is_thinking_budget_effort_fallback: request_parts.is_thinking_budget_effort_fallback,
+            reasoning_effort: request_parts
+                .reasoning_effort
+                .map(crate::rest::reasoning_effort::translate_reasoning_effort),
+            preserve_thinking: request_parts.preserve_thinking,
+            pinned_prefix_breakpoints: Vec::new(),
+        },
+        structured_generation: None,
+    };
+    crate::serving::structured_output::finalize_structured_chat_command(
+        chat_generation_command,
+        enforced_structured_generation,
+        structured_output.as_ref(),
+    )
+    .map_err(OpenAiResponsesTranslationError::IpcValidation)
+}
+
+#[derive(Default)]
+struct PendingAssistantMessage {
+    content: String,
+    reasoning_content: String,
+    tool_calls: Vec<ChatAssistantToolCall>,
+}
+
+fn translate_response_input_items(
+    response_input_items: Vec<OpenAiResponseInputItemParts>,
+    chat_messages: &mut Vec<ChatMessage>,
+) {
+    let mut pending_assistant_message = PendingAssistantMessage::default();
+    for response_input_item in response_input_items {
+        match response_input_item {
+            OpenAiResponseInputItemParts::SystemMessage { content }
+            | OpenAiResponseInputItemParts::DeveloperMessage { content } => {
+                flush_pending_assistant_message(chat_messages, &mut pending_assistant_message);
+                append_instruction(chat_messages, &content);
+            }
+            OpenAiResponseInputItemParts::UserMessage { content, images } => {
+                flush_pending_assistant_message(chat_messages, &mut pending_assistant_message);
+                chat_messages.push(ChatMessage::User {
+                    content,
+                    images: images.into_iter().map(chat_image_input).collect(),
+                });
+            }
+            OpenAiResponseInputItemParts::AssistantMessage { content } => {
+                pending_assistant_message.content.push_str(&content);
+            }
+            OpenAiResponseInputItemParts::Reasoning { content } => {
+                pending_assistant_message
+                    .reasoning_content
+                    .push_str(&content);
+            }
+            OpenAiResponseInputItemParts::FunctionCall {
+                call_id,
+                name,
+                arguments_json,
+            } => pending_assistant_message
+                .tool_calls
+                .push(ChatAssistantToolCall {
+                    id: call_id,
+                    function: ChatAssistantToolFunction {
+                        name,
+                        arguments_json,
+                    },
+                }),
+            OpenAiResponseInputItemParts::FunctionCallOutput {
+                call_id,
+                output,
+                images,
+            } => {
+                flush_pending_assistant_message(chat_messages, &mut pending_assistant_message);
+                chat_messages.push(ChatMessage::Tool {
+                    tool_call_id: call_id,
+                    content: output,
+                    images: chat_image_inputs(images),
+                });
+            }
+        }
+    }
+    flush_pending_assistant_message(chat_messages, &mut pending_assistant_message);
+}
+
+fn flush_pending_assistant_message(
+    chat_messages: &mut Vec<ChatMessage>,
+    pending_assistant_message: &mut PendingAssistantMessage,
+) {
+    if pending_assistant_message.content.is_empty()
+        && pending_assistant_message.reasoning_content.is_empty()
+        && pending_assistant_message.tool_calls.is_empty()
+    {
+        return;
+    }
+    chat_messages.push(ChatMessage::Assistant {
+        content: take_non_empty_string(&mut pending_assistant_message.content),
+        reasoning_content: take_non_empty_string(&mut pending_assistant_message.reasoning_content),
+        tool_calls: std::mem::take(&mut pending_assistant_message.tool_calls),
+    });
+}
+
+fn take_non_empty_string(string_content: &mut String) -> Option<String> {
+    if string_content.is_empty() {
+        None
+    } else {
+        Some(std::mem::take(string_content))
+    }
+}
+
+fn translate_thousandths(
+    sampling_parameter: Option<f32>,
+    parameter_name: &'static str,
+) -> Result<Option<u16>, OpenAiResponsesTranslationError> {
+    crate::rest::reasoning_effort::translate_sampling_thousandths(sampling_parameter).map_err(
+        |requested_value| OpenAiResponsesTranslationError::SamplingPrecisionUnsupported {
+            parameter_name,
+            requested_value,
+        },
+    )
+}
+
+#[derive(Debug, Error)]
+pub enum OpenAiResponsesTranslationError {
+    #[error("OpenAI Responses request validation failed: {0}")]
+    PublicValidation(#[source] OpenAiResponsesValidationError),
+    #[error("OpenAI Responses output token count {actual_output_tokens} does not fit IPC")]
+    OutputTokenCountTooLarge { actual_output_tokens: u32 },
+    #[error("{parameter_name} value {requested_value} cannot be represented in thousandths")]
+    SamplingPrecisionUnsupported {
+        parameter_name: &'static str,
+        requested_value: f32,
+    },
+    #[error("Responses function-tool schema could not be serialized: {0}")]
+    ToolSchemaSerialization(#[source] serde_json::Error),
+    #[error("translated Responses IPC command failed validation: {0}")]
+    IpcValidation(#[source] ChatGenerationValidationError),
+    #[error("thinking_budget does not fit the worker representation")]
+    ThinkingBudgetTooLarge,
+}

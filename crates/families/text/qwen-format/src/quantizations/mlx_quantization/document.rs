@@ -361,7 +361,3 @@ fn expected_quantized_module_names(
     quantized_module_names.push("language_model.lm_head".to_owned());
     quantized_module_names
 }
-
-#[cfg(test)]
-#[path = "document_tests.rs"]
-mod document_tests;

@@ -76,7 +76,3 @@ pub fn bounded_probe_failure_summary(description: &str) -> String {
         .take(PROBE_FAILURE_SUMMARY_MAXIMUM_CHARACTERS)
         .collect()
 }
-
-#[cfg(test)]
-#[path = "custom_metal_kernel_report_tests.rs"]
-mod custom_metal_kernel_report_tests;

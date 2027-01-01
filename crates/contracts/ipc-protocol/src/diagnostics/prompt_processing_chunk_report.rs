@@ -34,7 +34,3 @@ pub enum PromptProcessingChunkReason {
     /// in use and the in-memory chunk is not.
     SsdStreaming,
 }
-
-#[cfg(test)]
-#[path = "prompt_processing_chunk_report_tests.rs"]
-mod prompt_processing_chunk_report_tests;

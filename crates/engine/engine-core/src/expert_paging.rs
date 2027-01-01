@@ -20,8 +20,6 @@ mod source_manifests;
 
 #[cfg(test)]
 mod quantized_expert_page_manifest_tests;
-#[cfg(test)]
-mod retained_expert_ownership_tests;
 
 pub use memory_policy::expert_paging::AstroExpertCacheStatistics;
 // Module re-export: qwen3_5_core reaches the parser by module path

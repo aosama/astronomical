@@ -11,11 +11,18 @@ use ipc_protocol::{
 };
 use tokio::{process::Command, time::timeout};
 
+fn worker_fixture_executable(mode_name: &str) -> PathBuf {
+    let compiled_fixture = PathBuf::from(
+        std::env::var("CARGO_BIN_EXE_astronomical-inference-worker-test-fixture")
+            .expect("Cargo should provide the unified inference-worker fixture path"),
+    );
+    test_harness::ensure_fixture_mode_executable(&compiled_fixture, mode_name)
+}
+
 #[tokio::test]
 async fn should_serve_chat_through_child_process_stdio() {
     let worker_executable_path =
-        std::env::var("CARGO_BIN_EXE_astronomical-inference-worker-scripted-worker")
-            .expect("Cargo should provide the scripted worker path");
+        worker_fixture_executable("astronomical-inference-worker-scripted-worker");
     let mut worker_process = WorkerProcess::launch(worker_executable_path)
         .await
         .expect("the scripted worker should launch");
@@ -51,8 +58,7 @@ async fn should_serve_chat_through_child_process_stdio() {
 #[tokio::test]
 async fn should_force_terminate_and_reap_an_unresponsive_worker() {
     let worker_executable_path =
-        std::env::var("CARGO_BIN_EXE_astronomical-inference-worker-stubborn-eof-worker")
-            .expect("Cargo should provide the stubborn worker path");
+        worker_fixture_executable("astronomical-inference-worker-stubborn-eof-worker");
     let mut worker_process = WorkerProcess::launch(worker_executable_path)
         .await
         .expect("the stubborn worker should launch");
@@ -129,8 +135,7 @@ async fn should_start_the_production_worker_from_an_ipc_startup_configuration() 
 #[tokio::test]
 async fn should_exit_after_the_worker_future_finishes_while_stdin_remains_blocked() {
     let worker_executable_path =
-        std::env::var("CARGO_BIN_EXE_astronomical-inference-worker-stubborn-eof-worker")
-            .expect("Cargo should provide the worker fixture path");
+        worker_fixture_executable("astronomical-inference-worker-stubborn-eof-worker");
     let mut worker_process = Command::new(worker_executable_path)
         .arg("--finish-with-blocked-stdin")
         .stdin(Stdio::piped())

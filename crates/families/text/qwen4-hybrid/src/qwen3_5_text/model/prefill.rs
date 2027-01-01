@@ -15,8 +15,6 @@ pub(in crate::qwen3_5_text::model) mod layer_major_span_state;
 pub(in crate::qwen3_5_text::model) mod neural_engine_host;
 // Reads the next streamed layer while the graphics processor computes.
 pub mod prefill_complete_layer_prefetch;
-#[cfg(test)]
-pub(in crate::qwen3_5_text::model) mod prefill_complete_layer_prefetch_tests;
 pub(in crate::qwen3_5_text::model) mod prefill_partial_layer_read;
 #[cfg(test)]
 pub(in crate::qwen3_5_text::model) mod prefill_partial_layer_read_tests;

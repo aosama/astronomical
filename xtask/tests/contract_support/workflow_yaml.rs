@@ -10,7 +10,7 @@ pub(crate) const EXPECTED_SWIFT_NODE_AUTHORITY: &str = "${{ always() && (needs.d
 pub(crate) const EXPECTED_MACOS_CONCURRENCY_GROUP: &str = "macos-integration-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}";
 pub(crate) const EXPECTED_SWIFT_CONCURRENCY_GROUP: &str = "macos-swift-node-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}";
 pub(crate) const EXPECTED_OBSERVATORY_COMMAND: &str =
-    "node --test --test-reporter=spec apps/daemon/console/*.test.js";
+    "node --test --test-reporter=spec apps/daemon-observatory/console/*.test.js";
 pub(crate) const MACOS_RUNNER_LABEL: &str = "xcode-27";
 
 pub(crate) fn repository_root() -> PathBuf {

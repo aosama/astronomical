@@ -66,6 +66,21 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     pub async fn run_with_protocol<ReadTransport, WriteTransport>(
         mut self,
         command_reader: ProtocolReader<ReadTransport>,
+        event_writer: ProtocolWriter<WriteTransport>,
+    ) -> Result<(), WorkerRuntimeError>
+    where
+        ReadTransport: AsyncRead + Unpin + Send + 'static,
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        self.run_protocol_session(command_reader, event_writer)
+            .await
+    }
+
+    /// Announces readiness and serves commands until the command stream closes,
+    /// retaining `self` so tests can inspect settled post-session state.
+    pub async fn run_protocol_session<ReadTransport, WriteTransport>(
+        &mut self,
+        command_reader: ProtocolReader<ReadTransport>,
         mut event_writer: ProtocolWriter<WriteTransport>,
     ) -> Result<(), WorkerRuntimeError>
     where
@@ -307,7 +322,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     }
 
     async fn serve_protocol<ReadTransport, WriteTransport>(
-        mut self,
+        &mut self,
         command_reader: ProtocolReader<ReadTransport>,
         mut event_writer: ProtocolWriter<WriteTransport>,
     ) -> Result<(), WorkerRuntimeError>

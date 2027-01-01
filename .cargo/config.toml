@@ -58,13 +58,13 @@ test-modernbert = "test -p decision-models --features direct-mlx --lib modernber
 test-laya = "test -p decision-models -p laya --features decision-models/direct-mlx,laya/direct-mlx --lib"
 test-speech = "test -p speech -p model-serving --features speech/direct-mlx,model-serving/direct-mlx --lib speech"
 test-english-speech-text = "test -p speech -p audio-contract --lib"
-test-speech-serving = "test -p astronomical-daemon --lib --test rest_api_tests --test integration_tests speech"
+test-speech-serving = "test -p astronomical-daemon -p daemon-http -p daemon-supervisor --lib --test rest_api_tests --test integration_tests speech"
 test-speak-cli = "test -p astronomical-cli speak"
 test-transcription = "test -p audio-contract -p rest-contract -p ipc-protocol -p model-discovery -p whisper -p model-serving -p astronomical-inference-worker --features whisper/direct-mlx,model-serving/direct-mlx --lib -- transcription whisper wav_decoder"
-test-transcription-serving = "test -p astronomical-daemon --lib --test rest_api_tests --test integration_tests transcription"
+test-transcription-serving = "test -p astronomical-daemon -p daemon-http -p daemon-supervisor --lib --test rest_api_tests --test integration_tests transcription"
 test-decide-verb = "test -p astronomical-cli decide"
-test-decisions-daemon = "test -p astronomical-daemon --lib --test integration_tests --test rest_api_tests -- decisions system_one decision_model"
-test-decisions-worker = "test -p model-serving --lib engine_backed_worker::tests::decisions"
+test-decisions-daemon = "test -p astronomical-daemon -p daemon-http -p daemon-supervisor --lib --test integration_tests --test rest_api_tests -- decisions system_one decision_model"
+test-decisions-worker = "test -p model-serving --test unit_tests unit::decisions"
 test-laya-discovery = "test -p config --test integration_tests model_discovery::laya"
 
 # Whole-target real-model acceptance suites and memory probes.

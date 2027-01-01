@@ -22,8 +22,8 @@ use crate::support::daemon::launch_test_executor;
 /// daemon-accumulated session totals must be the sum across events.
 #[tokio::test]
 async fn should_accumulate_session_totals_across_requests() {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the scripted worker fixture path");
+    let worker_executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-test-worker");
     let worker_executor = launch_test_executor(worker_executable_path)
         .await
         .expect("the worker-backed executor should launch the fixture worker");

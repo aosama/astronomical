@@ -6,10 +6,7 @@ use std::collections::HashMap;
 use super::*;
 
 pub(super) fn idle_worker_executable_path() -> PathBuf {
-    PathBuf::from(
-        std::env::var("CARGO_BIN_EXE_astronomical-daemon-idle-worker")
-            .expect("Cargo should provide the idle worker fixture path"),
-    )
+    crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-idle-worker")
 }
 
 /// Launches the idle worker with a performance log under the config home.

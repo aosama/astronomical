@@ -192,7 +192,7 @@ fn should_classify_github_actions_cache_key_inputs_versus_ordinary_workspace_fil
     for ordinary_workspace_path in [
         "crates/serving/model-serving/src/lib.rs",
         "apps/daemon/src/main.rs",
-        "apps/daemon/console/console.js",
+        "apps/daemon-observatory/console/console.js",
         "third-party/about.toml",
         "Cargo.toml",
         ".cargo/config.toml",
@@ -266,7 +266,7 @@ fn should_classify_swift_and_node_inputs_and_gate_the_swift_node_lane_by_event()
         "apps/astronomical-menu/Sources/AstronomicalMenuCore/Menu.swift",
         "apps/astronomical-menu/Tests/AstronomicalMenuContractTests/Fixtures/full.json",
         "apps/thin-talk/web/src/app.ts",
-        "apps/daemon/console/console.js",
+        "apps/daemon-observatory/console/console.js",
         "scripts/internal/render-macos-app-icon.swift",
         "site/schemas/config/v1/astronomical-config.schema.json",
         ".node-version",
@@ -292,7 +292,7 @@ fn should_classify_swift_and_node_inputs_and_gate_the_swift_node_lane_by_event()
 
     let mixed_pr = pull_request_verdict(&[
         "crates/foundation/config/src/lib.rs",
-        "apps/daemon/console/console.js",
+        "apps/daemon-observatory/console/console.js",
     ]);
     assert!(mixed_pr.swift_node_required);
 

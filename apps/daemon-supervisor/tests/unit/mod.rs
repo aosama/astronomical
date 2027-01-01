@@ -1,0 +1,17 @@
+mod astronomical_skill_tests;
+mod attribution_tests;
+mod completion_attribution_log_tests;
+mod config_reload_resolver_tests;
+mod crash_loop_guard_tests;
+mod decisions_service_tests;
+mod generation_log_tests;
+mod model_unload_request_tests;
+mod prefill_progress_tests;
+mod relaunch_memory_tests;
+mod reply_drafting_tests;
+mod reply_generation_speed_tests;
+mod reply_peak_memory_tests;
+mod request_progress_count_tests;
+mod request_seed_tests;
+mod serving_session_snapshot_tests;
+mod speech_service_tests;

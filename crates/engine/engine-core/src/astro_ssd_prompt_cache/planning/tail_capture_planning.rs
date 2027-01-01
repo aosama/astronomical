@@ -118,7 +118,3 @@ pub fn build_tail_block_key(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tail_capture_planning_tests.rs"]
-mod tail_capture_planning_tests;

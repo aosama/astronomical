@@ -266,7 +266,3 @@ fn decode_little_endian_elements(
         _ => unreachable!("dtype was validated by resolve_supported_host_dtype"),
     }
 }
-
-#[cfg(test)]
-#[path = "host_safetensors_reader_tests.rs"]
-mod host_safetensors_reader_tests;

@@ -116,7 +116,7 @@ fn archive_aliases_carry_the_selections_the_compile_step_builds() {
     assert!(
         packages_in_lane(&lane_of_alias("test-integration")).contains(&"memory-policy".to_owned())
     );
-    assert!(lane_table_text().contains("--lib --test integration_tests"));
+    assert!(lane_table_text().contains("--lib --test unit_tests --test integration_tests"));
 }
 
 #[test]
@@ -182,8 +182,9 @@ fn every_tier_lane_applies_its_kind_and_archive_filters() {
         "unit",
     );
     assert!(
-        unit_text.contains("-E 'kind(lib)'") && unit_text.contains("unit-lib.tar.zst"),
-        "the unit lane lost its lib-kind filter or lean unit-lib archive"
+        unit_text.contains("-E 'kind(lib) | test(unit_tests)'")
+            && unit_text.contains("unit-lib.tar.zst"),
+        "the unit lane lost its lib/unit_tests filter or lean unit-lib archive"
     );
     let build_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
     let unit_build_steps = steps_of(required_job(&workflow, "unit-build"), "unit-build");

@@ -13,6 +13,23 @@ use std::path::{Path, PathBuf};
 
 use crate::test_run::TestRunContext;
 
+const DAEMON_MULTIMODE_FIXTURE_BINARY: &str = "astronomical-daemon-test-fixture";
+const DAEMON_FIXTURE_MODES: &[&str] = &[
+    "astronomical-daemon-test-worker",
+    "astronomical-daemon-idle-worker",
+    "astronomical-daemon-test-daemon",
+    "astronomical-daemon-loading-forever-worker",
+    "astronomical-daemon-delayed-engine-ready-worker",
+    "astronomical-daemon-mismatched-ready-worker",
+    "astronomical-daemon-stderr-probe-worker",
+    "astronomical-daemon-replacement-ready-worker",
+];
+const WORKER_MULTIMODE_FIXTURE_BINARY: &str = "astronomical-inference-worker-test-fixture";
+const WORKER_FIXTURE_MODES: &[&str] = &[
+    "astronomical-failing-worker",
+    "astronomical-protocol-mismatch-worker",
+];
+
 /// Returns an explicitly built executable or a sibling of this test's profile.
 ///
 /// Panics with the exact build command when the binary is missing from that
@@ -20,6 +37,55 @@ use crate::test_run::TestRunContext;
 /// instead of surfacing as a confusing spawn error deep inside a journey, and
 /// so a release journey never measures a leftover debug build.
 pub fn workspace_binary(binary_name: &str) -> PathBuf {
+    if DAEMON_FIXTURE_MODES.contains(&binary_name) {
+        let fixture_executable = resolve_concrete_workspace_binary(DAEMON_MULTIMODE_FIXTURE_BINARY);
+        return ensure_fixture_mode_executable(&fixture_executable, binary_name);
+    }
+    if WORKER_FIXTURE_MODES.contains(&binary_name) {
+        let fixture_executable = resolve_concrete_workspace_binary(WORKER_MULTIMODE_FIXTURE_BINARY);
+        return ensure_fixture_mode_executable(&fixture_executable, binary_name);
+    }
+    resolve_concrete_workspace_binary(binary_name)
+}
+
+/// Projects `fixture_executable` under `fixture-modes/<mode_name>` via an
+/// `argv[0]` symlink so child processes run the unified binary with zero
+/// wrapper process overhead while receiving `<mode_name>` in `argv[0]`.
+pub fn ensure_fixture_mode_executable(fixture_executable: &Path, mode_name: &str) -> PathBuf {
+    let parent_directory = fixture_executable
+        .parent()
+        .expect("a compiled fixture executable has a parent directory");
+    let mode_directory = parent_directory.join("fixture-modes");
+    std::fs::create_dir_all(&mode_directory)
+        .expect("the fixture-modes directory should be creatable");
+    let mode_executable_path =
+        mode_directory.join(format!("{mode_name}{}", std::env::consts::EXE_SUFFIX));
+    if std::fs::read_link(&mode_executable_path).ok().as_deref() == Some(fixture_executable) {
+        return mode_executable_path;
+    }
+    #[cfg(unix)]
+    {
+        match std::os::unix::fs::symlink(fixture_executable, &mode_executable_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if std::fs::read_link(&mode_executable_path).ok().as_deref()
+                    != Some(fixture_executable)
+                {
+                    let _ = std::fs::remove_file(&mode_executable_path);
+                    let _ = std::os::unix::fs::symlink(fixture_executable, &mode_executable_path);
+                }
+            }
+            Err(error) => panic!(
+                "failed to create fixture-mode symlink {} -> {}: {error}",
+                mode_executable_path.display(),
+                fixture_executable.display()
+            ),
+        }
+    }
+    mode_executable_path
+}
+
+fn resolve_concrete_workspace_binary(binary_name: &str) -> PathBuf {
     let test_working_directory =
         std::env::current_dir().expect("the test working directory should be readable");
     if let Some(run_context) = TestRunContext::read_from_directory(&test_working_directory)

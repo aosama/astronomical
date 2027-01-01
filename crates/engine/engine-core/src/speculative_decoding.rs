@@ -23,22 +23,4 @@ pub mod unused_drafter_status;
 pub mod verification_decision;
 
 #[cfg(test)]
-mod context_copy_tests;
-#[cfg(test)]
-mod draft_policy_tests;
-#[cfg(test)]
 mod drafter_discovery_tests;
-#[cfg(test)]
-mod edit_realignment_tests;
-#[cfg(test)]
-mod keyed_sampling_tests;
-#[cfg(test)]
-mod numeric_progression_tests;
-#[cfg(test)]
-mod shadow_automaton_tests;
-#[cfg(test)]
-mod suffix_index_tests;
-#[cfg(test)]
-mod tree_rows_tests;
-#[cfg(test)]
-mod verification_decision_tests;

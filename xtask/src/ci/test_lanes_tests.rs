@@ -83,7 +83,7 @@ fn should_build_a_lane_alias_from_its_packages() {
     assert_eq!(
         lane_alias_text("test-integration", &lane_declarations),
         Some(
-            "test --no-fail-fast -p core -p engine --lib --test integration_tests --test hardware_journeys"
+            "test --no-fail-fast -p core -p engine --lib --test unit_tests --test integration_tests --test hardware_journeys"
                 .to_owned()
         )
     );
@@ -99,7 +99,7 @@ fn should_add_the_direct_mlx_feature_only_where_a_package_names_one() {
     assert_eq!(
         lane_alias_text("test-direct-mlx", &lane_declarations),
         Some(
-            "test --no-fail-fast -p engine --features engine/direct-mlx -p probe --lib --test direct_mlx --test mlx_c_coverage_contract_tests -- --test-threads=1"
+            "test --no-fail-fast -p engine --features engine/direct-mlx -p probe --lib --test unit_tests --test direct_mlx --test mlx_c_coverage_contract_tests -- --test-threads=1"
                 .to_owned()
         )
     );
@@ -120,13 +120,13 @@ fn should_build_lean_unit_lib_archive_without_daemon_executables() {
     assert_eq!(
         lane_alias_text("nextest-archive-unit-lib", &lane_declarations),
         Some(
-            "nextest archive --profile ci-without-daemon-executables --archive-file target/nextest-archives/unit-lib.tar.zst -p core -p engine --lib"
+            "nextest archive --profile ci-without-daemon-executables --archive-file target/nextest-archives/unit-lib.tar.zst -p core -p engine --lib --test unit_tests"
                 .to_owned()
         )
     );
     assert_eq!(
         lane_alias_text("compile-ci-unit-lib", &lane_declarations),
-        Some("test --no-fail-fast -p core -p engine --lib".to_owned())
+        Some("test --no-fail-fast -p core -p engine --lib --test unit_tests".to_owned())
     );
     assert_eq!(
         lane_alias_text("compile-ci-integration", &lane_declarations),

@@ -1,7 +1,7 @@
 //! Proves the first generation still completes when InitializeWorker
 //! acknowledgement is still in flight after Idle has made the worker ready.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use astronomical_daemon::{ChatGenerationExecutor, GenerationPerformanceLog, WorkerHandle};
 use ipc_protocol::{
@@ -19,10 +19,8 @@ const DELAYED_STARTUP_RUNTIME_CONFIGURATION_GENERATION: &str =
 
 #[tokio::test]
 async fn should_complete_generation_when_startup_runtime_acknowledgement_is_still_in_flight() {
-    let worker_executable_path = PathBuf::from(
-        std::env::var("CARGO_BIN_EXE_astronomical-daemon-idle-worker")
-            .expect("Cargo should provide the idle worker fixture path"),
-    );
+    let worker_executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-idle-worker");
     let temporary_log_directory =
         tempfile::tempdir().expect("test performance log directory should be created");
     let worker_handle = WorkerHandle::launch_with_startup_configuration(

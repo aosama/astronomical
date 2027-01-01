@@ -157,11 +157,13 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "config",
+ "daemon-http",
+ "daemon-observatory",
+ "daemon-supervisor",
  "decision-contract",
  "download-catalog",
  "fs4",
  "futures-util",
- "idna_adapter",
  "image",
  "ipc-protocol",
  "libc",
@@ -179,7 +181,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
- "tower-http",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -640,6 +641,82 @@ name = "daachorse"
 version = "3.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5614204febbc33cc07a2806aa6440b904ac012b68eecc37f4493ea4a76455a3d"
+
+[[package]]
+name = "daemon-http"
+version = "0.2.184"
+dependencies = [
+ "audio-contract",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "config",
+ "daemon-observatory",
+ "daemon-supervisor",
+ "decision-contract",
+ "download-catalog",
+ "fs4",
+ "futures-util",
+ "idna_adapter",
+ "image",
+ "ipc-protocol",
+ "libc",
+ "lowercase-hex",
+ "model-library",
+ "ngram-database-contract",
+ "qwen4-ngram-store",
+ "reqwest",
+ "rest-contract",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+]
+
+[[package]]
+name = "daemon-observatory"
+version = "0.2.184"
+dependencies = [
+ "axum",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "daemon-supervisor"
+version = "0.2.184"
+dependencies = [
+ "audio-contract",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "config",
+ "decision-contract",
+ "download-catalog",
+ "futures-util",
+ "image",
+ "ipc-protocol",
+ "libc",
+ "lowercase-hex",
+ "model-library",
+ "ngram-database-contract",
+ "qwen4-ngram-store",
+ "rest-contract",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+]
 
 [[package]]
 name = "darling"

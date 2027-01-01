@@ -124,3 +124,28 @@ fn should_count_nested_layer_and_family_crate_trees_and_ignore_deeper_non_packag
 
     assert_eq!(count_tiers(fixture_directory.path()), [2, 1, 0, 0]);
 }
+
+#[test]
+fn should_count_externalized_tests_unit_directory_under_unit_tier_not_integration() {
+    let fixture_directory = tempfile::tempdir().expect("a fixture directory");
+    write_fixture_file(
+        &fixture_directory
+            .path()
+            .join("crates/contracts/ipc-protocol/tests/unit_tests.rs"),
+        "mod unit;\n",
+    );
+    write_fixture_file(
+        &fixture_directory
+            .path()
+            .join("crates/contracts/ipc-protocol/tests/unit/round_trip_tests.rs"),
+        "#[test]\nfn should_round_trip_public_wire_frame() {}\n",
+    );
+    write_fixture_file(
+        &fixture_directory
+            .path()
+            .join("crates/contracts/ipc-protocol/tests/integration_tests.rs"),
+        "#[test]\nfn should_connect_over_socket() {}\n",
+    );
+
+    assert_eq!(count_tiers(fixture_directory.path()), [1, 1, 0, 0]);
+}

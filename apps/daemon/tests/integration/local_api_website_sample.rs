@@ -371,7 +371,7 @@ fn opencode_plugin_install_names(published_text: &str) -> Vec<String> {
 const OPENCODE_PLUGIN_INSTALL_PUBLICATIONS: [&str; 6] = [
     "../../site/local-api.html",
     "../../site/support.html",
-    "console/index.html",
+    "../daemon-observatory/console/index.html",
     "../../README.md",
     "../../docs/how-it-works.md",
     "../../integrations/opencode/README.md",

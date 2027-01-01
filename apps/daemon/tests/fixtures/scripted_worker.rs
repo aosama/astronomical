@@ -5,15 +5,11 @@ use ipc_protocol::{
     RequestId, WorkerCommand, WorkerEvent,
 };
 
-mod fixture_memory_limit_answers;
-mod scripted_worker_cancellation;
-mod scripted_worker_chat;
-mod scripted_worker_decisions;
-mod scripted_worker_image;
-mod scripted_worker_output_fixtures;
-mod scripted_worker_parallel_slots;
-mod scripted_worker_single_shot;
-mod scripted_worker_speech;
+use super::{
+    fixture_memory_limit_answers, scripted_worker_cancellation, scripted_worker_chat,
+    scripted_worker_image, scripted_worker_output_fixtures, scripted_worker_parallel_slots,
+    scripted_worker_single_shot,
+};
 
 use scripted_worker_cancellation::{
     CancellationMlxTelemetry, EXPERT_STREAMING_TELEMETRY_FIXTURE_MODEL_ID,
@@ -28,8 +24,7 @@ use scripted_worker_output_fixtures::send_scripted_chat_output;
 const READY_MODEL_ID_ENVIRONMENT_VARIABLE: &str = "ASTRONOMICAL_TEST_WORKER_READY_MODEL_ID";
 const DEFAULT_READY_MODEL_ID: &str = "astronomical/test-worker";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+pub(crate) async fn run() -> ExitCode {
     match run_fixture().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(fixture_error) => {

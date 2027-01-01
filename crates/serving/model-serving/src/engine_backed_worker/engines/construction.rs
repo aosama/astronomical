@@ -120,4 +120,22 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         self.parallel_slots_status = Some(parallel_slots_status);
         self
     }
+
+    /// Configures machine and effective MLX memory ceilings on a directly assembled worker.
+    #[must_use]
+    pub const fn with_mlx_memory_ceilings(
+        mut self,
+        machine_mlx_memory_ceiling_bytes: u64,
+        effective_mlx_memory_ceiling_bytes: u64,
+    ) -> Self {
+        self.machine_mlx_memory_ceiling_bytes = machine_mlx_memory_ceiling_bytes;
+        self.effective_mlx_memory_ceiling_bytes = effective_mlx_memory_ceiling_bytes;
+        self
+    }
+
+    /// Returns the settled autoregressive engine placement, if an autoregressive engine is loaded.
+    #[must_use]
+    pub const fn engine_placement(&self) -> Option<crate::EnginePlacement> {
+        self.engine_placement
+    }
 }

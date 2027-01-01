@@ -88,7 +88,7 @@ const GITHUB_ACTIONS_CACHE_INPUT_PATH_PREFIXES: &[&str] = &[
 const SWIFT_NODE_INPUT_PATH_PREFIXES: &[&str] = &[
     "apps/astronomical-menu/",
     "apps/thin-talk/",
-    "apps/daemon/console/",
+    "apps/daemon-observatory/console/",
     "scripts/internal/",
     "site/schemas/",
     ".node-version",

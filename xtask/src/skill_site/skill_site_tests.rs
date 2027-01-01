@@ -58,7 +58,7 @@ fn write_engine_embedding(repository_root: &Path, embedded_paths: &[&str], decla
         source_text.push_str(&format!("    skill_file!(\"{embedded_path}\"),\n"));
     }
     source_text.push_str("];\n");
-    let source_path = repository_root.join("apps/daemon/src/astronomical_skill.rs");
+    let source_path = repository_root.join("apps/daemon-supervisor/src/astronomical_skill.rs");
     fs::create_dir_all(source_path.parent().expect("source folder")).expect("source folder");
     fs::write(source_path, source_text).expect("engine source");
 }
@@ -95,12 +95,12 @@ fn should_refuse_the_check_when_the_engine_source_is_missing() {
     fs::remove_file(
         repository
             .path()
-            .join("apps/daemon/src/astronomical_skill.rs"),
+            .join("apps/daemon-supervisor/src/astronomical_skill.rs"),
     )
     .expect("remove the engine source");
     let refusal = run(repository.path(), &check_arguments()).expect_err("no engine source");
     assert!(
-        refusal.contains("cannot read apps/daemon/src/astronomical_skill.rs"),
+        refusal.contains("cannot read apps/daemon-supervisor/src/astronomical_skill.rs"),
         "{refusal}"
     );
 }

@@ -35,6 +35,3 @@ pub fn resolve_optiq_metadata_relative_path(model_directory: &Path) -> Option<&'
             .is_file(),
     )
 }
-
-#[cfg(test)]
-mod metadata_location_tests;

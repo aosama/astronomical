@@ -153,6 +153,6 @@ fn config_with_installed_model() -> Arc<RwLock<ResolvedRuntimeConfig>> {
             1,
         ),
         logging_config: LoggingConfig::new(PathBuf::from("/fictional/logs"), LogLevel::Warn, 7),
-        ..crate::config::config_reload_tests::sample_resolved_config()
+        ..crate::config::config_reload_test_support::sample_resolved_config()
     }))
 }

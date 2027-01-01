@@ -1,6 +1,6 @@
 //! The engine's own list of the skill files it compiles in.
 //!
-//! `apps/daemon/src/astronomical_skill.rs` embeds every file of
+//! `apps/daemon-supervisor/src/astronomical_skill.rs` embeds every file of
 //! `skill/astronomical` with `include_str!`, listed in `EMBEDDED_SKILL_FILES`
 //! with its length. A page added or removed without that list changing fails
 //! only when the engine compiles, which happens on the macOS lanes alone.
@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 
 /// The engine's file that embeds the skill, relative to the repository root.
-pub const EMBEDDING_SOURCE_FILE: &str = "apps/daemon/src/astronomical_skill.rs";
+pub const EMBEDDING_SOURCE_FILE: &str = "apps/daemon-supervisor/src/astronomical_skill.rs";
 const EMBEDDED_FILE_MACRO: &str = "skill_file!(\"";
 const EMBEDDED_LIST_DECLARATION: &str = "EMBEDDED_SKILL_FILES: [(&str, &str); ";
 

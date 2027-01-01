@@ -13,8 +13,8 @@ use crate::support::daemon;
 async fn should_persist_worker_astro_ssd_prompt_cache_diagnostics_for_a_completed_user_request() {
     let performance_log_directory = tempfile::tempdir()
         .expect("the diagnostics journey should create a performance log directory");
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
+    let worker_executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-test-worker");
     let worker_executor = daemon::launch_test_executor_with_performance_log_directory(
         worker_executable_path,
         performance_log_directory.path(),

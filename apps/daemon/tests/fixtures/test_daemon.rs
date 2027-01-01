@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 //! Stand-in `astronomicald` for cross-process tests: the same HTTP and IPC
 //! surfaces as the real daemon, but its worker is a scripted fixture binary,
 //! so journeys drive the whole process tree without model artifacts. Setting
@@ -36,8 +34,7 @@ const DISCOVERED_IMAGE_MODEL_ID_ENVIRONMENT_VARIABLE: &str =
 /// worker never stores blocks, so only the wiring must be coherent.
 const FIXTURE_ASTRO_SSD_PROMPT_CACHE_MAXIMUM_SIZE_BYTES: u64 = 50_000_000_000;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+pub(crate) async fn run() -> Result<(), Box<dyn Error>> {
     let state_directory = state_directory_argument()?;
     let instance_paths = AstronomicalInstancePaths::for_state_directory(
         state_directory.clone(),

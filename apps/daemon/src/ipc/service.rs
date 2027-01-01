@@ -16,7 +16,7 @@ use tokio::{sync::watch, task::JoinSet};
 
 use super::generation_request::{GenerationRequest, handle_generation_request};
 use crate::{
-    GenerationStartError, WorkerRequestExecutor,
+    WorkerRequestExecutor,
     config::config_reload::ResolvedRuntimeConfig,
     library::{DownloadCatalog, LibraryDownloadCoordinator},
     performance::attribution::{
@@ -583,24 +583,7 @@ pub(crate) fn unknown_model_rejection_reason(
     }
 }
 
-pub(crate) fn generation_start_rejection_reason(start_error: GenerationStartError) -> String {
-    match start_error {
-        GenerationStartError::CapacityUnavailable => {
-            "no generation capacity is available".to_owned()
-        }
-        GenerationStartError::ModelLoadFailed {
-            model_load_failure_reason,
-        } => format!("the model could not be loaded: {model_load_failure_reason}"),
-        GenerationStartError::RequestTooLarge {
-            actual_ipc_message_bytes,
-            maximum_ipc_message_bytes,
-        } => format!(
-            "the request is {actual_ipc_message_bytes} bytes but the IPC limit is \
-             {maximum_ipc_message_bytes} bytes"
-        ),
-        GenerationStartError::WorkerUnavailable => "the worker is unavailable".to_owned(),
-    }
-}
+pub(crate) use crate::serving::chat_generation_executor::generation_start_rejection_reason;
 
 pub(super) async fn send_terminal_streaming_response(
     mut streaming_response_writer: StreamingResponseWriter,

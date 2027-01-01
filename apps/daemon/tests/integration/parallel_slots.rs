@@ -19,8 +19,8 @@ use crate::support::daemon::{
 const PARALLEL_MODEL_ID: &str = "astronomical/test-worker";
 
 async fn launch_two_slot_test_worker() -> WorkerHandle {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
+    let worker_executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-test-worker");
     let temporary_directory = tempfile::tempdir().expect("temp dir should create");
     let mut startup_configuration = default_worker_startup_configuration(
         "parallel-slots-generation",

@@ -14,8 +14,8 @@ use crate::support::daemon;
 
 #[tokio::test]
 async fn should_publish_the_ready_model_identity_from_the_worker_readiness_event() {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the scripted worker fixture path");
+    let worker_executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-test-worker");
     let worker_executor = daemon::launch_test_executor(worker_executable_path)
         .await
         .expect("the worker-backed executor should launch the fixture worker");

@@ -1,7 +1,5 @@
 mod artifact;
 mod artifact_helpers;
-#[cfg(test)]
-mod artifact_public_reason_tests;
 pub mod atlas_artifact;
 pub mod atlas_expert_layer_plans;
 mod memory_geometry_measurements;

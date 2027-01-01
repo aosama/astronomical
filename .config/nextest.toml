@@ -20,14 +20,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # journey on another machine.
 archive.include = [
     { path = "debug/astronomicald", relative-to = "target", on-missing = "error" },
-    { path = "debug/astronomical-daemon-test-worker", relative-to = "target", on-missing = "error" },
-    { path = "debug/astronomical-daemon-idle-worker", relative-to = "target", on-missing = "error" },
-    { path = "debug/astronomical-daemon-test-daemon", relative-to = "target", on-missing = "error" },
-    { path = "debug/astronomical-daemon-loading-forever-worker", relative-to = "target", on-missing = "error" },
-    { path = "debug/astronomical-daemon-delayed-engine-ready-worker", relative-to = "target", on-missing = "error" },
-    { path = "debug/astronomical-daemon-mismatched-ready-worker", relative-to = "target", on-missing = "error" },
-    { path = "debug/astronomical-daemon-stderr-probe-worker", relative-to = "target", on-missing = "error" },
-    { path = "debug/astronomical-daemon-replacement-ready-worker", relative-to = "target", on-missing = "error" },
+    { path = "debug/astronomical-daemon-test-fixture", relative-to = "target", on-missing = "error" },
     # The MLX metallib: see the note under the next profile.
     { path = "debug/Resources/share/mlx/mlx.metallib", relative-to = "target", on-missing = "error" },
 ]

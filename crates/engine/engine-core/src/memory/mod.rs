@@ -90,7 +90,6 @@ pub use admission::{
     rotating_committed_token_count, rotating_prefill_transient_token_count,
     safe_minimum_active_memory_ceiling_bytes,
 };
-#[cfg(feature = "direct-mlx")]
 pub use astro_expert_cache_arithmetic::source_expert_page_payload_bytes;
 #[cfg(feature = "direct-mlx")]
 pub use astro_expert_cache_arithmetic::{

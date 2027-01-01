@@ -1,8 +1,6 @@
 //! Worker telemetry, prompt-cache diagnostics, and execution reports.
 
 pub(crate) mod astro_ssd_prompt_cache_diagnostics;
-#[cfg(test)]
-mod astro_ssd_prompt_cache_diagnostics_tests;
 pub(crate) mod custom_metal_kernel_report;
 pub(crate) mod draft_model_status;
 pub(crate) mod expert_layer_seating;

@@ -282,7 +282,3 @@ where
             .update_mlx_memory_limit_boxed(requested_mlx_memory_ceiling_bytes)
     }
 }
-
-#[cfg(test)]
-#[path = "dyn_engine_tests.rs"]
-mod dyn_engine_tests;

@@ -92,7 +92,3 @@ impl AstroSsdPromptCachePendingPublications {
             .unwrap_or_else(PoisonError::into_inner)
     }
 }
-
-#[cfg(test)]
-#[path = "pending_publications_tests.rs"]
-mod pending_publications_tests;
