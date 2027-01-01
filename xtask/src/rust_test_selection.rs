@@ -82,6 +82,8 @@ pub(crate) fn rust_test_selection_for(
     repository_root: &Path,
     changed_paths: &[String],
     native_inputs_changed: bool,
+    base_lockfile_text: Option<&str>,
+    head_lockfile_text: Option<&str>,
 ) -> RustTestSelection {
     match read_selection_inputs(repository_root) {
         Ok((workspace_graph, external_readers, lane_package_names)) => select_rust_tests(
@@ -90,6 +92,8 @@ pub(crate) fn rust_test_selection_for(
             &external_readers,
             &lane_package_names,
             native_inputs_changed,
+            base_lockfile_text,
+            head_lockfile_text,
         ),
         Err(read_error) => RustTestSelection::All {
             reason: format!("selection inputs unreadable: {read_error}"),

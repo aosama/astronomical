@@ -174,6 +174,8 @@ fn should_classify_github_actions_cache_key_inputs_versus_ordinary_workspace_fil
         "third-party/tool-pins/Cargo.toml",
         "third-party/native-dependency-manifest.cmake",
         "third-party/pins/mlx.cmake",
+        "crates/hardware/neural-engine/build.rs",
+        "crates/hardware/neural-engine/native/core_ai_bridge.swift",
         ".github/workflows/ci.yml",
         ".github/actions/astronomical-cache/action.yml",
         "apps/astronomical-menu/Sources/Menu.swift",

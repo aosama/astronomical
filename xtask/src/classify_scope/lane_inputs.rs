@@ -75,6 +75,8 @@ const GITHUB_ACTIONS_CACHE_INPUT_PATH_PREFIXES: &[&str] = &[
     "third-party/tool-pins/",
     "third-party/native-dependency-manifest.cmake",
     "third-party/pins/",
+    "crates/hardware/neural-engine/build.rs",
+    "crates/hardware/neural-engine/native/",
     ".github/workflows/ci.yml",
     ".github/actions/",
     "apps/astronomical-menu/",

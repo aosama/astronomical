@@ -251,6 +251,7 @@ jobs:
             printf 'NATIVE_BUILD_ENTRY_DIRECTORY=%s\n' "$native_build_entry_directory"
             printf 'ASTRONOMICAL_NATIVE_BUILD_STORE_DIR=%s\n' "$native_build_store_directory"
             printf 'ASTRONOMICAL_NATIVE_BUILD_STATUS_FILE=%s\n' "$native_build_status_file"
+            printf 'ASTRONOMICAL_NEURAL_ENGINE_BRIDGE_CACHE_DIR=%s\n' "$HOME/Library/Caches/Astronomical/neural-engine-bridge"
             printf 'SCCACHE_DIR=%s\n' "$HOME/Library/Caches/Astronomical/sccache"
             printf '%s\n' 'RUSTC_WRAPPER=sccache'
             # Disable debuginfo in CI dev/test builds only: local Cargo.toml
@@ -298,6 +299,14 @@ jobs:
           # the rest: each PR reads its own scope first, then the default
           # branch's, so a main-run save serves every later pull request.
           key: astronomical-v2-native-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_BUILD_IDENTITY }}
+      - name: Restore Neural Engine native bridge from the github_actions_cache
+        id: neural-engine-bridge-cache
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: neural-engine-bridge
+          path: ~/Library/Caches/Astronomical/neural-engine-bridge
+          key: astronomical-v2-neural-engine-bridge-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('crates/hardware/neural-engine/build.rs', 'crates/hardware/neural-engine/native/**') }}
       - name: Restore sccache from the github_actions_cache
         id: sccache-cache
         uses: ./.github/actions/astronomical-cache
@@ -541,6 +550,15 @@ jobs:
           owner: native-build
           path: ${{ env.NATIVE_BUILD_ENTRY_DIRECTORY }}
           key: astronomical-v2-native-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_BUILD_IDENTITY }}
+      - name: Save Neural Engine native bridge to the github_actions_cache
+        id: neural-engine-bridge-cache-save
+        if: ${{ !cancelled() && steps.neural-engine-bridge-cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: save
+          owner: neural-engine-bridge
+          path: ~/Library/Caches/Astronomical/neural-engine-bridge
+          key: astronomical-v2-neural-engine-bridge-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('crates/hardware/neural-engine/build.rs', 'crates/hardware/neural-engine/native/**') }}
       - name: Enforce sccache size budget
         id: sccache-budget
         # A restore that hits the primary key marks cache-hit=true and skips

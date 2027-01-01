@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::external_reads::is_same_or_beneath;
 use super::workspace_graph::WorkspaceGraph;
-use crate::classify_scope::is_static_only_path;
+use crate::classify_scope::{is_static_only_path, lockfile_change_reaches};
 
 /// The Swift and web apps: no Rust package lives here, and a file here
 /// reaches Rust only when a package reads it, which the readers map shows.
@@ -42,13 +42,17 @@ enum PathEffect {
 
 /// Selects the packages of `lane_package_names` that `changed_paths` can
 /// affect. `external_readers` maps a path outside the packages to the
-/// packages that read it.
+/// packages that read it. When `Cargo.lock` changed, `base_lockfile_text` and
+/// `head_lockfile_text` let `lockfile_change_reaches` narrow the lockfile edit
+/// to the packages whose locked dependency closure actually changed.
 pub(crate) fn select_rust_tests(
     changed_paths: &[String],
     workspace_graph: &WorkspaceGraph,
     external_readers: &BTreeMap<String, BTreeSet<String>>,
     lane_package_names: &BTreeSet<String>,
     native_inputs_changed: bool,
+    base_lockfile_text: Option<&str>,
+    head_lockfile_text: Option<&str>,
 ) -> RustTestSelection {
     if native_inputs_changed {
         return RustTestSelection::All {
@@ -57,7 +61,13 @@ pub(crate) fn select_rust_tests(
     }
     let mut seed_package_names = BTreeSet::new();
     for changed_path in changed_paths {
-        match path_effect(changed_path, workspace_graph, external_readers) {
+        match path_effect(
+            changed_path,
+            workspace_graph,
+            external_readers,
+            base_lockfile_text,
+            head_lockfile_text,
+        ) {
             PathEffect::Packages(package_names) => seed_package_names.extend(package_names),
             PathEffect::Ignored => {}
             PathEffect::Everything => {
@@ -80,9 +90,14 @@ fn path_effect(
     changed_path: &str,
     workspace_graph: &WorkspaceGraph,
     external_readers: &BTreeMap<String, BTreeSet<String>>,
+    base_lockfile_text: Option<&str>,
+    head_lockfile_text: Option<&str>,
 ) -> PathEffect {
-    if is_manifest_or_workspace_setting(changed_path) {
+    if is_workspace_wide_setting(changed_path) {
         return PathEffect::Everything;
+    }
+    if changed_path == "Cargo.lock" {
+        return lockfile_path_effect(workspace_graph, base_lockfile_text, head_lockfile_text);
     }
     let mut package_names = readers_of(changed_path, external_readers);
     if let Some(owning_package) = workspace_graph.owning_package(changed_path) {
@@ -100,15 +115,42 @@ fn path_effect(
     PathEffect::Everything
 }
 
-/// A manifest change can move features that every package in the same cargo
-/// command shares, and the workspace settings reach every package, so either
-/// selects everything. An edit to `.cargo/config.toml` that touches only
-/// comments or aliases no lane runs never arrives here: the classifier takes
-/// it out first (`paths_that_can_change_tests`).
-fn is_manifest_or_workspace_setting(changed_path: &str) -> bool {
+/// Narrows a `Cargo.lock` edit to the workspace packages whose transitive
+/// locked dependency entries changed. Unreadable lockfiles fail safe to
+/// `PathEffect::Everything`.
+fn lockfile_path_effect(
+    workspace_graph: &WorkspaceGraph,
+    base_lockfile_text: Option<&str>,
+    head_lockfile_text: Option<&str>,
+) -> PathEffect {
+    if base_lockfile_text.is_none() || head_lockfile_text.is_none() {
+        return PathEffect::Everything;
+    }
+    let reached_packages: BTreeSet<String> = workspace_graph
+        .packages
+        .keys()
+        .filter(|package_name| {
+            lockfile_change_reaches(base_lockfile_text, head_lockfile_text, package_name)
+        })
+        .cloned()
+        .collect();
+    if reached_packages.is_empty() {
+        PathEffect::Ignored
+    } else {
+        PathEffect::Packages(reached_packages)
+    }
+}
+
+/// Workspace-wide manifest, toolchain, and cargo settings reach every package,
+/// so they select everything. Member manifests (`<member>/Cargo.toml`) are
+/// placed on their owning package and widened via `with_dependents`, while
+/// deleted member manifests fall through as unplaced to select everything.
+/// `Cargo.lock` is narrowed via `lockfile_change_reaches`. An edit to
+/// `.cargo/config.toml` that touches only comments or aliases no lane runs
+/// never arrives here: the classifier takes it out first
+/// (`paths_that_can_change_tests`).
+fn is_workspace_wide_setting(changed_path: &str) -> bool {
     changed_path == "Cargo.toml"
-        || changed_path.ends_with("/Cargo.toml")
-        || changed_path == "Cargo.lock"
         || changed_path == "rust-toolchain.toml"
         || changed_path.starts_with(".cargo/")
 }

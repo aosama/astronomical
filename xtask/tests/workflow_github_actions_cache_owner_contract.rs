@@ -215,6 +215,12 @@ fn github_actions_cache_owners_are_disjoint_composite_users() {
     );
     assert_composite_github_actions_cache_owner(
         &verification_steps,
+        "neural-engine-bridge-cache",
+        &["~/Library/Caches/Astronomical/neural-engine-bridge"],
+        &mut restored_paths,
+    );
+    assert_composite_github_actions_cache_owner(
+        &verification_steps,
         "sccache-cache",
         &["~/Library/Caches/Astronomical/sccache"],
         &mut restored_paths,
