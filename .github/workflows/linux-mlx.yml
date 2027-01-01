@@ -1,13 +1,13 @@
 name: Linux MLX workspace
 
 # Linux x86_64 and aarch64 build the whole workspace against MLX's CPU backend
-# and run its tests (issue #2424), once a night and on demand.
+# and run its tests (issue #2424), once a week and on demand.
 #
-# This ran on every pull request until 2026-11-30. Astronomical ships for
-# Apple silicon, so a pull request waits for the macOS lanes; the two Linux
-# runners cost 8.8 of a run's 28.8 runner minutes and told a pull request
-# nothing about the product it changes. A Linux break is now found the next
-# morning instead of before merge: a failed night opens an issue, or adds to
+# This ran on every pull request until 2026-11-30 and nightly until 2026-12-31.
+# Astronomical ships for Apple silicon, so a pull request waits for the macOS
+# lanes; running the two Linux runners every week instead of nightly saves
+# runner minutes while keeping x86_64 and aarch64 coverage. A Linux break is
+# found on the next weekly run: a failed run opens an issue, or adds to
 # the one already open, and `gh workflow run linux-mlx.yml --ref <branch>`
 # checks a branch that changes Linux-specific code before it merges.
 #
@@ -18,9 +18,9 @@ name: Linux MLX workspace
 
 on:
   schedule:
-    # 03:11 UTC, off the hour to dodge GitHub's top-of-hour schedule
-    # congestion and after the notices check of 02:23.
-    - cron: "11 3 * * *"
+    # Weekly overnight on Sundays at 03:11 UTC, off the hour to dodge
+    # GitHub's top-of-hour schedule congestion and after the notices check.
+    - cron: "11 3 * * 0"
   workflow_dispatch:
 
 permissions:
