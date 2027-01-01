@@ -45,8 +45,11 @@ List the exact focused and repository checks that passed. State any hardware-dep
 
 ## Safety
 
+<!-- Enforced by .github/scripts/pull-request-issue-compliance.js: contributors must check ([x]) the unit tests, integration tests, and offline Metal kernel compilation boxes below to certify local verification before merge. -->
+
 - [ ] All unit tests passed locally before I opened this PR.
 - [ ] All integration tests passed locally before I opened this PR.
+- [ ] Offline Metal kernel compilation (`cargo xtask check-metal-kernels`) passed locally (or no `.metal` / kernel files changed).
 - [ ] No credentials, personal paths, prompts, model inventories, proprietary artifacts, or machine logs are included.
 - [ ] Model precision and output semantics are preserved or explicitly justified.
 - [ ] Performance and memory effects are measured when you changed code in the critical path for inference.

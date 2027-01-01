@@ -166,7 +166,7 @@ jobs:
                 );
                 return;
               }
-              await publishComplianceStatus("failure", "PR compliance failed (linked issue or Improvements section); see workflow log");
+              await publishComplianceStatus("failure", "PR compliance failed (linked issue, Improvements, or local verification checklist); see workflow log");
               core.setFailed(error.message);
             } finally {
               core.info(

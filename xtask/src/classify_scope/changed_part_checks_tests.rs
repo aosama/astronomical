@@ -47,20 +47,23 @@ fn should_run_only_the_check_whose_part_changed() {
 }
 
 #[test]
-fn should_compile_the_kernels_when_a_kernel_its_header_or_the_checker_changes() {
+fn should_not_open_macos_changed_part_checks_for_metal_kernel_inputs() {
     for kernel_input in [
-        "crates/families/text/qwen35/src/expert/metal/astro_family_qwen35_gather.metal",
+        "crates/families/text/qwen4-hybrid/src/metal/astro_family_qwen4_hybrid_hc.metal",
         "crates/engine/model-primitives/src/metal_common/astro_primitive_ops.h",
         "crates/foundation/metal-kernel-declarations/src/signature_block.rs",
         "third-party/patches/mlx/0001-example.patch",
         "xtask/src/check_metal_kernels/offline_compile.rs",
     ] {
-        assert!(
-            checks_for(&[kernel_input]).metal_kernel_check,
-            "{kernel_input} must compile the kernels"
+        assert_eq!(
+            checks_for(&[kernel_input]),
+            ChangedPartChecks {
+                xtask_tests: kernel_input.starts_with("xtask/"),
+                ..ChangedPartChecks::none()
+            },
+            "{kernel_input} must not trigger macOS offline Metal compilation (#3750)"
         );
     }
-    assert!(!checks_for(&["crates/families/text/qwen35/src/expert/routing.rs"]).metal_kernel_check);
 }
 
 #[test]
@@ -121,12 +124,11 @@ fn should_publish_one_line_a_check_and_whether_any_is_needed() {
             "neural_engine_tests_required=false",
             "xtask_tests_required=true",
             "test_fixture_tests_required=false",
-            "metal_kernel_check_required=false",
             "changed_part_checks_required=true",
         ]
     );
     assert_eq!(
-        output_lines(ChangedPartChecks::none())[4],
+        output_lines(ChangedPartChecks::none())[3],
         "changed_part_checks_required=false"
     );
 }
@@ -165,7 +167,6 @@ fn should_run_the_checks_of_the_crates_a_lockfile_change_reaches() {
             ..ChangedPartChecks::none()
         }
     );
-    // xtask runs the kernel check, so its dependencies reach that check too.
     assert_eq!(
         lockfile_change_reaching(LockfileReach {
             xtask: true,
@@ -173,17 +174,6 @@ fn should_run_the_checks_of_the_crates_a_lockfile_change_reaches() {
         }),
         ChangedPartChecks {
             xtask_tests: true,
-            metal_kernel_check: true,
-            ..ChangedPartChecks::none()
-        }
-    );
-    assert_eq!(
-        lockfile_change_reaching(LockfileReach {
-            metal_kernel_declarations: true,
-            ..LockfileReach::nothing()
-        }),
-        ChangedPartChecks {
-            metal_kernel_check: true,
             ..ChangedPartChecks::none()
         }
     );
