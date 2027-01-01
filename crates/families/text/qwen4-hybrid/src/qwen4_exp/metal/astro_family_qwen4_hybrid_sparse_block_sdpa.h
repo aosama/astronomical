@@ -142,3 +142,73 @@ inline void astro_qwen35_sparse_sdpa_accumulate_tile(
         );
     }
 }
+
+// Masked suffix tile accumulation for branching draft-tree sparse SDPA (#3778):
+// bit `sub` of `token_mask` selects whether token `sub` in `k_tile`/`v_tile`
+// is visible to the current tree query row.
+template <typename T, int D, int COMPRESS, uint ELEMS, uint VEC_W>
+inline void astro_qwen35_sparse_sdpa_accumulate_masked_tile(
+    uint token_mask,
+    uint lane,
+    const thread float (&q_reg)[ELEMS],
+    const threadgroup vec<T, VEC_W>* k_tile,
+    const threadgroup vec<T, VEC_W>* v_tile,
+    thread float (&acc)[ELEMS],
+    thread float& m_val,
+    thread float& l_val
+) {
+    constexpr uint CHUNKS = ELEMS / VEC_W;
+    constexpr uint D_VECS = uint(D) / VEC_W;
+
+    float scores[COMPRESS];
+    float block_m = -INFINITY;
+    #pragma unroll
+    for (uint sub = 0u; sub < uint(COMPRESS); ++sub) {
+        if ((token_mask & (1u << sub)) != 0u) {
+            const uint tile_vec_base = sub * D_VECS;
+            float dot = 0.0f;
+            #pragma unroll
+            for (uint c = 0u; c < CHUNKS; ++c) {
+                const vec<T, VEC_W> kv = k_tile[tile_vec_base + c * 32u + lane];
+                #pragma unroll
+                for (uint w = 0u; w < VEC_W; ++w) {
+                    dot = metal::fma(q_reg[c * VEC_W + w], float(kv[w]), dot);
+                }
+            }
+            const float score = metal::simd_sum(dot);
+            scores[sub] = score;
+            block_m = metal::max(block_m, score);
+        } else {
+            scores[sub] = -INFINITY;
+        }
+    }
+
+    if (block_m == -INFINITY) {
+        return;
+    }
+    const float new_m = metal::max(m_val, block_m);
+    const float rescale = (m_val == -INFINITY) ? 0.0f : metal::fast::exp2(m_val - new_m);
+    l_val *= rescale;
+    #pragma unroll
+    for (uint e = 0u; e < ELEMS; ++e) {
+        acc[e] *= rescale;
+    }
+    m_val = new_m;
+
+    #pragma unroll
+    for (uint sub = 0u; sub < uint(COMPRESS); ++sub) {
+        if ((token_mask & (1u << sub)) != 0u) {
+            const float weight = metal::fast::exp2(scores[sub] - m_val);
+            l_val += weight;
+            const uint tile_vec_base = sub * D_VECS;
+            #pragma unroll
+            for (uint c = 0u; c < CHUNKS; ++c) {
+                const vec<T, VEC_W> vv = v_tile[tile_vec_base + c * 32u + lane];
+                #pragma unroll
+                for (uint w = 0u; w < VEC_W; ++w) {
+                    acc[c * VEC_W + w] = metal::fma(weight, float(vv[w]), acc[c * VEC_W + w]);
+                }
+            }
+        }
+    }
+}

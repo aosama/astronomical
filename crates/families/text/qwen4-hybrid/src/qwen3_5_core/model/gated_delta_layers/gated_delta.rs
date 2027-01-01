@@ -60,12 +60,41 @@ impl Qwen3_5ModelBase {
         boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        self.forward_linear_attention_with_ane_tiles(
+            hidden_states,
+            token_count,
+            decoder_layer_index,
+            linear_attention_weights,
+            convolution_state,
+            recurrent_state,
+            boundary_checkpoint_collector,
+            None,
+            performance_attribution,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_linear_attention_with_ane_tiles(
+        &self,
+        hidden_states: &MlxArray,
+        token_count: i32,
+        decoder_layer_index: usize,
+        linear_attention_weights: &Qwen3_5LinearAttentionWeights,
+        convolution_state: &mut ConvolutionState,
+        recurrent_state: &mut GatedDeltaRecurrentState,
+        boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
+        pre_prepared_ane_tiles: Option<
+            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+        >,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
         let front = self.prepare_linear_attention_front_half(
             super::gated_delta_ane_prefill::LinearAttentionProjectionInputs {
                 hidden_states,
                 weights: linear_attention_weights,
                 token_count,
                 decoder_layer_index,
+                pre_prepared_ane_tiles,
             },
             performance_attribution,
         )?;

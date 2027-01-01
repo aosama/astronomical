@@ -96,23 +96,28 @@ impl FlashNextLaneState {
         norm_weight: &MlxArray,
         connection: &crate::qwen4_exp::hyper_connection::HyperConnectionWeights,
         architecture: &Qwen4ExpArchitecture,
+        ane_spec: Option<
+            crate::qwen3_5_core::model::attention::mixer_out_engine::AneTileEmissionSpec,
+        >,
     ) -> Result<LaneRead, TextExecutionError> {
         match self {
             Self::PendingWriteBack(deferred) => model
                 .flash_next()
-                .read_lanes_for_block_after_deferred_write_back(
+                .read_lanes_for_block_after_deferred_write_back_with_ane_tiles(
                     &deferred.block_output,
                     &deferred.lanes,
                     &deferred.write_back_weights,
                     norm_weight,
                     connection,
                     architecture,
+                    ane_spec,
                 ),
-            Self::Materialized(lanes) => model.flash_next().read_lanes_for_block(
+            Self::Materialized(lanes) => model.flash_next().read_lanes_for_block_with_ane_tiles(
                 &lanes,
                 norm_weight,
                 connection,
                 architecture,
+                ane_spec,
             ),
         }
     }
@@ -358,13 +363,14 @@ impl Qwen3_5TextModel {
                 .ok_or_else(|| TextExecutionError::MissingTensor {
                     tensor_name: "sparse model expert pager".to_owned(),
                 })?;
-        let feed_forward_output = self.forward_qwen3_5_moe(
+        let feed_forward_output = self.forward_qwen3_5_moe_with_ane_tiles(
             &feed_forward_read.block_input,
             expert_weights,
             expert_pager,
             layer_index,
             token_count != 1,
             paged_execution_mode,
+            feed_forward_read.pre_prepared_ane_tiles.as_ref(),
             performance_attribution,
         )?;
         Ok(OwnedPendingLaneWriteBack::from_lane_read(
@@ -418,6 +424,13 @@ impl Qwen3_5TextModel {
                 .ok_or(TextExecutionError::InvalidInput {
                     description: "a Flash-Next layer needs the request's Flash-Next state",
                 })?;
+        let attention_ane_spec = self
+            .optional_accelerators
+            .attention_in_engine
+            .as_deref()
+            .and_then(|engine| {
+                engine.async_linear_gate_tile_emission_spec(inputs.layer_index, inputs.token_count)
+            });
         let attention_read = self.read_attention_lanes_for_layer(
             lane_state,
             decoder_layer_weights,
@@ -425,6 +438,7 @@ impl Qwen3_5TextModel {
             request_state,
             &architecture,
             inputs.boundary_checkpoint_collector.as_deref_mut(),
+            attention_ane_spec,
         )?;
         // Multi-lane capture indices map directly to this layer's attention
         // hyper-connection single-stream output (`attention_read.block_input`):
@@ -449,6 +463,7 @@ impl Qwen3_5TextModel {
         }
         let attention_output = self.lane_mixing_attention(
             &attention_read.block_input,
+            attention_read.pre_prepared_ane_tiles.as_ref(),
             decoder_layer_weights,
             flash_next,
             layer_model_state,
@@ -457,15 +472,23 @@ impl Qwen3_5TextModel {
             &architecture,
             performance_attribution,
         )?;
-        self.flash_next().read_lanes_for_block_after_write_back(
-            &attention_output,
-            &attention_read,
-            &decoder_layer_weights.post_attention_normalization_weight,
-            &flash_next.lane_connections.feed_forward,
-            &architecture,
-        )
+        let ffn_ane_spec = self
+            .optional_accelerators
+            .shared_expert_overlap_engine
+            .as_deref()
+            .and_then(|engine| engine.ane_tile_emission_spec(inputs.token_count));
+        self.flash_next()
+            .read_lanes_for_block_after_write_back_with_ane_tiles(
+                &attention_output,
+                &attention_read,
+                &decoder_layer_weights.post_attention_normalization_weight,
+                &flash_next.lane_connections.feed_forward,
+                &architecture,
+                ffn_ane_spec,
+            )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn read_attention_lanes_for_layer(
         &self,
         lane_state: FlashNextLaneState,
@@ -474,6 +497,9 @@ impl Qwen3_5TextModel {
         request_state: &mut Qwen4ExpRequestState,
         architecture: &Qwen4ExpArchitecture,
         boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
+        ane_spec: Option<
+            crate::qwen3_5_core::model::attention::mixer_out_engine::AneTileEmissionSpec,
+        >,
     ) -> Result<LaneRead, TextExecutionError> {
         let attention_connection = &flash_next.lane_connections.attention;
         let Some(ngram_layer) = &flash_next.ngram_layer else {
@@ -482,6 +508,7 @@ impl Qwen3_5TextModel {
                 &decoder_layer_weights.input_normalization_weight,
                 attention_connection,
                 architecture,
+                ane_spec,
             );
         };
         let lanes_before_ngram = lane_state.into_materialized(self)?;
@@ -492,11 +519,12 @@ impl Qwen3_5TextModel {
             architecture,
             boundary_checkpoint_collector,
         )?;
-        self.flash_next().read_lanes_for_block(
+        self.flash_next().read_lanes_for_block_with_ane_tiles(
             &lanes_after_ngram,
             &decoder_layer_weights.input_normalization_weight,
             attention_connection,
             architecture,
+            ane_spec,
         )
     }
 
@@ -506,6 +534,9 @@ impl Qwen3_5TextModel {
     fn lane_mixing_attention(
         &self,
         block_input: &MlxArray,
+        pre_prepared_ane_tiles: Option<
+            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+        >,
         decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
         flash_next: &FlashNextLayerWeights,
         layer_model_state: &mut AstroDecoderStateCacheState,
@@ -521,7 +552,7 @@ impl Qwen3_5TextModel {
                     convolution,
                     recurrent,
                 },
-            ) => self.forward_linear_attention(
+            ) => self.forward_linear_attention_with_ane_tiles(
                 block_input,
                 inputs.token_count,
                 inputs.layer_index,
@@ -529,6 +560,7 @@ impl Qwen3_5TextModel {
                 convolution,
                 recurrent,
                 inputs.boundary_checkpoint_collector.as_deref_mut(),
+                pre_prepared_ane_tiles,
                 performance_attribution,
             ),
             (
@@ -568,6 +600,7 @@ impl Qwen3_5TextModel {
                         boundary_checkpoint_collector: inputs
                             .boundary_checkpoint_collector
                             .as_deref_mut(),
+                        pre_prepared_ane_tiles,
                     },
                 )
             }

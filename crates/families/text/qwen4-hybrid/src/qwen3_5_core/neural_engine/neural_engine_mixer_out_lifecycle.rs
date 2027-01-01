@@ -14,7 +14,9 @@ use neural_engine::documents::mixer_out::MixerOutShape;
 use neural_engine_runtime::host_description::{apple_silicon_generation, current_host_environment};
 
 use super::ane_sidecar_program_cache::{
-    compile_sidecar_package_atomically, sanitize_host_key, sidecar_program_cache_entry_directory,
+    compile_sidecar_package_atomically, load_compiled_sidecar_with_retry,
+    prune_superseded_sidecar_cache_entries, sanitize_host_key,
+    sidecar_program_cache_entry_directory,
 };
 use super::neural_engine_mixer_out_offload::NeuralEngineMixerOutOffload;
 use crate::qwen3_5_core::artifacts::{
@@ -151,7 +153,7 @@ fn open_and_attach_mixer_out_engine(
     let total_layers = sidecar.manifest.layer_count;
     report_ane_prefill_compile_progress(progress_reporter, started, 0, total_layers);
     let slice_digest = sidecar.slice_cache_digest(MIXER_OUT_SLICE_NAME, &slice.package_file, slice);
-    let (compiled_path, ephemeral_dir) = resolve_or_compile_sidecar_package(
+    let resolved = resolve_or_compile_sidecar_package(
         sidecar,
         ANE_MIXER_OUT_CACHE_SUBDIRECTORY_PREFIX,
         &slice_digest,
@@ -166,30 +168,43 @@ fn open_and_attach_mixer_out_engine(
         slice.tile_token_count,
     );
     let is_pre_scaled_w8a8 = slice.weight_encoding == QwenAnePrefillWeightEncoding::PreScaledW8A8;
-    let offload = NeuralEngineMixerOutOffload::open_compiled(
-        &model.runtime,
-        compiled_path,
-        shape,
-        sidecar.manifest.layer_count,
-        is_pre_scaled_w8a8,
-        false,
-    )
-    .map_err(|error| {
-        tracing::warn!(error = %error, "failed to open ANE Mixer OUT package");
-        "could not open the compiled Apple Neural Engine Mixer OUT package".to_owned()
-    })?
-    .with_ephemeral_compile_directory(ephemeral_dir)
-    .with_vision_in_flight_counter(std::sync::Arc::clone(
-        &model.optional_accelerators.vision_in_flight_count,
-    ));
-    offload
-        .load_all_layers_with_progress(|completed, total| {
-            report_ane_prefill_compile_progress(progress_reporter, started, completed, total);
-        })
-        .map_err(|error| {
-            tracing::warn!(error = %error, "failed to warm-load ANE Mixer OUT layers");
-            "could not warm-load Apple Neural Engine Mixer OUT layer functions".to_owned()
-        })?;
+    let offload = load_compiled_sidecar_with_retry(
+        &resolved.compiled_path,
+        resolved.portable_package.as_deref(),
+        resolved.was_cached_before_load,
+        |compiled_path| {
+            let offload = NeuralEngineMixerOutOffload::open_compiled(
+                &model.runtime,
+                compiled_path.to_path_buf(),
+                shape,
+                sidecar.manifest.layer_count,
+                is_pre_scaled_w8a8,
+                false,
+            )
+            .map_err(|error| {
+                tracing::warn!(error = %error, "failed to open ANE Mixer OUT package");
+                "could not open the compiled Apple Neural Engine Mixer OUT package".to_owned()
+            })?
+            .with_vision_in_flight_counter(std::sync::Arc::clone(
+                &model.optional_accelerators.vision_in_flight_count,
+            ));
+            offload
+                .load_all_layers_with_progress(|completed, total| {
+                    report_ane_prefill_compile_progress(
+                        progress_reporter,
+                        started,
+                        completed,
+                        total,
+                    );
+                })
+                .map_err(|error| {
+                    tracing::warn!(error = %error, "failed to warm-load ANE Mixer OUT layers");
+                    "could not warm-load Apple Neural Engine Mixer OUT layer functions".to_owned()
+                })?;
+            Ok::<_, String>(offload)
+        },
+    )?
+    .with_ephemeral_compile_directory(resolved.ephemeral_directory);
     let telemetry = offload.telemetry_snapshot();
     tracing::info!(
         layers = sidecar.manifest.layer_count,
@@ -352,6 +367,13 @@ pub(crate) fn report_ane_prefill_compile_progress(
     );
 }
 
+pub(crate) struct ResolvedSidecarPackage {
+    pub(crate) compiled_path: PathBuf,
+    pub(crate) ephemeral_directory: Option<PathBuf>,
+    pub(crate) portable_package: Option<PathBuf>,
+    pub(crate) was_cached_before_load: bool,
+}
+
 pub(crate) fn resolve_or_compile_sidecar_package(
     sidecar: &ValidatedQwenAnePrefillSidecar,
     cache_prefix: &str,
@@ -360,9 +382,14 @@ pub(crate) fn resolve_or_compile_sidecar_package(
     compiled_package_file: Option<&str>,
     compiled_dir_name: &str,
     astro_neural_engine_program_cache_directory: Option<&Path>,
-) -> Result<(PathBuf, Option<PathBuf>), String> {
+) -> Result<ResolvedSidecarPackage, String> {
     if let Some(bundled) = sidecar.bundled_compiled_slice_path(compiled_package_file) {
-        return Ok((bundled, None));
+        return Ok(ResolvedSidecarPackage {
+            compiled_path: bundled,
+            ephemeral_directory: None,
+            portable_package: None,
+            was_cached_before_load: false,
+        });
     }
     let portable_package = sidecar.portable_slice_package_path(package_file);
     let (target_dir, ephemeral_dir) = match astro_neural_engine_program_cache_directory {
@@ -382,13 +409,26 @@ pub(crate) fn resolve_or_compile_sidecar_package(
         }
     };
     let compiled_path = target_dir.join(compiled_dir_name);
-    if !compiled_path.is_dir() {
+    let was_cached_before_load = compiled_path.is_dir();
+    if !was_cached_before_load {
         compile_sidecar_package_atomically(&portable_package, &compiled_path).map_err(|error| {
             tracing::warn!(error = %error, package = package_file, "Core ML slice compile failed");
             "Core ML could not compile the Apple Neural Engine prefill slice".to_owned()
         })?;
+        if ephemeral_dir.is_none() {
+            let _ = prune_superseded_sidecar_cache_entries(
+                &target_dir,
+                cache_prefix,
+                slice_cache_digest,
+            );
+        }
     }
-    Ok((compiled_path, ephemeral_dir))
+    Ok(ResolvedSidecarPackage {
+        compiled_path,
+        ephemeral_directory: ephemeral_dir,
+        portable_package: Some(portable_package),
+        was_cached_before_load,
+    })
 }
 
 fn unavailable_status(reason: &str) -> NeuralEnginePrefillStatus {

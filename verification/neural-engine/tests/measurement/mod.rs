@@ -18,6 +18,7 @@ mod gated_delta_recurrence_journeys;
 mod mlx_projection_journeys;
 mod operation_placement_journeys;
 mod prefill_math_parity;
+mod qwen4_ane_drafter_journeys;
 mod qwen4_ane_vision_journeys;
 mod qwen4_ane_vision_pipeline_journeys;
 mod shape_sweep_journeys;

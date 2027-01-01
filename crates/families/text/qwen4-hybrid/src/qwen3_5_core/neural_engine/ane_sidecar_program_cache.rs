@@ -111,6 +111,113 @@ pub(super) fn compile_sidecar_package_atomically(
     Ok(())
 }
 
+/// Removes sibling sidecar cache directories matching `{prefix}-{short_digest}-*`
+/// for superseded macOS builds or hosts so OS updates do not leak gigabytes of
+/// stale `.mlmodelc` plans (#3781). Best-effort; returns count pruned.
+pub(super) fn prune_superseded_sidecar_cache_entries(
+    current_entry_directory: &Path,
+    subdirectory_prefix: &str,
+    content_digest_sha256: &str,
+) -> usize {
+    let (Some(parent_directory), Some(current_name)) = (
+        current_entry_directory.parent(),
+        current_entry_directory
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str),
+    ) else {
+        return 0;
+    };
+    let short_digest = content_digest_sha256
+        .get(..16)
+        .unwrap_or(content_digest_sha256);
+    let sibling_prefix = format!("{subdirectory_prefix}-{short_digest}-");
+    let Ok(entries) = fs::read_dir(parent_directory) else {
+        return 0;
+    };
+    let mut pruned_count = 0_usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
+            continue;
+        };
+        if name != current_name
+            && name.starts_with(&sibling_prefix)
+            && path.is_dir()
+            && fs::remove_dir_all(&path).is_ok()
+        {
+            pruned_count += 1;
+        }
+    }
+    pruned_count
+}
+
+/// Atomically moves aside and removes a stale or corrupted `.mlmodelc` bundle
+/// so a subsequent compile starts from a clean directory (#3781).
+pub(super) fn purge_compiled_sidecar_bundle(compiled_path: &Path) -> Result<(), String> {
+    if !compiled_path.exists() {
+        return Ok(());
+    }
+    let Some(parent_directory) = compiled_path.parent() else {
+        return fs::remove_dir_all(compiled_path).map_err(|error| error.to_string());
+    };
+    let compiled_name = compiled_path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("sidecar.mlmodelc");
+    let stale_path = parent_directory.join(format!("{compiled_name}.stale-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stale_path);
+    if fs::rename(compiled_path, &stale_path).is_ok() {
+        let _ = fs::remove_dir_all(&stale_path);
+        return Ok(());
+    }
+    fs::remove_dir_all(compiled_path)
+        .map_err(|error| format!("failed to purge stale ANE sidecar bundle: {error}"))
+}
+
+/// Runs `load` against `compiled_path`, and if loading an already-cached
+/// `.mlmodelc` fails (for example Core ML `error -14` after a macOS update),
+/// purges the cached bundle, recompiles once from `portable_package`, and
+/// retries `load` (#3781).
+pub(super) fn load_compiled_sidecar_with_retry<Output, Error, LoadFn>(
+    compiled_path: &Path,
+    portable_package: Option<&Path>,
+    was_cached_before_load: bool,
+    mut load: LoadFn,
+) -> Result<Output, Error>
+where
+    Error: std::fmt::Display,
+    LoadFn: FnMut(&Path) -> Result<Output, Error>,
+{
+    match load(compiled_path) {
+        Ok(loaded) => Ok(loaded),
+        Err(first_error) => {
+            let Some(portable_package) = portable_package else {
+                return Err(first_error);
+            };
+            if !was_cached_before_load || !portable_package.is_dir() {
+                return Err(first_error);
+            }
+            tracing::warn!(
+                compiled = %compiled_path.display(),
+                package = %portable_package.display(),
+                error = %first_error,
+                "cached ANE sidecar load failed; purging stale .mlmodelc and recompiling once"
+            );
+            if let Err(purge_error) = purge_compiled_sidecar_bundle(compiled_path) {
+                tracing::warn!(error = %purge_error, "failed to purge stale ANE sidecar bundle");
+                return Err(first_error);
+            }
+            if let Err(recompile_error) =
+                compile_sidecar_package_atomically(portable_package, compiled_path)
+            {
+                tracing::warn!(error = %recompile_error, "one-shot ANE sidecar recompile failed");
+                return Err(first_error);
+            }
+            load(compiled_path)
+        }
+    }
+}
+
 /// Selects a sorted subset of vision patch buckets whose compiled `aned`
 /// `.hwx` copies fit inside [`VISION_ANED_CACHE_BUDGET_BYTES`] (#3682).
 ///
@@ -163,7 +270,11 @@ pub(super) fn select_aned_cache_safe_buckets(
 
 #[cfg(test)]
 mod tests {
-    use super::{select_aned_cache_safe_buckets, sidecar_program_cache_entry_directory};
+    use super::{
+        load_compiled_sidecar_with_retry, prune_superseded_sidecar_cache_entries,
+        purge_compiled_sidecar_bundle, select_aned_cache_safe_buckets,
+        sidecar_program_cache_entry_directory,
+    };
 
     const FULL_QWEN_BUCKETS: [usize; 5] = [256, 576, 1_024, 2_304, 4_096];
 
@@ -224,5 +335,67 @@ mod tests {
         let flat_path = sidecar_program_cache_entry_directory(flat_dir, "qwen-ane-vision", sha);
         assert!(flat_path.starts_with(flat_dir));
         assert!(!flat_path.to_string_lossy().contains("/sidecars/"));
+    }
+
+    #[test]
+    fn should_prune_superseded_os_build_sidecar_cache_directories_only() {
+        let root =
+            std::env::temp_dir().join(format!("astro-ane-cache-prune-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let current = root.join("qwen-ane-vision-0123456789abcdef-macos-27-1-26b100-on-mac17-1");
+        let old_os = root.join("qwen-ane-vision-0123456789abcdef-macos-27-0-26a100-on-mac17-1");
+        let other_digest =
+            root.join("qwen-ane-vision-fedcba9876543210-macos-27-0-26a100-on-mac17-1");
+        let other_prefix =
+            root.join("qwen-ane-dual-prefill-0123456789abcdef-macos-27-0-26a100-on-mac17-1");
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::create_dir_all(&old_os).unwrap();
+        std::fs::create_dir_all(&other_digest).unwrap();
+        std::fs::create_dir_all(&other_prefix).unwrap();
+
+        let pruned = prune_superseded_sidecar_cache_entries(
+            &current,
+            "qwen-ane-vision",
+            "0123456789abcdef9999",
+        );
+        assert_eq!(pruned, 1);
+        assert!(current.is_dir());
+        assert!(!old_os.exists());
+        assert!(other_digest.is_dir());
+        assert!(other_prefix.is_dir());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn should_not_retry_when_freshly_compiled_or_portable_package_missing() {
+        let root =
+            std::env::temp_dir().join(format!("astro-ane-cache-retry-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let compiled = root.join("shared_expert.mlmodelc");
+        std::fs::create_dir_all(&compiled).unwrap();
+
+        let mut attempts = 0_usize;
+        let fresh_err: Result<(), &str> =
+            load_compiled_sidecar_with_retry(&compiled, Some(&root), false, |_| {
+                attempts += 1;
+                Err("fresh load failure")
+            });
+        assert_eq!(fresh_err, Err("fresh load failure"));
+        assert_eq!(attempts, 1);
+        assert!(compiled.is_dir());
+
+        let missing_pkg = root.join("does-not-exist.mlpackage");
+        let missing_err: Result<(), &str> =
+            load_compiled_sidecar_with_retry(&compiled, Some(&missing_pkg), true, |_| {
+                attempts += 1;
+                Err("missing package failure")
+            });
+        assert_eq!(missing_err, Err("missing package failure"));
+        assert_eq!(attempts, 2);
+
+        purge_compiled_sidecar_bundle(&compiled).unwrap();
+        assert!(!compiled.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

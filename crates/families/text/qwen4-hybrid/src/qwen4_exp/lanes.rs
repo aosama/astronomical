@@ -18,4 +18,6 @@ pub(super) mod hyper_connection_composed;
 #[cfg(feature = "direct-mlx")]
 pub mod lane_mixing_kernels;
 #[cfg(feature = "direct-mlx")]
+mod lane_mixing_kernels_helpers;
+#[cfg(feature = "direct-mlx")]
 pub mod lane_mixing_proof;

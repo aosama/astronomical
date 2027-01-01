@@ -92,6 +92,7 @@ pub(super) fn verify_isolated_layer_cosines(
                 layer_index,
                 hidden_states: &ff_read.block_input,
                 tile_count: 1,
+                pre_prepared_tiles: None,
             })
             .and_then(|p| p.dispatch_after_gpu_enqueue(runtime))
             .and_then(|p| p.join_output(runtime, ff_read.block_input.dtype()))
@@ -211,6 +212,7 @@ fn run_isolated_ane_gate(
             layer_index,
             hidden_states: attn_in,
             tile_count: 1,
+            pre_prepared_tiles: None,
         })
         .and_then(|p| p.dispatch_after_gpu_enqueue(runtime))
         .and_then(|p| p.join_output(runtime, attn_in.dtype()))

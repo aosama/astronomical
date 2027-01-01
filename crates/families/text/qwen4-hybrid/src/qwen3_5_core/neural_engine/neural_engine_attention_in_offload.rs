@@ -219,6 +219,21 @@ impl AttentionInEngine for NeuralEngineAttnGateOverlap {
                 .is_some()
     }
 
+    fn async_linear_gate_tile_emission_spec(
+        &self,
+        layer_index: usize,
+        token_count: i32,
+    ) -> Option<crate::qwen3_5_core::model::attention::attention_in_engine::AneTileEmissionSpec>
+    {
+        self.handles_async_linear_output_gate(layer_index, token_count)
+            .then(|| {
+                crate::qwen3_5_core::model::attention::attention_in_engine::AneTileEmissionSpec {
+                    tile_token_count: self.core.tile_token_count(),
+                    compute_unit_scale: self.core.is_pre_scaled_w8a8(),
+                }
+            })
+    }
+
     fn prepare_linear_gate_cb1(
         &self,
         request: AneOverlapTileRequest<'_>,
@@ -239,6 +254,7 @@ impl AttentionInEngine for NeuralEngineAttnGateOverlap {
             gdn_slot,
             request.hidden_states,
             request.tile_count,
+            request.pre_prepared_tiles,
         )?))
     }
 }

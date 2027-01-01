@@ -391,6 +391,21 @@ fn host_paired_drafter(
     model.base.optional_accelerators.draft_model_status = Some(draft_model_status);
     model.base.optional_accelerators.draft_load_skip_reason = load_skip_reason;
     if let Some(mut draft_runtime) = draft_runtime {
+        let execution_policy = crate::policy::resolve_qwen4_hybrid_execution_policy(
+            &model.config,
+            crate::policy::detected_host_prompt_chunk_gpu(),
+        );
+        if execution_policy.allow_resident_dflash_branching_tree {
+            // Resident `Qwen4Moe` (`35B-A3B`) serves a compact 7-node branching
+            // tree (`+13-23%` T=1.0 decode throughput over linear chains past
+            // 2,048 tokens via `sparse_block_sdpa_tree`); if live memory ceiling
+            // drops force SSD streaming, `requires_linear_draft_chain` collapses
+            // rounds back to a single-path linear chain automatically (#3778).
+            draft_runtime.tree_options =
+                engine_core::speculative_decoding::dflash_drafter::DraftTreeOptions::moe_branching_tree(
+                    draft_runtime.tree_options.node_budget,
+                );
+        }
         draft_runtime.hosted_weight_bytes =
             crate::qwen3_5_text::inference_execution::hosted_drafter_bytes::bytes_a_load_added(
                 memory_before_the_load,

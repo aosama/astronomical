@@ -33,6 +33,7 @@ impl FusedHcDecodeOutput {
             block_input: self.block_input,
             lanes: self.lanes,
             write_back_weights: self.write_back_weights,
+            pre_prepared_ane_tiles: None,
         }
     }
 }

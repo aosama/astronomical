@@ -61,10 +61,25 @@ pub struct Qwen4SubfamilyExecutionPolicy {
     pub tree_async_submission_layer_interval: usize,
     pub candidate_verify_widths: &'static [usize],
     pub allow_neural_engine_prefill_overlap: bool,
+    pub allow_resident_dflash_branching_tree: bool,
     pub ngram_always_bypass_macos_file_cache: bool,
 }
 
 impl Qwen4SubfamilyExecutionPolicy {
+    /// Whether hosted `DFlash2` speculation should widen from a linear causal
+    /// chain (`children_per_node = 1`) to a compact 7-node branching tree
+    /// (`children_per_node = 3`, collapsing near-single-path rounds) (#3778).
+    ///
+    /// Enabled only on `Qwen4Moe` when all 40 expert layers fit in RAM so
+    /// branching siblings never trigger SSD `astro_expert_cache` page misses.
+    #[must_use]
+    pub const fn should_use_dflash_branching_tree(
+        &self,
+        every_expert_layer_resident: bool,
+    ) -> bool {
+        self.allow_resident_dflash_branching_tree && every_expert_layer_resident
+    }
+
     /// Whether Layer-1 PLE N-gram shard reads should enable `F_NOCACHE` to
     /// bypass `macos_file_cache`.
     #[must_use]
@@ -177,6 +192,13 @@ const fn resolve_qwen4_moe_execution_policy(gpu: PromptChunkGpu) -> Qwen4Subfami
         tree_async_submission_layer_interval: 4,
         candidate_verify_widths: &QWEN4_MOE_CANDIDATE_VERIFY_WIDTHS,
         allow_neural_engine_prefill_overlap: true,
+        // M5 Pro 12-round profiler + T=1.0 A-B-A (#3778): 8-row branching verify
+        // matches linear within 0.15-0.33 ms (27.42->27.57 ms at 512 tok;
+        // 29.00->29.33 ms at 2,500 tok via `sparse_block_sdpa_tree`), lifting
+        // warm T=1.0 decode +5.0% short (168.8->177.3 tok/s) and +13.2-22.8%
+        // past 2,048 tokens (137.5->155.6-168.4 tok/s; served 123.4->141.6 /
+        // 110.7->119.2 tok/s).
+        allow_resident_dflash_branching_tree: true,
         // Resident 35B-A3B `-ngram` checkpoints fit all 40 expert layers in RAM
         // and reuse warm `macos_file_cache` pages, switching to `F_NOCACHE`
         // only when `astro_expert_cache` streams under memory pressure.
@@ -198,6 +220,7 @@ const fn resolve_qwen4_exp_execution_policy(gpu: PromptChunkGpu) -> Qwen4Subfami
         tree_async_submission_layer_interval: 4,
         candidate_verify_widths: &QWEN4_EXP_CANDIDATE_VERIFY_WIDTHS,
         allow_neural_engine_prefill_overlap: false,
+        allow_resident_dflash_branching_tree: false,
         // Flash-Next's ~30 GB N-gram table sits beside a ~113 GB 512-expert
         // model: scattered N-gram reads must always set `F_NOCACHE` so
         // `macos_file_cache` growth never evicts unified memory pages.
@@ -230,6 +253,7 @@ const fn resolve_legacy_single_lane_qwen35_execution_policy(
         tree_async_submission_layer_interval: 4,
         candidate_verify_widths,
         allow_neural_engine_prefill_overlap: false,
+        allow_resident_dflash_branching_tree: false,
         ngram_always_bypass_macos_file_cache: false,
     }
 }

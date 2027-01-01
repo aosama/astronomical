@@ -1,13 +1,13 @@
 //! Weight structures and ANE-compatible linear encoders for the DFlash2 drafter.
 
 use super::drafter_shape::{DFlashDrafterError, DFlashDrafterShape, DrafterWeightEncoding};
+use crate::documents::lut4_quantization::emit_output_grouped_lut_weight;
 use crate::documents::mil_graph::{GraphValue, MilGraph};
-use crate::documents::mil_graph_compression::{LutWeightSpec, SubByteLutBits};
+use crate::documents::mil_graph_compression::SubByteLutBits;
 use crate::documents::mil_graph_quantization::SymmetricInt8Weights;
-use crate::weights::half_precision::{f16_bits_to_f32, f32_slice_to_f16_bits, f32_to_f16_bits};
+use crate::weights::half_precision::f32_slice_to_f16_bits;
 
 const ZERO_PADDING: [usize; 4] = [0, 0, 0, 0];
-const SMALLEST_NORMAL_FP16: f32 = 6.103_515_6e-5;
 
 /// Row-major `[output_channels, input_channels]` f32 linear weight matrix.
 #[derive(Clone, Debug)]
@@ -226,9 +226,10 @@ fn encode_drafter_weight(
     }
 }
 
-/// Encodes `[output_channels, input_channels, 1, 1]` using uniform per-output-group
-/// `constexpr_lut_to_dense` (`lut_shape = [group_count, 1, 1, 1, 2^bits, 1]`),
-/// falling back to `SymmetricInt8` if `rows_per_table` does not divide `output_channels`.
+/// Encodes `[output_channels, input_channels, 1, 1]` using output-channel-grouped
+/// 1D Lloyd-Max `constexpr_lut_to_dense` (`lut_shape = [group_count, 1, 1, 1, 2^bits, 1]`),
+/// falling back to `SymmetricInt8` if `rows_per_table` is zero or does not divide
+/// `output_channels`.
 fn encode_output_grouped_lut_weight(
     graph: &mut MilGraph,
     weight: &DrafterLinearWeight,
@@ -242,49 +243,25 @@ fn encode_output_grouped_lut_weight(
             SymmetricInt8Weights::quantize_per_channel(&weight.row_major_f32, out_ch, in_ch)?;
         return Ok(graph.symmetric_int8_weight(&quantized));
     }
-    let group_count = out_ch / rows_per_table;
-    let entry_count = code_bits.entry_count();
-    let max_code = (entry_count - 1) as f32;
-    let elements_per_group = rows_per_table * in_ch;
-    let mut indices = Vec::with_capacity(out_ch * in_ch);
-    let mut lut_fp16 = Vec::with_capacity(group_count * entry_count);
-
-    for group_slice in weight.row_major_f32.chunks_exact(elements_per_group) {
-        let (min_val, max_val) = slice_min_max(group_slice);
-        let scale = ((max_val - min_val) / max_code).max(SMALLEST_NORMAL_FP16);
-        let fp16_min = f16_bits_to_f32(f32_to_f16_bits(min_val));
-        let fp16_scale = f16_bits_to_f32(f32_to_f16_bits(scale));
-        for entry in 0..entry_count {
-            lut_fp16.push(f32_to_f16_bits(fp16_min + fp16_scale * (entry as f32)));
-        }
-        for &val in group_slice {
-            let code = ((val - fp16_min) / fp16_scale).round().clamp(0.0, max_code) as u8;
-            indices.push(code);
-        }
-    }
-
-    let indices_dims = [out_ch, in_ch, 1, 1];
-    let lut_dims = [group_count, 1, 1, 1, entry_count, 1];
-    Ok(graph.lut_to_dense_weight(&LutWeightSpec {
-        indices_dimensions: &indices_dims,
-        indices: &indices,
+    emit_output_grouped_lut_weight(
+        graph,
+        &weight.row_major_f32,
+        out_ch,
+        in_ch,
         code_bits,
-        lut_dimensions: &lut_dims,
-        lut_fp16: &lut_fp16,
-        vector_axis: None,
-    })?)
+        rows_per_table,
+    )
+    .map_err(|err| match err {
+        Ok(graph_error) => DFlashDrafterError::Graph(graph_error),
+        Err(reason) => DFlashDrafterError::InvalidShape(reason),
+    })
 }
 
 pub(crate) fn slice_min_max(values: &[f32]) -> (f32, f32) {
-    let mut min_val = f32::INFINITY;
-    let mut max_val = f32::NEG_INFINITY;
-    for &value in values {
-        if value < min_val {
-            min_val = value;
-        }
-        if value > max_val {
-            max_val = value;
-        }
-    }
-    (min_val, max_val)
+    values
+        .iter()
+        .copied()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v), hi.max(v))
+        })
 }

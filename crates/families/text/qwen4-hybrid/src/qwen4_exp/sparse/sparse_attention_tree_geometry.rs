@@ -1,7 +1,22 @@
 //! Host-side sparse block geometry for Flash-Next branching draft-tree
 //! verification (`sparse_attention_tree`).
 
+use mlx_bridge::MlxArray;
+
 use super::super::ngram_hashing::ancestor_row_chain;
+
+/// Per-layer sparse-attention tensors retained between tree verification and commit.
+pub struct TreeSparseAttentionRows {
+    /// Storage-encoded rotated keys (`[1, kv_heads, rows, head_dim]` in plain
+    /// KV mode, or quantized storage representation when KV quantization is enabled).
+    pub rotated_keys: MlxArray,
+    /// Storage-encoded transposed values (`[1, kv_heads, rows, head_dim]` in
+    /// plain KV mode, or quantized storage representation when KV quantization is enabled).
+    pub transposed_values: MlxArray,
+    /// `[1, rows, indexer_head_dim]` raw unrotated indexer keys for commit folding.
+    pub raw_indexer_keys: MlxArray,
+    pub layer_index: usize,
+}
 
 /// Host-side geometry describing how each tree row maps onto past complete
 /// blocks, any extra blocks completed along its ancestor chain, and its

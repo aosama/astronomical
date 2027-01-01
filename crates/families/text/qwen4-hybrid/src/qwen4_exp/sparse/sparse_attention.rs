@@ -46,6 +46,9 @@ pub struct SparseAttentionIndexerForwardOptions<'collector> {
     pub retain_tail_for_rewind: bool,
     pub boundary_checkpoint_collector:
         Option<&'collector mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
+    pub pre_prepared_ane_tiles: Option<
+        &'collector crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+    >,
 }
 
 impl SparseAttentionIndexerForwardOptions<'_> {
@@ -57,6 +60,7 @@ impl SparseAttentionIndexerForwardOptions<'_> {
             layer_index,
             retain_tail_for_rewind: false,
             boundary_checkpoint_collector: None,
+            pre_prepared_ane_tiles: None,
         }
     }
 }
@@ -146,6 +150,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             block_input,
             attention_weights,
             Some(indexer),
+            forward_options.pre_prepared_ane_tiles,
         )?;
         let async_output_gate = projected.async_output_gate.take();
         let inputs = self.rotated_full_attention_inputs_with_gate(

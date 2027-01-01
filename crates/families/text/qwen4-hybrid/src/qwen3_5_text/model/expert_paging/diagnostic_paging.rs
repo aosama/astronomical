@@ -88,6 +88,7 @@ impl Qwen3_5Model {
                 selected_indices: &token_selected_indices,
                 selected_scores: &token_selected_scores,
                 hidden_states: &token_hidden_states,
+                pre_prepared_ane_tiles: None,
                 ..*routed_layer_input
             };
             token_moe_outputs.push(self.forward_moe_with_expert_store_paging(

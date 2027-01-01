@@ -346,7 +346,8 @@ impl DraftRoundTarget for Qwen3_5TextModel {
         request_decoder_state: &RequestDecoderStateStack,
     ) -> bool {
         self.config.qwen4_exp_architecture().is_some()
-            && !self.can_verify_flash_next_branching_tree(request_decoder_state)
+            && (!self.all_expert_layers_are_resident()
+                || !self.can_verify_flash_next_branching_tree(request_decoder_state))
     }
 
     /// A streamed round's tree is evaluated where it is verified: its routes

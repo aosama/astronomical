@@ -26,22 +26,10 @@ use super::super::request_state::IndexerLayerState;
 use super::sparse_attention::{
     IndexerQueries, SparseAttentionIndexerForwardOptions, SubBlockIndexerKeys,
 };
+pub use super::sparse_attention_tree_geometry::TreeSparseAttentionRows;
 use super::sparse_attention_tree_geometry::{
     TreeSparseBlockGeometry, build_tree_sparse_block_geometry,
 };
-
-/// Per-layer sparse-attention tensors retained between tree verification and commit.
-pub struct TreeSparseAttentionRows {
-    /// Storage-encoded rotated keys (`[1, kv_heads, rows, head_dim]` in plain
-    /// KV mode, or quantized storage representation when KV quantization is enabled).
-    pub rotated_keys: MlxArray,
-    /// Storage-encoded transposed values (`[1, kv_heads, rows, head_dim]` in
-    /// plain KV mode, or quantized storage representation when KV quantization is enabled).
-    pub transposed_values: MlxArray,
-    /// `[1, rows, indexer_head_dim]` raw unrotated indexer keys for commit folding.
-    pub raw_indexer_keys: MlxArray,
-    pub layer_index: usize,
-}
 
 impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
     /// Runs one Flash-Next QSA full-attention layer over `tree_rows` without
@@ -60,8 +48,13 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         indexer_state: Option<&IndexerLayerState>,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<(MlxArray, TreeSparseAttentionRows), TextExecutionError> {
-        let projected =
-            self.project_fused_qkv_and_indexer(None, block_input, full_weights, Some(indexer))?;
+        let projected = self.project_fused_qkv_and_indexer(
+            None,
+            block_input,
+            full_weights,
+            Some(indexer),
+            None,
+        )?;
         let inputs = self.rotated_attention_inputs_with_optional_combined(
             block_input,
             projected.precomputed_qkv(),
@@ -287,18 +280,17 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             )?;
             self.select_topk_blocks_from_scores(&all_scores, kept_block_count)?
         };
-        if is_linear_chain
-            && let Some(attended) = self.try_in_place_linear_sparse_tree_attention(
-                rotated_queries,
-                key_value_state,
-                &kept_blocks,
-                context_offset,
-                geometry,
-                kept_block_count,
-                compress_ratio,
-                attention_scale,
-            )?
-        {
+        if let Some(attended) = self.try_in_place_sparse_tree_attention(
+            is_linear_chain,
+            rotated_queries,
+            key_value_state,
+            &kept_blocks,
+            context_offset,
+            geometry,
+            kept_block_count,
+            compress_ratio,
+            attention_scale,
+        )? {
             return Ok(attended);
         }
         let mask =
@@ -316,58 +308,6 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             attention_scale,
             &mask,
         )?)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn try_in_place_linear_sparse_tree_attention(
-        &self,
-        rotated_queries: &MlxArray,
-        key_value_state: &FullAttentionKeyValueState,
-        kept_blocks: &MlxArray,
-        context_offset: i32,
-        geometry: &TreeSparseBlockGeometry,
-        kept_block_count: i32,
-        compress_ratio: i32,
-        attention_scale: f32,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
-        let min_complete_blocks = geometry
-            .complete_blocks_per_row
-            .iter()
-            .copied()
-            .min()
-            .unwrap_or(0);
-        if min_complete_blocks <= kept_block_count
-            || !super::sparse_attention_kernels::should_use_in_place_sparse_attention(
-                geometry.row_count,
-                context_offset + geometry.row_count,
-                kept_block_count,
-                compress_ratio,
-                false,
-            )
-        {
-            return Ok(None);
-        }
-        let (Some(key_slab), Some(value_slab)) =
-            (key_value_state.keys_state(), key_value_state.values_state())
-        else {
-            return Ok(None);
-        };
-        let runtime = &self.runtime;
-        let query_ends: Vec<i32> = (0..geometry.row_count)
-            .map(|row| context_offset + row + 1)
-            .collect();
-        let query_ends_array = runtime.array_from_i32(&query_ends, &[geometry.row_count])?;
-        let complete_counts_array =
-            runtime.array_from_i32(&geometry.complete_blocks_per_row, &[geometry.row_count])?;
-        self.run_in_place_sparse_block_sdpa(
-            rotated_queries,
-            (key_slab, value_slab),
-            kept_blocks,
-            &query_ends_array,
-            &complete_counts_array,
-            compress_ratio,
-            attention_scale,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]

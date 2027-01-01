@@ -50,6 +50,9 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         layer_index: Option<usize>,
         block_input: &MlxArray,
         attention_weights: &Qwen3_5FullAttentionWeights,
+        pre_prepared_ane_tiles: Option<
+            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+        >,
     ) -> Result<Option<SparseProjectedQkv>, TextExecutionError> {
         let Some(layer_index) = layer_index else {
             return Ok(None);
@@ -59,8 +62,12 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             return Ok(None);
         }
         let token_count = shape[1];
-        let Some(async_gate) =
-            self.try_prepare_async_output_gate(block_input, token_count, layer_index)?
+        let Some(async_gate) = self.try_prepare_async_output_gate_with_tiles(
+            block_input,
+            token_count,
+            layer_index,
+            pre_prepared_ane_tiles,
+        )?
         else {
             return Ok(None);
         };

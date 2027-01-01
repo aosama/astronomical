@@ -105,6 +105,7 @@ impl Qwen3_5Model {
             routed_layer_input.hidden_states,
             routed_layer_input.mixture_of_experts_weights,
             routed_layer_input.should_use_compiled_elementwise_graphs,
+            routed_layer_input.pre_prepared_ane_tiles,
             performance_attribution,
         )
     }
@@ -121,6 +122,9 @@ impl Qwen3_5Model {
         hidden_states: &MlxArray,
         mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
         should_use_compiled_elementwise_graphs: bool,
+        pre_prepared_ane_tiles: Option<
+            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+        >,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let paged_output = performance_attribution.measure_operation(
@@ -134,6 +138,7 @@ impl Qwen3_5Model {
                     page_slots,
                     selected_scores,
                     should_use_compiled_elementwise_graphs,
+                    pre_prepared_ane_tiles,
                     measured_attribution,
                 )
             },
@@ -161,6 +166,9 @@ impl Qwen3_5Model {
         page_slots: PageSlots<'_>,
         selected_scores: &MlxArray,
         should_use_compiled_elementwise_graphs: bool,
+        pre_prepared_ane_tiles: Option<
+            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+        >,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let allow_ane_shared_expert_overlap =
@@ -194,6 +202,7 @@ impl Qwen3_5Model {
             &page_slot_indices,
             selected_scores,
             should_use_compiled_elementwise_graphs,
+            pre_prepared_ane_tiles,
             performance_attribution,
         )
     }
@@ -209,6 +218,9 @@ impl Qwen3_5Model {
         page_slot_indices: &MlxArray,
         selected_scores: &MlxArray,
         should_use_compiled_elementwise_graphs: bool,
+        pre_prepared_ane_tiles: Option<
+            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+        >,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         // Concurrent ANE Shared Expert overlap (#3662): flush CB1 (`hidden_states`
@@ -216,7 +228,11 @@ impl Qwen3_5Model {
         // keeping Metal at 100% occupancy while ANE runs the shared expert in
         // parallel. Never runs on `PageSlots::LookedUp` (decode/verify host-step).
         let pending_shared_expert = if allow_ane_shared_expert_overlap {
-            self.try_prepare_shared_expert_overlap(layer_index, hidden_states)?
+            self.try_prepare_shared_expert_overlap(
+                layer_index,
+                hidden_states,
+                pre_prepared_ane_tiles,
+            )?
         } else {
             None
         };

@@ -10,7 +10,7 @@ use neural_engine::documents::vision_tower_projection::DEFAULT_VISION_CONTRACTIO
 
 use crate::qwen_ane_packaging_common::{next_cli_flag_value, parse_positive_usize_flag};
 
-const USAGE: &str = "usage: cargo xtask package-qwen-ane-vision --source DIRECTORY --output DIRECTORY [--encoding fp16|dyn-w8] [--buckets 256,576,1024,2304,4096] [--tiling query-tiled|adaptive|split-head|untiled] [--contraction-part-width 2048] [--compile-for-host] [--verify-placement]";
+const USAGE: &str = "usage: cargo xtask package-qwen-ane-vision --source DIRECTORY --output DIRECTORY [--encoding fp16|dyn-w8|fp16-attn-dyn-w8-mlp|lut4|fp16-attn-lut4-mlp] [--buckets 256,576,1024,2304,4096] [--tiling query-tiled|adaptive|split-head|untiled] [--contraction-part-width 2048] [--compile-for-host] [--verify-placement]";
 
 /// Parsed CLI options for `package-qwen-ane-vision`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,8 +173,15 @@ fn parse_encoding(raw: &str) -> Result<QwenAneVisionWeightEncoding, String> {
     match raw {
         "fp16" => Ok(QwenAneVisionWeightEncoding::Fp16),
         "dyn-w8" | "dyn_w8" | "w8a8" => Ok(QwenAneVisionWeightEncoding::DynW8),
+        "fp16-attn-dyn-w8-mlp" | "fp16_attn_dyn_w8_mlp" => {
+            Ok(QwenAneVisionWeightEncoding::Fp16AttnDynW8Mlp)
+        }
+        "lut4" => Ok(QwenAneVisionWeightEncoding::Lut4),
+        "fp16-attn-lut4-mlp" | "fp16_attn_lut4_mlp" => {
+            Ok(QwenAneVisionWeightEncoding::Fp16AttnLut4Mlp)
+        }
         other => Err(format!(
-            "unsupported --encoding `{other}` (expected dyn-w8 or fp16)"
+            "unsupported --encoding `{other}` (expected fp16, dyn-w8, fp16-attn-dyn-w8-mlp, lut4, or fp16-attn-lut4-mlp)"
         )),
     }
 }

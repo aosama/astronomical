@@ -3,8 +3,8 @@
 //! Prism Ternary-Bonsai-2-2B safetensors checkpoint.
 
 mod arguments;
-mod checkpoint_reader;
-mod drafter_encoder;
+pub(crate) mod checkpoint_reader;
+pub(crate) mod drafter_encoder;
 mod layer_encoder;
 mod packager;
 #[cfg(test)]

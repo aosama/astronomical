@@ -64,6 +64,27 @@ pub struct MixerOutTileRequest<'a> {
     pub result_dtype: MlxDtype,
 }
 
+/// Parameters describing channel-major FP16 ANE tiles to emit directly from
+/// a fused hyper-connection `lane_mixing_read` Metal kernel (#3688).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AneTileEmissionSpec {
+    pub tile_token_count: usize,
+    pub compute_unit_scale: bool,
+}
+
+/// Pre-prepared channel-major FP16 tiles (and optional `PreScaledW8A8` per-token
+/// peaks) emitted directly from a fused `lane_mixing_read` Metal kernel (#3688)
+/// so `AsyncOverlapCore::prepare_and_flush_cb1` skips the standalone transpose
+/// and peak-reduction dispatch.
+#[derive(Debug)]
+pub struct PrePreparedAneInputTiles {
+    pub channel_major_fp16: MlxArray,
+    pub token_peaks: Option<MlxArray>,
+    pub tile_count: usize,
+    pub tile_token_count: usize,
+    pub compute_unit_scale: bool,
+}
+
 /// Parameters for preparing one asynchronous ANE overlap (`CB1`) tile batch
 /// (`Shared Expert` or GDN `in_proj_z`).
 pub struct AneOverlapTileRequest<'a> {
@@ -71,6 +92,7 @@ pub struct AneOverlapTileRequest<'a> {
     pub layer_index: usize,
     pub hidden_states: &'a MlxArray,
     pub tile_count: usize,
+    pub pre_prepared_tiles: Option<&'a PrePreparedAneInputTiles>,
 }
 
 /// Hardware-agnostic seam for offloading `Mixer OUT` (`4,096 -> 2,048`) tiles

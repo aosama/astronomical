@@ -6,6 +6,7 @@
 //! Delegates the bias-free projection math to [`super::w8a8_linear_projection`]
 //! so vision and text prefill ANE offload share one verified CoreML8 implementation.
 
+use super::lut4_quantization::DEFAULT_LUT_ROWS_PER_TABLE;
 use super::mil_graph::{GraphValue, MilGraph};
 use super::mil_graph_operations::BinaryOperation;
 use super::vision_tower::{VisionAffineWeights, VisionTowerError};
@@ -22,6 +23,16 @@ use super::w8a8_linear_projection::{
 /// unsplit at `4,096`).
 pub const DEFAULT_VISION_CONTRACTION_PART_WIDTH: usize = DEFAULT_CONTRACTION_PART_WIDTH;
 
+/// Architectural role of a Vision Transformer linear stage so mixed-precision
+/// encodings can keep attention/merger lossless while compressing MLP blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisionProjectionRole {
+    PatchEmbed,
+    Attention,
+    Mlp,
+    Merger,
+}
+
 /// Weight and activation encoding for Vision Transformer linear projections on ANE.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VisionProjectionEncoding {
@@ -34,14 +45,61 @@ pub enum VisionProjectionEncoding {
     /// for 27-block Qwen4 ViT). Activates ANE's `25–31 TOPS` INT8 systolic path
     /// on M2+ (`A14+`) without calibration.
     DynamicW8A8,
+    /// Mixed precision (#3690): keeps patch embed, attention QKV/Out, and 2x2
+    /// merger in `DenseFp16`, while running the heavy ViT MLP (`fc1`/`fc2`) in
+    /// `DynamicW8A8`.
+    Fp16AttentionDynamicW8A8Mlp,
+    /// Output-channel-grouped 4-bit Lloyd-Max LUT palettization (`~215 MiB` for
+    /// 27-block Qwen4 ViT — below `SMALL_VISION_SIDECAR_THRESHOLD_BYTES` so all
+    /// 5 buckets stay cached in `aned`, universal M1–M6, #3690).
+    Lut4 { rows_per_table: usize },
+    /// Mixed precision (#3690): keeps patch embed, attention QKV/Out, and 2x2
+    /// merger in `DenseFp16`, while compressing the ViT MLP (`fc1`/`fc2`) to
+    /// 4-bit output-grouped Lloyd-Max LUTs.
+    Fp16AttentionLut4Mlp { rows_per_table: usize },
+}
+
+impl VisionProjectionEncoding {
+    /// Default 4-bit LUT encoding using `DEFAULT_LUT_ROWS_PER_TABLE` (`32`).
+    #[must_use]
+    pub const fn lut4_default() -> Self {
+        Self::Lut4 {
+            rows_per_table: DEFAULT_LUT_ROWS_PER_TABLE,
+        }
+    }
+
+    /// Default mixed FP16-attention + 4-bit-LUT-MLP encoding.
+    #[must_use]
+    pub const fn fp16_attention_lut4_mlp_default() -> Self {
+        Self::Fp16AttentionLut4Mlp {
+            rows_per_table: DEFAULT_LUT_ROWS_PER_TABLE,
+        }
+    }
+
+    /// Resolves the underlying linear stage encoding for `role`.
+    #[must_use]
+    pub const fn for_role(self, role: VisionProjectionRole) -> LinearProjectionEncoding {
+        match (self, role) {
+            (Self::DenseFp16, _) => LinearProjectionEncoding::DenseFp16,
+            (Self::DynamicW8A8, _) => LinearProjectionEncoding::DynamicW8A8,
+            (Self::Fp16AttentionDynamicW8A8Mlp, VisionProjectionRole::Mlp) => {
+                LinearProjectionEncoding::DynamicW8A8
+            }
+            (Self::Fp16AttentionDynamicW8A8Mlp, _) => LinearProjectionEncoding::DenseFp16,
+            (Self::Lut4 { rows_per_table }, _) => {
+                LinearProjectionEncoding::Lut4OutputGroup { rows_per_table }
+            }
+            (Self::Fp16AttentionLut4Mlp { rows_per_table }, VisionProjectionRole::Mlp) => {
+                LinearProjectionEncoding::Lut4OutputGroup { rows_per_table }
+            }
+            (Self::Fp16AttentionLut4Mlp { .. }, _) => LinearProjectionEncoding::DenseFp16,
+        }
+    }
 }
 
 impl From<VisionProjectionEncoding> for LinearProjectionEncoding {
     fn from(encoding: VisionProjectionEncoding) -> Self {
-        match encoding {
-            VisionProjectionEncoding::DenseFp16 => Self::DenseFp16,
-            VisionProjectionEncoding::DynamicW8A8 => Self::DynamicW8A8,
-        }
+        encoding.for_role(VisionProjectionRole::Mlp)
     }
 }
 
@@ -78,6 +136,7 @@ impl VisionTowerBuildOptions {
 /// Emits one `[1, input_channels, 1, P] -> [1, output_channels, 1, P]` linear
 /// projection plus fp16 bias using `encoding`, splitting contractions wider
 /// than `contraction_part_width` into equal channel-axis parts accumulated in fp16.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn append_vision_affine_projection(
     graph: &mut MilGraph,
     input: &GraphValue,
@@ -85,6 +144,7 @@ pub(crate) fn append_vision_affine_projection(
     output_channels: usize,
     input_channels: usize,
     encoding: VisionProjectionEncoding,
+    role: VisionProjectionRole,
     contraction_part_width: usize,
 ) -> Result<GraphValue, VisionTowerError> {
     let projected = append_linear_projection(
@@ -93,7 +153,7 @@ pub(crate) fn append_vision_affine_projection(
         LinearWeightSource::Fp16(weights.weight_fp16),
         output_channels,
         input_channels,
-        encoding.into(),
+        encoding.for_role(role),
         contraction_part_width,
     )
     .map_err(map_linear_projection_error)?;

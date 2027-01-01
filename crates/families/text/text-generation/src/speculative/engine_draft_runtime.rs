@@ -139,7 +139,9 @@ impl SpeculativeDraftRuntime {
         if let Some(override_budget) = node_budget_override {
             tree_options.node_budget = override_budget.max(1);
         }
-        if tree_options.is_linear_chain() {
+        if tree_options.is_linear_chain()
+            || tree_options.node_budget <= super::draft_tree_size::MIXTURE_OF_EXPERTS_NODE_BUDGET
+        {
             drafter_weights
                 .move_selector_codebooks_to_host(model.runtime())
                 .map_err(SpeculativeDraftLoadingError::Runtime)?;

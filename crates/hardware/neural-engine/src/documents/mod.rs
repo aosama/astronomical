@@ -11,6 +11,7 @@ pub mod gated_delta_chunked;
 pub mod gated_delta_layout;
 pub mod gated_delta_masks;
 pub mod gated_delta_step;
+pub mod lut4_quantization;
 pub mod mil_graph;
 pub mod mil_graph_attention;
 pub mod mil_graph_compression;

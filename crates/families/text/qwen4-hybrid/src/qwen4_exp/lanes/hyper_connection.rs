@@ -14,17 +14,18 @@ use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::configuration::{Qwen3_5Config, Qwen4ExpArchitecture};
+use crate::qwen3_5_core::model::attention::mixer_out_engine::{
+    AneTileEmissionSpec, PrePreparedAneInputTiles,
+};
 use crate::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
 use crate::qwen3_5_core::model_math::fused_projections::FusedDownAndWriteBack;
 use crate::qwen3_5_core::model_math::tensor_slicing;
 use crate::qwen3_5_core::model_math::weights::take_dense_projection;
 
-use super::centered_norm::grouped_rms_norm;
 pub(super) use super::hyper_connection_composed::{
     composed_dilated_depthwise_conv1d_silu, composed_lane_mix_gate, composed_lane_read,
     composed_lane_write_back_weights, composed_precise_sigmoid_gate, composed_write_back,
 };
-use super::lane_mixing_kernels::{LaneMixingKernels, are_all_bfloat16};
 pub use super::lane_mixing_proof::fused_lane_mixing_matches_the_composed_steps;
 use crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt as _;
 
@@ -51,6 +52,9 @@ pub struct LaneRead {
     pub lanes: MlxArray,
     /// `[.., lanes]`: how much of the block output each lane receives.
     pub write_back_weights: MlxArray,
+    /// Optional channel-major FP16 ANE tiles (and `PreScaledW8A8` per-token
+    /// peaks) emitted directly from `lane_mixing_read_ane_tiles` (#3688).
+    pub pre_prepared_ane_tiles: Option<PrePreparedAneInputTiles>,
 }
 
 impl HyperConnectionWeights {
@@ -148,23 +152,50 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         connection: &HyperConnectionWeights,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<LaneRead, TextExecutionError> {
-        let hidden_size = self.config.hidden_size() as i32;
-        let lane_count = architecture.residual_lane_count as i32;
-        if let Some(fused) = super::hc_decode_kernels::try_read_lanes_fused(
-            self.hc_decode_kernels(),
-            &self.runtime,
+        self.read_lanes_for_block_with_ane_tiles(
             lanes,
             lane_norm_scale,
             connection,
-            lane_count,
-            hidden_size,
-            f32::from_bits(self.config.rms_norm_epsilon_bits()),
-            false,
+            architecture,
             None,
-        )? {
+        )
+    }
+
+    /// Reads the lanes for a decoder-layer block, optionally fusing ANE
+    /// channel-major FP16 tile emission into `lane_mixing_read` (#3688).
+    pub fn read_lanes_for_block_with_ane_tiles(
+        &self,
+        lanes: &MlxArray,
+        lane_norm_scale: &MlxArray,
+        connection: &HyperConnectionWeights,
+        architecture: &Qwen4ExpArchitecture,
+        ane_spec: Option<AneTileEmissionSpec>,
+    ) -> Result<LaneRead, TextExecutionError> {
+        let hidden_size = self.config.hidden_size() as i32;
+        let lane_count = architecture.residual_lane_count as i32;
+        if ane_spec.is_none()
+            && let Some(fused) = super::hc_decode_kernels::try_read_lanes_fused(
+                self.hc_decode_kernels(),
+                &self.runtime,
+                lanes,
+                lane_norm_scale,
+                connection,
+                lane_count,
+                hidden_size,
+                f32::from_bits(self.config.rms_norm_epsilon_bits()),
+                false,
+                None,
+            )?
+        {
             return Ok(fused.into_lane_read());
         }
-        self.read_lanes_for_block_composed(lanes, lane_norm_scale, connection, architecture)
+        self.read_lanes_for_block_composed(
+            lanes,
+            lane_norm_scale,
+            connection,
+            architecture,
+            ane_spec,
+        )
     }
 
     fn read_lanes_for_block_composed(
@@ -173,6 +204,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         lane_norm_scale: &MlxArray,
         connection: &HyperConnectionWeights,
         architecture: &Qwen4ExpArchitecture,
+        ane_spec: Option<AneTileEmissionSpec>,
     ) -> Result<LaneRead, TextExecutionError> {
         let lane_count = architecture.residual_lane_count as i32;
         if let Some(fused) = &connection.fused_down_and_write_back {
@@ -182,6 +214,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
                 connection,
                 fused,
                 lane_count,
+                ane_spec,
             );
         }
         let write_back =
@@ -191,14 +224,26 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
                 .ok_or(TextExecutionError::InvalidInput {
                     description: "a decoder-layer hyper-connection must write back to its lanes",
                 })?;
-        let (block_input, normalized) =
-            self.read_lanes(lanes, lane_norm_scale, connection, architecture)?;
+        let hidden_size = self.config.hidden_size() as i32;
+        let epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
+        let normalized =
+            self.grouped_rms_norm_or_composed(lanes, lane_norm_scale, hidden_size, epsilon)?;
+        let projected_down = self.quantized_linear(&normalized, &connection.mix_down)?;
+        let (block_input, pre_prepared_ane_tiles) = self.mix_up_and_read_lanes_with_ane_tiles(
+            &projected_down,
+            &normalized,
+            connection,
+            lane_count,
+            hidden_size,
+            ane_spec,
+        )?;
         let scores = self.quantized_linear(&normalized, write_back)?;
         let write_back_weights = self.lane_write_back_weights(&scores, lane_count)?;
         Ok(LaneRead {
             block_input,
             lanes: lanes.retain()?,
             write_back_weights,
+            pre_prepared_ane_tiles,
         })
     }
 
@@ -215,13 +260,37 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         connection: &HyperConnectionWeights,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<LaneRead, TextExecutionError> {
-        self.read_lanes_for_block_after_deferred_write_back(
+        self.read_lanes_for_block_after_deferred_write_back_with_ane_tiles(
             previous_block_output,
             &previous_read.lanes,
             &previous_read.write_back_weights,
             lane_norm_scale,
             connection,
             architecture,
+            None,
+        )
+    }
+
+    /// Same as [`Self::read_lanes_for_block_after_write_back`], optionally
+    /// emitting ANE channel-major FP16 tiles directly from `lane_mixing_read` (#3688).
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_lanes_for_block_after_write_back_with_ane_tiles(
+        &self,
+        previous_block_output: &MlxArray,
+        previous_read: &LaneRead,
+        lane_norm_scale: &MlxArray,
+        connection: &HyperConnectionWeights,
+        architecture: &Qwen4ExpArchitecture,
+        ane_spec: Option<AneTileEmissionSpec>,
+    ) -> Result<LaneRead, TextExecutionError> {
+        self.read_lanes_for_block_after_deferred_write_back_with_ane_tiles(
+            previous_block_output,
+            &previous_read.lanes,
+            &previous_read.write_back_weights,
+            lane_norm_scale,
+            connection,
+            architecture,
+            ane_spec,
         )
     }
 
@@ -239,10 +308,33 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         connection: &HyperConnectionWeights,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<LaneRead, TextExecutionError> {
+        self.read_lanes_for_block_after_deferred_write_back_with_ane_tiles(
+            previous_block_output,
+            previous_lanes,
+            previous_write_back_weights,
+            lane_norm_scale,
+            connection,
+            architecture,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_lanes_for_block_after_deferred_write_back_with_ane_tiles(
+        &self,
+        previous_block_output: &MlxArray,
+        previous_lanes: &MlxArray,
+        previous_write_back_weights: &MlxArray,
+        lane_norm_scale: &MlxArray,
+        connection: &HyperConnectionWeights,
+        architecture: &Qwen4ExpArchitecture,
+        ane_spec: Option<AneTileEmissionSpec>,
+    ) -> Result<LaneRead, TextExecutionError> {
         let hidden_size = self.config.hidden_size() as i32;
         let lane_count = architecture.residual_lane_count as i32;
         let epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
-        if let Some(hc_kernels) = self.hc_decode_kernels()
+        if ane_spec.is_none()
+            && let Some(hc_kernels) = self.hc_decode_kernels()
             && let Some(fused) = hc_kernels.read_lanes(
                 &self.runtime,
                 previous_lanes,
@@ -276,6 +368,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
                 connection,
                 lane_count,
                 hidden_size,
+                ane_spec,
             );
         }
         let updated_lanes = self.write_back_lanes_direct(
@@ -283,7 +376,13 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             previous_lanes,
             previous_write_back_weights,
         )?;
-        self.read_lanes_for_block(&updated_lanes, lane_norm_scale, connection, architecture)
+        self.read_lanes_for_block_with_ane_tiles(
+            &updated_lanes,
+            lane_norm_scale,
+            connection,
+            architecture,
+            ane_spec,
+        )
     }
 
     fn read_lanes_for_block_from_normalized(
@@ -293,6 +392,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         connection: &HyperConnectionWeights,
         lane_count: i32,
         hidden_size: i32,
+        ane_spec: Option<AneTileEmissionSpec>,
     ) -> Result<LaneRead, TextExecutionError> {
         if let Some(fused) = &connection.fused_down_and_write_back {
             return self.read_lanes_for_block_fused_from_normalized(
@@ -302,6 +402,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
                 fused,
                 lane_count,
                 hidden_size,
+                ane_spec,
             );
         }
         let write_back =
@@ -312,12 +413,13 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
                     description: "a decoder-layer hyper-connection must write back to its lanes",
                 })?;
         let projected_down = self.quantized_linear(normalized, &connection.mix_down)?;
-        let block_input = self.mix_up_and_read_lanes(
+        let (block_input, pre_prepared_ane_tiles) = self.mix_up_and_read_lanes_with_ane_tiles(
             &projected_down,
             normalized,
             connection,
             lane_count,
             hidden_size,
+            ane_spec,
         )?;
         let scores = self.quantized_linear(normalized, write_back)?;
         let write_back_weights = self.lane_write_back_weights(&scores, lane_count)?;
@@ -325,6 +427,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             block_input,
             lanes: updated_lanes,
             write_back_weights,
+            pre_prepared_ane_tiles,
         })
     }
 
@@ -335,6 +438,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         connection: &HyperConnectionWeights,
         fused: &FusedDownAndWriteBack,
         lane_count: i32,
+        ane_spec: Option<AneTileEmissionSpec>,
     ) -> Result<LaneRead, TextExecutionError> {
         let hidden_size = self.config.hidden_size() as i32;
         let normalized = self.grouped_rms_norm_or_composed(
@@ -350,9 +454,11 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             fused,
             lane_count,
             hidden_size,
+            ane_spec,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn read_lanes_for_block_fused_from_normalized(
         &self,
         lanes: MlxArray,
@@ -361,6 +467,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         fused: &FusedDownAndWriteBack,
         lane_count: i32,
         hidden_size: i32,
+        ane_spec: Option<AneTileEmissionSpec>,
     ) -> Result<LaneRead, TextExecutionError> {
         let combined = self.quantized_linear(normalized, &fused.combined)?;
         let projected_down = tensor_slicing::slice_last_dimension(
@@ -375,18 +482,20 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             fused.mix_down_width,
             fused.mix_down_width + fused.write_back_width,
         )?;
-        let block_input = self.mix_up_and_read_lanes(
+        let (block_input, pre_prepared_ane_tiles) = self.mix_up_and_read_lanes_with_ane_tiles(
             &projected_down,
             normalized,
             connection,
             lane_count,
             hidden_size,
+            ane_spec,
         )?;
         let write_back_weights = self.lane_write_back_weights(&scores, lane_count)?;
         Ok(LaneRead {
             block_input,
             lanes,
             write_back_weights,
+            pre_prepared_ane_tiles,
         })
     }
 
@@ -398,9 +507,48 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         lane_count: i32,
         hidden_size: i32,
     ) -> Result<MlxArray, TextExecutionError> {
+        let (block_input, _) = self.mix_up_and_read_lanes_with_ane_tiles(
+            projected_down,
+            normalized,
+            connection,
+            lane_count,
+            hidden_size,
+            None,
+        )?;
+        Ok(block_input)
+    }
+
+    fn mix_up_and_read_lanes_with_ane_tiles(
+        &self,
+        projected_down: &MlxArray,
+        normalized: &MlxArray,
+        connection: &HyperConnectionWeights,
+        lane_count: i32,
+        hidden_size: i32,
+        ane_spec: Option<AneTileEmissionSpec>,
+    ) -> Result<(MlxArray, Option<PrePreparedAneInputTiles>), TextExecutionError> {
         let mix = self.lane_mix_gate(projected_down, lane_count)?;
         let raw_lane_weights = self.quantized_linear(&mix, &connection.mix_up)?;
-        self.fused_or_composed_lane_read(&raw_lane_weights, normalized, lane_count, hidden_size)
+        if let Some(spec) = ane_spec
+            && let Some(kernels) = self.lane_mixing_kernels_for(&[&raw_lane_weights, normalized])
+            && let Some((block_input, tiles)) = kernels.read_lanes_with_ane_tiles(
+                &self.runtime,
+                &raw_lane_weights,
+                normalized,
+                lane_count,
+                hidden_size,
+                spec,
+            )?
+        {
+            return Ok((block_input, Some(tiles)));
+        }
+        let block_input = self.fused_or_composed_lane_read(
+            &raw_lane_weights,
+            normalized,
+            lane_count,
+            hidden_size,
+        )?;
+        Ok((block_input, None))
     }
 
     /// Adds `block_output` to every lane, weighted per lane.
@@ -544,131 +692,3 @@ use super::hyper_connection_composed::lane_split_shape;
 #[cfg(test)]
 #[path = "hyper_connection_tests.rs"]
 mod hyper_connection_tests;
-
-/// The lane mixers' element-wise steps: one fused kernel each once the
-/// model has proven the kernels on this GPU, otherwise MLX's own primitives.
-impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
-    /// The fused kernels when they are enabled and every operand is the
-    /// dtype they are proven for.
-    fn lane_mixing_kernels_for(&self, operands: &[&MlxArray]) -> Option<&LaneMixingKernels> {
-        if !are_all_bfloat16(operands) {
-            return None;
-        }
-        self.lane_mixing_kernels()
-    }
-
-    /// Grouped RMS norm through the fused Metal kernel when proven on this GPU,
-    /// falling back to composed MLX primitives otherwise.
-    pub fn grouped_rms_norm_or_composed(
-        &self,
-        norm_input: &MlxArray,
-        norm_scale: &MlxArray,
-        group_width: i32,
-        epsilon: f32,
-    ) -> Result<MlxArray, TextExecutionError> {
-        if let Some(kernels) = self.lane_mixing_kernels()
-            && let Some(fused_normalized) = kernels.grouped_rms_norm(
-                &self.runtime,
-                norm_input,
-                norm_scale,
-                group_width,
-                epsilon,
-            )?
-        {
-            return Ok(fused_normalized);
-        }
-        grouped_rms_norm(&self.runtime, norm_input, norm_scale, group_width, epsilon)
-    }
-
-    /// `bfloat16(float32(normalized_output) * sigmoid(float32(output_gate)))`
-    /// through the fused Metal kernel when proven, or composed MLX primitives.
-    pub fn precise_sigmoid_gate_or_composed(
-        &self,
-        normalized_output: &MlxArray,
-        output_gate: &MlxArray,
-    ) -> Result<MlxArray, TextExecutionError> {
-        if let Some(kernels) = self.lane_mixing_kernels_for(&[normalized_output, output_gate])
-            && let Some(gated) =
-                kernels.precise_sigmoid_gate(&self.runtime, normalized_output, output_gate)?
-        {
-            return Ok(gated);
-        }
-        composed_precise_sigmoid_gate(&self.runtime, normalized_output, output_gate)
-    }
-
-    /// Causal dilated depthwise 1D convolution + SiLU through the fused Metal
-    /// kernel when proven, or MLX `conv1d` + `silu` otherwise.
-    pub fn dilated_depthwise_conv1d_silu_or_composed(
-        &self,
-        convolution_input: &MlxArray,
-        convolution_weight: &MlxArray,
-        dilation: i32,
-    ) -> Result<MlxArray, TextExecutionError> {
-        if let Some(kernels) =
-            self.lane_mixing_kernels_for(&[convolution_input, convolution_weight])
-            && let Some(convolved) = kernels.dilated_depthwise_conv1d_silu(
-                &self.runtime,
-                convolution_input,
-                convolution_weight,
-                dilation,
-            )?
-        {
-            return Ok(convolved);
-        }
-        composed_dilated_depthwise_conv1d_silu(
-            &self.runtime,
-            convolution_input,
-            convolution_weight,
-            dilation,
-        )
-    }
-
-    fn fused_or_composed_lane_read(
-        &self,
-        raw_lane_weights: &MlxArray,
-        normalized: &MlxArray,
-        lane_count: i32,
-        hidden_size: i32,
-    ) -> Result<MlxArray, TextExecutionError> {
-        match self.lane_mixing_kernels_for(&[raw_lane_weights, normalized]) {
-            Some(kernels) => Ok(kernels.read_lanes(
-                &self.runtime,
-                raw_lane_weights,
-                normalized,
-                lane_count,
-                hidden_size,
-            )?),
-            None => composed_lane_read(
-                &self.runtime,
-                raw_lane_weights,
-                normalized,
-                lane_count,
-                hidden_size,
-            ),
-        }
-    }
-
-    /// `silu(projected_down / lanes)`.
-    fn lane_mix_gate(
-        &self,
-        projected_down: &MlxArray,
-        lane_count: i32,
-    ) -> Result<MlxArray, TextExecutionError> {
-        match self.lane_mixing_kernels_for(&[projected_down]) {
-            Some(kernels) => Ok(kernels.mix_gate(&self.runtime, projected_down)?),
-            None => composed_lane_mix_gate(&self.runtime, projected_down, lane_count),
-        }
-    }
-
-    /// `2 * sigmoid(scores / lanes)`: a lane may take up to twice the output.
-    fn lane_write_back_weights(
-        &self,
-        scores: &MlxArray,
-        lane_count: i32,
-    ) -> Result<MlxArray, TextExecutionError> {
-        match self.lane_mixing_kernels_for(&[scores]) {
-            Some(kernels) => Ok(kernels.write_back_weights(&self.runtime, scores)?),
-            None => composed_lane_write_back_weights(&self.runtime, scores, lane_count),
-        }
-    }
-}

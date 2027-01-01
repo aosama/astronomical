@@ -90,6 +90,7 @@ fn should_account_for_pending_write_back_payload_and_roots_without_retaining_blo
         block_input,
         lanes: lanes.retain().expect("retain lanes"),
         write_back_weights,
+        pre_prepared_ane_tiles: None,
     };
 
     // Positive: pending state reports exact bytes (excluding dead block_input) and exposes extra roots.

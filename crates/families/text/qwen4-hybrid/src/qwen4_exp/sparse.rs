@@ -36,4 +36,6 @@ pub mod sparse_attention_tree;
 #[cfg(feature = "direct-mlx")]
 pub(super) mod sparse_attention_tree_geometry;
 #[cfg(feature = "direct-mlx")]
+pub mod sparse_attention_tree_kernels;
+#[cfg(feature = "direct-mlx")]
 pub(super) mod sparse_attention_tree_mask;

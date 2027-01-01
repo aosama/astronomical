@@ -98,12 +98,17 @@ fn should_match_gpu_qwen4_vision_tower_across_buckets_on_ane() -> Result<(), Box
         ane_sidecar.manifest.max_pixel_budget()
     );
 
-    let ane_tower_buckets = ane_sidecar.manifest.patch_buckets.clone();
     let mut ane_tower = QwenNeuralEngineVisionTower::new(
         ane_sidecar,
         Some(astro_neural_engine_program_cache_dir.path().to_path_buf()),
         MlxDtype::BFloat16,
     );
+    let ane_tower_buckets: Vec<usize> = ane_tower
+        .current_status()
+        .patch_buckets
+        .into_iter()
+        .map(|bucket| bucket as usize)
+        .collect();
     assert_eq!(ane_tower.loaded_bucket_count(), 0);
     assert_eq!(ane_tower.resident_payload_bytes(), 0);
 

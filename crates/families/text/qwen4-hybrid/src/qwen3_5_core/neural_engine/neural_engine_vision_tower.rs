@@ -11,7 +11,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -24,25 +24,25 @@ use neural_engine::core_ml::CoreMlComputeUnits;
 use neural_engine::decoder_run::async_vision_encoder_runner::AsyncVisionEncoderRunner;
 use neural_engine::decoder_run::vision_encoder_runner::VisionEncoderRunner;
 use neural_engine::documents::vision_tower::VisionTowerShape;
-use neural_engine_runtime::host_description::current_host_environment;
 use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 
 use super::ane_sidecar_program_cache::{
-    compile_sidecar_package_atomically, sanitize_host_key, select_aned_cache_safe_buckets,
+    compile_sidecar_package_atomically, prune_superseded_sidecar_cache_entries,
+    purge_compiled_sidecar_bundle, select_aned_cache_safe_buckets,
     sidecar_program_cache_entry_directory,
 };
 use super::neural_engine_vision_tower_async::{
-    AneVisionTelemetryCounters, AneVisionTowerMetadata, LazyAneVisionState, PendingAneVisionEncode,
+    ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX, AneVisionTelemetryCounters,
+    AneVisionTowerMetadata, LazyAneVisionState, PendingAneVisionEncode,
     fp16_bits_to_mlx_visual_embeddings, record_ane_vision_encode,
+    resolve_compiled_vision_program_cache_path,
 };
 use super::vision_in_flight_guard::VisionInFlightPauseGuard;
 use crate::qwen3_5_core::artifacts::ValidatedQwenAneVisionSidecar;
 use crate::qwen3_5_core::vision::{
     PendingSingleImageEncode, ProcessedImage, Qwen3_5VisionEncoder, Qwen3_5VisionModel,
 };
-
-const ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX: &str = "qwen-ane-vision";
 
 /// Unified vision tower owner for `Qwen3_5ModelBase`: either the traditional
 /// MLX GPU safetensors tower or a pre-baked Apple Neural Engine sidecar.
@@ -349,19 +349,57 @@ impl QwenNeuralEngineVisionTower {
             );
         }
         let load_started_at = Instant::now();
+        let was_cached_before_open = !self.needs_cold_compile(state);
         self.open_runner_or_emit_ready(state, progress_reporter)?;
-        let runner = state
+        let load_result = state
             .runner
             .as_ref()
-            .expect("ANE vision runner initialized above");
-        let was_cold_bucket_load = runner.load_bucket(selected_bucket).map_err(|error| {
-            self.metadata.emit_ready_status(progress_reporter, state);
-            TextExecutionError::TextModelForward {
-                description: format!(
-                    "qwen ANE vision bucket {selected_bucket} load failed: {error}"
-                ),
+            .expect("ANE vision runner initialized above")
+            .load_bucket(selected_bucket);
+        let was_cold_bucket_load = match load_result {
+            Ok(was_cold) => was_cold,
+            Err(first_error)
+                if was_cached_before_open
+                    && self
+                        .metadata
+                        .sidecar
+                        .bundled_compiled_model_path()
+                        .is_none()
+                    && self.metadata.sidecar.portable_package_path().is_dir() =>
+            {
+                tracing::warn!(
+                    bucket = selected_bucket,
+                    error = %first_error,
+                    "cached ANE vision bucket load failed; purging stale .mlmodelc and recompiling once"
+                );
+                state.runner = None;
+                if let Some(stale_path) = state.compiled_model_path.take() {
+                    let _ = purge_compiled_sidecar_bundle(&stale_path);
+                }
+                self.open_runner_or_emit_ready(state, progress_reporter)?;
+                state
+                    .runner
+                    .as_ref()
+                    .expect("ANE vision runner reopened after recompile")
+                    .load_bucket(selected_bucket)
+                    .map_err(|retry_error| {
+                        self.metadata.emit_ready_status(progress_reporter, state);
+                        TextExecutionError::TextModelForward {
+                            description: format!(
+                                "qwen ANE vision bucket {selected_bucket} load failed after recompile: {retry_error}"
+                            ),
+                        }
+                    })?
             }
-        })?;
+            Err(error) => {
+                self.metadata.emit_ready_status(progress_reporter, state);
+                return Err(TextExecutionError::TextModelForward {
+                    description: format!(
+                        "qwen ANE vision bucket {selected_bucket} load failed: {error}"
+                    ),
+                });
+            }
+        };
         let bucket_load_ms =
             u64::try_from(load_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         Ok((was_cold_bucket_load, bucket_load_ms))
@@ -502,6 +540,15 @@ impl QwenNeuralEngineVisionTower {
                     ),
                 },
             )?;
+            if state.ephemeral_compile_directory.is_none()
+                && let Some(entry_dir) = target_compiled_path.parent()
+            {
+                let _ = prune_superseded_sidecar_cache_entries(
+                    entry_dir,
+                    ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX,
+                    &self.metadata.sidecar.manifest_sha256,
+                );
+            }
         }
         state.compiled_model_path = Some(target_compiled_path.clone());
         Ok(target_compiled_path)
@@ -624,31 +671,6 @@ impl Qwen3_5VisionEncoder for QwenNeuralEngineVisionTower {
             .map_or(0, AsyncVisionEncoderRunner::release_loaded_buckets);
         Ok(released > 0)
     }
-}
-
-fn resolve_compiled_vision_program_cache_path(
-    astro_neural_engine_program_cache_directory: Option<&Path>,
-    manifest_sha256: &str,
-    state: &mut LazyAneVisionState,
-) -> Result<PathBuf, TextExecutionError> {
-    if let Some(astro_neural_engine_program_cache_root) =
-        astro_neural_engine_program_cache_directory
-    {
-        return Ok(sidecar_program_cache_entry_directory(
-            astro_neural_engine_program_cache_root,
-            ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX,
-            manifest_sha256,
-        )
-        .join("vision_tower.mlmodelc"));
-    }
-    let short_digest = manifest_sha256.get(..16).unwrap_or(manifest_sha256);
-    let host_suffix = sanitize_host_key(current_host_environment().unwrap_or("unknown-host"));
-    let ephemeral_root = std::env::temp_dir().join(format!(
-        "{ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX}-{short_digest}-{host_suffix}-pid-{}",
-        std::process::id()
-    ));
-    state.ephemeral_compile_directory = Some(ephemeral_root.clone());
-    Ok(ephemeral_root.join("vision_tower.mlmodelc"))
 }
 
 // Core ML `.mlpackage` compilation and Apple Neural Engine vision bucket

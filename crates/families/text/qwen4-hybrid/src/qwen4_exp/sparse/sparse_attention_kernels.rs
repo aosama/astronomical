@@ -113,6 +113,7 @@ pub struct SparseAttentionKernels {
     indexer_block_scores_direct: MlxMetalKernel,
     sparse_block_sdpa: MlxMetalKernel,
     sparse_block_sdpa_reduce: MlxMetalKernel,
+    pub tree: super::sparse_attention_tree_kernels::SparseAttentionTreeKernel,
     pub paged: super::sparse_attention_paged_kernels::SparseAttentionPagedKernel,
     pub prefill: super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels,
     pub branch_and_bound: super::sparse_attention_branch_and_bound::QsaBranchAndBoundKernels,
@@ -148,6 +149,7 @@ impl SparseAttentionKernels {
                 &ASTRO_FAMILY_QWEN4_HYBRID_SPARSE_BLOCK_SDPA_REDUCE,
                 &[],
             )?,
+            tree: super::sparse_attention_tree_kernels::SparseAttentionTreeKernel::declare()?,
             paged: super::sparse_attention_paged_kernels::SparseAttentionPagedKernel::declare()?,
             prefill:
                 super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels::declare()?,
@@ -255,6 +257,21 @@ impl SparseAttentionKernels {
         )
     }
 
+    /// Executes branching-tree in-place block-indexed sparse GQA SDPA reading
+    /// completed past blocks (`< past_complete_blocks`) directly from
+    /// `key_slab`/`value_slab` and gating suffix tokens by `suffix_masks [Q, 5]`
+    /// (#3778), sharing Launch 2 (`sparse_block_sdpa_reduce`).
+    pub fn sparse_block_sdpa_tree(
+        &self,
+        runtime: &MlxRuntime,
+        inputs: &super::sparse_attention_tree_kernels::TreeSparseBlockSdpaInputs<'_>,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let Some((partials, common, split_k)) = self.tree.launch_partials(runtime, inputs)? else {
+            return Ok(None);
+        };
+        self.reduce_split_k_partials(runtime, partials, SdpaGeometry { common, split_k })
+    }
+
     /// Executes paged block-indexed sparse GQA SDPA reading completed blocks
     /// from global `key_pool`/`value_pool` via `kept_physical_slots` and
     /// unfinished tail tokens from `tail_key_slab`/`tail_value_slab`, then
@@ -264,21 +281,31 @@ impl SparseAttentionKernels {
         runtime: &MlxRuntime,
         inputs: &super::sparse_attention_paged_kernels::PagedSparseBlockSdpaInputs<'_>,
     ) -> Result<Option<MlxArray>, MlxRuntimeError> {
-        let Some(([partial_out, partial_m, partial_l], paged_geometry)) =
-            self.paged.launch_partials(runtime, inputs)?
-        else {
+        let Some((partials, paged_geometry)) = self.paged.launch_partials(runtime, inputs)? else {
             return Ok(None);
         };
-        let reduce_geometry = SdpaGeometry {
-            common: paged_geometry.common,
-            split_k: paged_geometry.split_k,
-        };
+        self.reduce_split_k_partials(
+            runtime,
+            partials,
+            SdpaGeometry {
+                common: paged_geometry.common,
+                split_k: paged_geometry.split_k,
+            },
+        )
+    }
+
+    fn reduce_split_k_partials(
+        &self,
+        runtime: &MlxRuntime,
+        [partial_out, partial_m, partial_l]: [MlxArray; 3],
+        geometry: SdpaGeometry,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
         self.launch_sparse_block_sdpa_reduce(
             runtime,
             &partial_out,
             &partial_m,
             &partial_l,
-            &reduce_geometry,
+            &geometry,
         )
     }
 
@@ -288,24 +315,24 @@ impl SparseAttentionKernels {
         inputs: &SparseBlockSdpaInputs<'_>,
         geometry: &SdpaGeometry,
     ) -> Result<[MlxArray; 3], MlxRuntimeError> {
-        let common = &geometry.common;
-        let partials = launch_in_place_sdpa_kernel(
+        let kept_u32 = ensure_uint32(runtime, inputs.kept_blocks)?;
+        let scale_scalar = runtime.array_from_f32(&[inputs.attention_scale], &[])?;
+        launch_split_k_sparse_sdpa_partials(
             runtime,
             &self.sparse_block_sdpa,
-            inputs.queries,
-            inputs,
-            common,
-            &split_k_partial_output_specs(common, geometry.split_k),
-            split_k_grid(common, geometry.split_k),
-            [SIMD_WIDTH, common.gqa_ratio, 1],
-            &[("SPLIT_K", geometry.split_k)],
-        )?;
-        partials
-            .try_into()
-            .map_err(|_| MlxRuntimeError::RuntimeOperation {
-                operation: "launch sparse block SDPA partials",
-                description: "expected 3 partial outputs from sparse_block_sdpa".to_owned(),
-            })
+            &[
+                inputs.queries,
+                inputs.key_slab,
+                inputs.value_slab,
+                &kept_u32,
+                inputs.query_ends,
+                inputs.complete_counts,
+                &scale_scalar,
+            ],
+            &geometry.common,
+            inputs.compress_ratio,
+            geometry.split_k,
+        )
     }
 
     fn launch_sparse_block_sdpa_reduce(
@@ -419,6 +446,37 @@ pub(super) fn launch_in_place_sdpa_kernel(
     )?)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn launch_split_k_sparse_sdpa_partials(
+    runtime: &MlxRuntime,
+    kernel: &MlxMetalKernel,
+    arrays: &[&MlxArray],
+    common: &CommonSdpaGeometry,
+    compress_ratio: i32,
+    split_k: i32,
+) -> Result<[MlxArray; 3], MlxRuntimeError> {
+    let partials = runtime.apply_metal_kernel(
+        kernel,
+        arrays,
+        &split_k_partial_output_specs(common, split_k),
+        split_k_grid(common, split_k),
+        [SIMD_WIDTH, common.gqa_ratio, 1],
+        &[
+            dtype_template_argument("T", MlxDtype::BFloat16),
+            integer_template_argument("GQA_RATIO", common.gqa_ratio),
+            integer_template_argument("D", common.head_dimension),
+            integer_template_argument("COMPRESS", compress_ratio),
+            integer_template_argument("SPLIT_K", split_k),
+        ],
+    )?;
+    partials
+        .try_into()
+        .map_err(|_| MlxRuntimeError::RuntimeOperation {
+            operation: "launch sparse block SDPA partials",
+            description: "expected 3 partial outputs from split-K sparse SDPA".to_owned(),
+        })
+}
+
 pub(super) fn ensure_uint32(
     runtime: &MlxRuntime,
     array: &MlxArray,
@@ -453,38 +511,39 @@ struct SdpaGeometry {
     split_k: i32,
 }
 
-fn sdpa_dtypes_and_ranks_match(inputs: &SparseBlockSdpaInputs<'_>) -> bool {
-    let query_shape = inputs.queries.shape();
-    let key_shape = inputs.key_slab.shape();
-    let kept_shape = inputs.kept_blocks.shape();
-    let dtypes_match = inputs.queries.dtype() == MlxDtype::BFloat16
-        && inputs.key_slab.dtype() == MlxDtype::BFloat16
-        && inputs.value_slab.dtype() == MlxDtype::BFloat16
-        && matches!(
-            inputs.kept_blocks.dtype(),
-            MlxDtype::UInt32 | MlxDtype::Int32
-        )
-        && inputs.query_ends.dtype() == MlxDtype::Int32
-        && inputs.complete_counts.dtype() == MlxDtype::Int32;
-    let shapes_match = query_shape.len() == 4
+fn core_sdpa_dtypes_and_ranks_ok(
+    queries: &MlxArray,
+    key_slab: &MlxArray,
+    value_slab: &MlxArray,
+    kept_blocks: &MlxArray,
+) -> bool {
+    let query_shape = queries.shape();
+    let key_shape = key_slab.shape();
+    let kept_shape = kept_blocks.shape();
+    let dtypes_ok = queries.dtype() == MlxDtype::BFloat16
+        && key_slab.dtype() == MlxDtype::BFloat16
+        && value_slab.dtype() == MlxDtype::BFloat16
+        && matches!(kept_blocks.dtype(), MlxDtype::UInt32 | MlxDtype::Int32);
+    let ranks_ok = query_shape.len() == 4
         && key_shape.len() == 4
-        && inputs.value_slab.shape() == key_shape
+        && value_slab.shape() == key_shape
         && kept_shape.len() == 3
-        && query_shape.first().copied() == Some(1)
-        && key_shape.first().copied() == Some(1)
-        && kept_shape.first().copied() == Some(1);
-    dtypes_match && shapes_match
+        && query_shape[0] == 1
+        && key_shape[0] == 1
+        && kept_shape[0] == 1;
+    dtypes_ok && ranks_ok
 }
 
-pub(super) fn validated_common_sdpa_geometry(
-    inputs: &SparseBlockSdpaInputs<'_>,
+pub(super) fn validated_sdpa_core_geometry(
+    (queries, key_slab, value_slab, kept_blocks): (&MlxArray, &MlxArray, &MlxArray, &MlxArray),
+    compress_ratio: i32,
 ) -> Option<CommonSdpaGeometry> {
-    if !sdpa_dtypes_and_ranks_match(inputs) {
+    if !core_sdpa_dtypes_and_ranks_ok(queries, key_slab, value_slab, kept_blocks) {
         return None;
     }
-    let query_shape = inputs.queries.shape();
-    let key_shape = inputs.key_slab.shape();
-    let kept_shape = inputs.kept_blocks.shape();
+    let query_shape = queries.shape();
+    let key_shape = key_slab.shape();
+    let kept_shape = kept_blocks.shape();
     let (query_heads, query_count, head_dimension) =
         (query_shape[1], query_shape[2], query_shape[3]);
     let kv_heads = key_shape[1];
@@ -499,13 +558,8 @@ pub(super) fn validated_common_sdpa_geometry(
         && key_shape[3] == head_dimension
         && kept_shape[1] == query_count
         && kept_block_count > 0
-        && inputs.compress_ratio > 0
-        && inputs.query_ends.shape() == [query_count]
-        && inputs.complete_counts.shape() == [query_count];
-    if !dimensions_valid {
-        return None;
-    }
-    Some(CommonSdpaGeometry {
+        && compress_ratio > 0;
+    dimensions_valid.then_some(CommonSdpaGeometry {
         query_heads,
         kv_heads,
         gqa_ratio: query_heads / kv_heads,
@@ -513,6 +567,25 @@ pub(super) fn validated_common_sdpa_geometry(
         head_dimension,
         kept_block_count,
     })
+}
+
+pub(super) fn validated_common_sdpa_geometry(
+    inputs: &SparseBlockSdpaInputs<'_>,
+) -> Option<CommonSdpaGeometry> {
+    let common = validated_sdpa_core_geometry(
+        (
+            inputs.queries,
+            inputs.key_slab,
+            inputs.value_slab,
+            inputs.kept_blocks,
+        ),
+        inputs.compress_ratio,
+    )?;
+    let extra_ok = inputs.query_ends.dtype() == MlxDtype::Int32
+        && inputs.complete_counts.dtype() == MlxDtype::Int32
+        && inputs.query_ends.shape() == [common.query_count]
+        && inputs.complete_counts.shape() == [common.query_count];
+    extra_ok.then_some(common)
 }
 
 pub(super) fn split_k_partial_output_specs(
@@ -569,12 +642,14 @@ pub(super) fn split_k_for_kept_blocks(kept_block_count: i32, query_count: i32) -
     }
 }
 
-fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeometry> {
-    let common = validated_common_sdpa_geometry(inputs)?;
+pub(super) fn split_k_if_within_decode_sram_budget(
+    common: &CommonSdpaGeometry,
+    compress_ratio: i32,
+) -> Option<i32> {
     // Threadgroup size is `32 * gqa_ratio` (<= 1024) and double-buffered tile
     // SRAM (`8 * COMPRESS * D`: 2 K tiles + 2 V tiles in bf16/fp16) <= 16 KB.
     let tile_sram_bytes = 8_i64
-        .saturating_mul(i64::from(inputs.compress_ratio))
+        .saturating_mul(i64::from(compress_ratio))
         .saturating_mul(i64::from(common.head_dimension));
     if common.query_count > SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS
         || common.gqa_ratio > 1024 / SIMD_WIDTH
@@ -582,7 +657,15 @@ fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeo
     {
         return None;
     }
-    let split_k = split_k_for_kept_blocks(common.kept_block_count, common.query_count);
+    Some(split_k_for_kept_blocks(
+        common.kept_block_count,
+        common.query_count,
+    ))
+}
+
+fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeometry> {
+    let common = validated_common_sdpa_geometry(inputs)?;
+    let split_k = split_k_if_within_decode_sram_budget(&common, inputs.compress_ratio)?;
     Some(SdpaGeometry { common, split_k })
 }
 
