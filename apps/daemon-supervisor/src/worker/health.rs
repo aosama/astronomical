@@ -12,6 +12,9 @@ mod publisher;
 #[path = "health/health_test_support.rs"]
 mod health_test_support;
 #[cfg(test)]
+#[path = "health/prefill_vision_compile_pause_tests.rs"]
+mod prefill_vision_compile_pause_tests;
+#[cfg(test)]
 #[path = "health/prompt_processing_chunk_tests.rs"]
 mod prompt_processing_chunk_tests;
 
@@ -317,6 +320,13 @@ pub struct WorkerHealthSnapshot {
     pub ready_model_capabilities: Option<WorkerModelCapabilities>,
     /// Optional per-request progress for the currently active generation.
     pub active_request_progress: Option<ActiveRequestProgress>,
+    /// Cumulative milliseconds spent in `NeuralEngineVisionState::Compiling`
+    /// during the currently active `ActiveRequestProgress::Prefill` phase,
+    /// excluded from live prompt-prefill `elapsed_ms` / `tok/s` (#3799).
+    pub prefill_vision_compile_pause_millis: u64,
+    /// Timestamp when an active mid-prefill `NeuralEngineVisionState::Compiling`
+    /// pause started, if a cold vision bucket compile is currently running.
+    pub prefill_vision_compile_paused_since: Option<Instant>,
     /// Latest worker-reported sparse-expert residency.
     pub expert_memory_mode: Option<ExpertMemoryMode>,
     /// What the loaded model's opt-in Neural Engine prefill is doing; `None`
@@ -411,6 +421,8 @@ impl WorkerHealthSnapshot {
             unloading_model_id,
             ready_model_capabilities: None,
             active_request_progress: None,
+            prefill_vision_compile_pause_millis: 0,
+            prefill_vision_compile_paused_since: None,
             expert_memory_mode: None,
             neural_engine_prefill: None,
             neural_engine_vision: None,
@@ -438,6 +450,20 @@ impl WorkerHealthSnapshot {
             mlx_memory_ceiling_bytes,
             serving_session: ServingSessionSnapshot::empty(),
         }
+    }
+
+    /// Total milliseconds spent in `NeuralEngineVisionState::Compiling` during
+    /// the currently active `Prefill` phase, including any still-open cold
+    /// compile interval (#3799).
+    #[must_use]
+    pub fn effective_prefill_vision_compile_pause_millis(&self) -> u64 {
+        let active_pause_millis = self
+            .prefill_vision_compile_paused_since
+            .map_or(0, |paused_since| {
+                u64::try_from(paused_since.elapsed().as_millis()).unwrap_or(u64::MAX)
+            });
+        self.prefill_vision_compile_pause_millis
+            .saturating_add(active_pause_millis)
     }
 
     /// Builds a ready snapshot from the worker's enriched readiness event.

@@ -249,7 +249,7 @@ fn should_parse_arguments_and_reject_missing_or_identical_directories() {
     assert_eq!(defaults.weight_encoding, QwenAneVisionWeightEncoding::Fp16);
     assert_eq!(
         defaults.attention_tiling,
-        QwenAneVisionAttentionTiling::QueryTiled
+        QwenAneVisionAttentionTiling::SplitHead4dQueryTiled
     );
 
     let valid = PackageQwenAneVisionArguments::parse(&[
@@ -273,6 +273,46 @@ fn should_parse_arguments_and_reject_missing_or_identical_directories() {
         QwenAneVisionAttentionTiling::SplitHead4d
     );
     assert!(valid.compile_for_host);
+}
+
+#[test]
+fn should_parse_pure_ane_attention_tiling_flags_and_reject_unknown_values() {
+    for (flag_value, expected_tiling) in [
+        (
+            "split-head-query-tiled",
+            QwenAneVisionAttentionTiling::SplitHead4dQueryTiled,
+        ),
+        (
+            "split-head-4d-query-tiled",
+            QwenAneVisionAttentionTiling::SplitHead4dQueryTiled,
+        ),
+        ("query-tiled", QwenAneVisionAttentionTiling::QueryTiled),
+        ("adaptive", QwenAneVisionAttentionTiling::AdaptiveSram),
+        ("untiled", QwenAneVisionAttentionTiling::Untiled),
+    ] {
+        let parsed = PackageQwenAneVisionArguments::parse(&[
+            "--source".to_owned(),
+            "/tmp/src".to_owned(),
+            "--output".to_owned(),
+            "/tmp/dst".to_owned(),
+            "--tiling".to_owned(),
+            flag_value.to_owned(),
+        ])
+        .unwrap_or_else(|error| panic!("tiling {flag_value} should parse: {error}"));
+        assert_eq!(parsed.attention_tiling, expected_tiling);
+    }
+
+    assert!(
+        PackageQwenAneVisionArguments::parse(&[
+            "--source".to_owned(),
+            "/tmp/src".to_owned(),
+            "--output".to_owned(),
+            "/tmp/dst".to_owned(),
+            "--tiling".to_owned(),
+            "unknown-tiling".to_owned(),
+        ])
+        .is_err()
+    );
 }
 
 #[test]

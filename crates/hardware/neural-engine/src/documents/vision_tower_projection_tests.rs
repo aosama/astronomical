@@ -234,52 +234,16 @@ fn should_bound_adaptive_sram_query_tile_sizes_for_qwen4_16_head_buckets() {
 #[cfg(target_os = "macos")]
 mod macos_hardware_contracts {
     use super::*;
-    use crate::documents::vision_tower::tests::macos_hardware_contracts::run_vision_tower_with_options;
-    use crate::documents::vision_tower_weights::OwnedVisionAffine;
-    use crate::weights::half_precision::{f16_bits_to_f32, f32_to_f16_bits};
-
-    fn rescale_affine(affine: &mut OwnedVisionAffine, factor: f32) {
-        for bits in &mut affine.weight_fp16 {
-            *bits = f32_to_f16_bits(f16_bits_to_f32(*bits) * factor);
-        }
-    }
-
-    /// Scales synthetic weights down to realistic ViT initialization variance
-    /// (~0.02 std) so wide hidden dimensions stay well-conditioned across blocks.
-    fn well_conditioned_synthetic_weights(
-        shape: VisionTowerShape,
-        block_count: usize,
-    ) -> OwnedVisionTowerWeights {
-        let mut weights = OwnedVisionTowerWeights::synthetic(shape, block_count);
-        rescale_affine(&mut weights.patch_embed, 0.25);
-        for block in &mut weights.blocks {
-            rescale_affine(&mut block.qkv, 0.2);
-            rescale_affine(&mut block.attn_proj, 0.2);
-            rescale_affine(&mut block.mlp_fc1, 0.2);
-            rescale_affine(&mut block.mlp_fc2, 0.2);
-        }
-        rescale_affine(&mut weights.merger_fc1, 0.2);
-        rescale_affine(&mut weights.merger_fc2, 0.2);
-        weights
-    }
-
-    fn cosine_similarity(left: &[f32], right: &[f32]) -> f64 {
-        let mut dot = 0.0_f64;
-        let mut norm_l = 0.0_f64;
-        let mut norm_r = 0.0_f64;
-        for (&a, &b) in left.iter().zip(right.iter()) {
-            dot += f64::from(a) * f64::from(b);
-            norm_l += f64::from(a) * f64::from(a);
-            norm_r += f64::from(b) * f64::from(b);
-        }
-        dot / (norm_l.sqrt() * norm_r.sqrt())
-    }
+    use crate::documents::vision_tower::tests::macos_hardware_contracts::{
+        cosine_similarity, run_vision_tower_with_options, well_conditioned_synthetic_weights,
+    };
 
     #[test]
     fn should_match_dense_fp16_with_padded_intermediate_split_contraction_and_dynamic_w8a8_on_ane()
     {
         let unaligned_shape = VisionTowerShape::new(256, 256, 8, 528, 2, 256, 1.0e-6);
-        let unaligned_weights = well_conditioned_synthetic_weights(unaligned_shape, 2);
+        let unaligned_weights =
+            well_conditioned_synthetic_weights(unaligned_shape, 2, 0.25, 0.2, 0.2);
         let (aligned_shape, aligned_weights) =
             align_intermediate_channels_to_multiple_of_64(unaligned_shape, &unaligned_weights)
                 .expect("align intermediate");

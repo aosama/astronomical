@@ -13,12 +13,9 @@ use crate::memory::telemetry::MlxMemoryLimitAdjustment;
 use crate::memory::telemetry::MlxMemoryTelemetry;
 pub use memory_policy::telemetry::ExpertResidencyTelemetry;
 
-/// Changed live Apple Neural Engine prefill and vision statuses polled during
-/// active prompt processing (`#3794`).
-pub type LiveNeuralEngineTelemetryUpdate = (
-    Option<NeuralEnginePrefillStatus>,
-    Option<ipc_protocol::NeuralEngineVisionStatus>,
-);
+pub use super::neural_engine_types::{
+    LiveNeuralEngineTelemetryUpdate, NeuralEngineVisionPrewarmStep,
+};
 
 /// Asynchronous inference-engine contract that keeps runtime-affine work off Tokio threads.
 pub trait InferenceEngine {
@@ -83,6 +80,15 @@ pub trait InferenceEngine {
     ) -> impl Future<Output = Result<Option<NeuralEnginePrefillStatus>, InferenceEngineError>> + Send
     {
         async move { Ok(None) }
+    }
+
+    /// Advances non-blocking idle Apple Neural Engine vision bucket prewarming
+    /// one step between requests without blocking the MLX owner thread (#3799).
+    fn advance_neural_engine_vision_prewarm(
+        &mut self,
+    ) -> impl Future<Output = Result<NeuralEngineVisionPrewarmStep, InferenceEngineError>> + Send
+    {
+        async move { Ok(NeuralEngineVisionPrewarmStep::DONE) }
     }
 
     /// Polls changed live Apple Neural Engine prefill and vision statuses during
@@ -229,6 +235,12 @@ pub trait MlxInferenceExecution: 'static {
     /// Moves work that continues after readiness one step along.
     fn advance_neural_engine_preparation(&mut self) -> Option<NeuralEnginePrefillStatus> {
         None
+    }
+
+    /// Advances non-blocking idle Apple Neural Engine vision bucket prewarming
+    /// one step between requests (#3799).
+    fn advance_neural_engine_vision_prewarm(&mut self) -> NeuralEngineVisionPrewarmStep {
+        NeuralEngineVisionPrewarmStep::DONE
     }
 
     /// Polls changed live Apple Neural Engine prefill counters and vision status

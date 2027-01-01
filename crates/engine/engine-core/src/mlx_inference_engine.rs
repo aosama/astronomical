@@ -16,7 +16,7 @@ use tokio::sync::oneshot;
 use crate::inference_engine::{
     EngineGenerationStart, EngineLoadResult, GeneratedToken, GenerationFinalization,
     InferenceEngine, InferenceEngineError, LoadProgressReporter, LoadProgressUpdate,
-    MlxInferenceExecution,
+    MlxInferenceExecution, NeuralEngineVisionPrewarmStep,
 };
 use crate::memory::telemetry::MlxMemoryLimitAdjustment;
 use crate::memory::telemetry::MlxMemoryTelemetry;
@@ -165,21 +165,29 @@ where
     async fn advance_neural_engine_preparation(
         &mut self,
     ) -> Result<Option<NeuralEnginePrefillStatus>, InferenceEngineError> {
-        self.advance_owner_neural_engine_preparation().await
+        self.send_neural_engine_command(None, MlxInferenceCommand::AdvanceNeuralEnginePreparation)
+            .await
+    }
+
+    async fn advance_neural_engine_vision_prewarm(
+        &mut self,
+    ) -> Result<NeuralEngineVisionPrewarmStep, InferenceEngineError> {
+        self.send_neural_engine_command(
+            NeuralEngineVisionPrewarmStep::DONE,
+            MlxInferenceCommand::AdvanceNeuralEngineVisionPrewarm,
+        )
+        .await
     }
 
     async fn poll_live_neural_engine_telemetry(
         &mut self,
     ) -> Result<crate::inference_engine::LiveNeuralEngineTelemetryUpdate, InferenceEngineError>
     {
-        if !Execution::PREPARES_NEURAL_ENGINE_PROGRAMS {
-            return Ok((None, None));
-        }
-        let (completion_sender, completion_receiver) = oneshot::channel();
-        self.send_command(MlxInferenceCommand::PollLiveNeuralEngineTelemetry(
-            completion_sender,
-        ))?;
-        receive_owner_result(completion_receiver).await
+        self.send_neural_engine_command(
+            (None, None),
+            MlxInferenceCommand::PollLiveNeuralEngineTelemetry,
+        )
+        .await
     }
 
     async fn pulse_agx_residency(&mut self) -> Result<(), InferenceEngineError> {
@@ -243,18 +251,19 @@ impl<Execution> MlxInferenceEngine<Execution>
 where
     Execution: MlxInferenceExecution,
 {
-    /// Asks the owner thread to move Neural Engine preparation along, unless
-    /// this execution prepares none, which is answered here.
-    async fn advance_owner_neural_engine_preparation(
+    /// Sends a Neural Engine maintenance/telemetry command to the owner thread,
+    /// short-circuiting with `unsupported_default` when this execution does not
+    /// prepare Neural Engine programs.
+    async fn send_neural_engine_command<Output>(
         &mut self,
-    ) -> Result<Option<NeuralEnginePrefillStatus>, InferenceEngineError> {
+        unsupported_default: Output,
+        build_command: impl FnOnce(OwnerResultSender<Output>) -> MlxInferenceCommand<Execution>,
+    ) -> Result<Output, InferenceEngineError> {
         if !Execution::PREPARES_NEURAL_ENGINE_PROGRAMS {
-            return Ok(None);
+            return Ok(unsupported_default);
         }
         let (completion_sender, completion_receiver) = oneshot::channel();
-        self.send_command(MlxInferenceCommand::AdvanceNeuralEnginePreparation(
-            completion_sender,
-        ))?;
+        self.send_command(build_command(completion_sender))?;
         receive_owner_result(completion_receiver).await
     }
 }
@@ -301,6 +310,7 @@ where
         completion_sender: OwnerResultSender<GenerationFinalization>,
     },
     AdvanceNeuralEnginePreparation(OwnerResultSender<Option<NeuralEnginePrefillStatus>>),
+    AdvanceNeuralEngineVisionPrewarm(OwnerResultSender<NeuralEngineVisionPrewarmStep>),
     PollLiveNeuralEngineTelemetry(
         OwnerResultSender<crate::inference_engine::LiveNeuralEngineTelemetryUpdate>,
     ),
@@ -417,7 +427,7 @@ fn serve_idle_or_maintenance_command<Execution>(
 }
 
 /// Serves mid-request live Neural Engine telemetry polls before delegating
-/// between-request maintenance commands.
+/// idle vision prewarm and remaining maintenance commands.
 fn serve_live_telemetry_or_maintenance_command<Execution>(
     execution: &mut Execution,
     command: MlxInferenceCommand<Execution>,
@@ -427,6 +437,23 @@ fn serve_live_telemetry_or_maintenance_command<Execution>(
     if let MlxInferenceCommand::PollLiveNeuralEngineTelemetry(completion_sender) = command {
         let _receiver_was_dropped = completion_sender
             .send(Ok(execution.poll_live_neural_engine_telemetry()))
+            .is_err();
+    } else {
+        serve_vision_prewarm_or_maintenance_command(execution, command);
+    }
+}
+
+/// Serves non-blocking idle ANE vision bucket prewarm steps before delegating
+/// remaining between-request maintenance commands (#3799).
+fn serve_vision_prewarm_or_maintenance_command<Execution>(
+    execution: &mut Execution,
+    command: MlxInferenceCommand<Execution>,
+) where
+    Execution: MlxInferenceExecution,
+{
+    if let MlxInferenceCommand::AdvanceNeuralEngineVisionPrewarm(completion_sender) = command {
+        let _receiver_was_dropped = completion_sender
+            .send(Ok(execution.advance_neural_engine_vision_prewarm()))
             .is_err();
     } else {
         serve_maintenance_command(execution, command);
@@ -480,6 +507,7 @@ fn serve_maintenance_command<Execution>(
         | MlxInferenceCommand::DecodeNextToken { .. }
         | MlxInferenceCommand::InjectInputTokens { .. }
         | MlxInferenceCommand::CancelGeneration { .. }
+        | MlxInferenceCommand::AdvanceNeuralEngineVisionPrewarm(_)
         | MlxInferenceCommand::PollLiveNeuralEngineTelemetry(_)
         | MlxInferenceCommand::PulseAgxResidency(_)
         | MlxInferenceCommand::Shutdown => {}

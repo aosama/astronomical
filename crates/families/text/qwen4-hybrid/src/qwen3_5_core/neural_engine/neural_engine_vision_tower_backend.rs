@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
+use engine_core::inference_engine::NeuralEngineVisionPrewarmStep;
 use ipc_protocol::NeuralEngineVisionStatus;
 use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
@@ -83,6 +84,24 @@ impl QwenVisionTowerBackend {
         match self {
             Self::MlxGpu(_) => None,
             Self::NeuralEngine(ane_vision_tower) => ane_vision_tower.poll_changed_live_status(),
+        }
+    }
+
+    /// Advances non-blocking idle Apple Neural Engine vision bucket prewarming
+    /// one step between requests (#3799).
+    #[must_use]
+    pub fn advance_idle_bucket_prewarm(&self) -> NeuralEngineVisionPrewarmStep {
+        match self {
+            Self::MlxGpu(_) => NeuralEngineVisionPrewarmStep::DONE,
+            Self::NeuralEngine(ane_vision_tower) => ane_vision_tower.advance_idle_bucket_prewarm(),
+        }
+    }
+
+    /// Re-enables idle ANE vision bucket prewarming after a live memory ceiling
+    /// raise (#3002, #3799).
+    pub fn resume_idle_prewarm_after_memory_ceiling_raise(&self) {
+        if let Self::NeuralEngine(ane_vision_tower) = self {
+            ane_vision_tower.resume_idle_prewarm_after_memory_ceiling_raise();
         }
     }
 

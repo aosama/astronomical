@@ -375,6 +375,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     {
         self.emit_astro_ssd_prompt_cache_stats(event_writer).await?;
         self.is_neural_engine_preparation_running = false;
+        self.is_neural_engine_vision_prewarm_running = false;
         for engine_status_event in engine_status_events {
             if matches!(
                 engine_status_event,
@@ -383,6 +384,14 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 }
             ) {
                 self.is_neural_engine_preparation_running = true;
+            }
+            if let WorkerEvent::NeuralEngineVisionChanged {
+                neural_engine_vision,
+            } = engine_status_event
+                && (neural_engine_vision.loaded_bucket_count as usize)
+                    < neural_engine_vision.patch_buckets.len()
+            {
+                self.is_neural_engine_vision_prewarm_running = true;
             }
             event_writer.send_event(engine_status_event).await?;
         }

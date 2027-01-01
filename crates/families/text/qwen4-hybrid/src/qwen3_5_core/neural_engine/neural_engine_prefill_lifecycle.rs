@@ -149,6 +149,9 @@ impl NeuralEnginePrefillLifecycle {
         });
         if plan.release_idle_vision_and_slab_pools {
             let _ = host.model_base_mut().trim_idle_neural_engine_tier1_memory();
+        } else if new_ceiling_bytes > previous_ceiling_bytes {
+            host.model_base()
+                .resume_idle_ane_vision_prewarm_if_present();
         }
         if plan.release_prefill_handles_to_gpu.is_some() {
             self.stood_down_program_bytes_hint = prefill_program_bytes;
@@ -324,6 +327,12 @@ macro_rules! qwen3_5_inference_execution_bridge {
                 &mut self,
             ) -> Option<ipc_protocol::NeuralEnginePrefillStatus> {
                 <$engine_state>::advance_neural_engine_preparation(self)
+            }
+
+            fn advance_neural_engine_vision_prewarm(
+                &mut self,
+            ) -> ::engine_core::inference_engine::NeuralEngineVisionPrewarmStep {
+                <$engine_state>::advance_neural_engine_vision_prewarm(self)
             }
 
             fn poll_live_neural_engine_telemetry(

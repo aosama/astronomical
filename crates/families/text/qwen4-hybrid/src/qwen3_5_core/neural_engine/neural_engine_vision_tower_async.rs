@@ -7,8 +7,9 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use engine_core::inference_engine::LoadProgressReporter;
 use ipc_protocol::{NeuralEngineVisionState, NeuralEngineVisionStatus};
@@ -178,10 +179,25 @@ pub(super) struct LazyAneVisionState {
     /// `astro_neural_engine_program_cache` directory was configured.
     pub(super) ephemeral_compile_directory: Option<PathBuf>,
     pub(super) last_emitted_status: Option<NeuralEngineVisionStatus>,
+    /// Background `.mlpackage -> .mlmodelc` compilation thread spawned during
+    /// idle bucket prewarming so the MLX owner thread stays non-blocking (#3799).
+    pub(super) background_compiler: Option<JoinHandle<Result<PathBuf, String>>>,
+    /// Set by Tier-1 live memory-ceiling reclamation (#3002) so idle
+    /// prewarming does not fight a user lowering `maximum_mlx_memory_gb`.
+    pub(super) prewarm_suppressed_for_memory_ceiling: bool,
+    /// Latched fail-closed when idle compilation or bucket loading fails so the
+    /// worker never spins retrying a broken package.
+    pub(super) prewarm_failed: bool,
+    /// Shared slot where `"ane-vision-encoder"` records a background bucket
+    /// load error for the next non-blocking prewarm poll to observe.
+    pub(super) prewarm_error: Arc<Mutex<Option<String>>>,
 }
 
 impl Drop for LazyAneVisionState {
     fn drop(&mut self) {
+        if let Some(compiler_thread) = self.background_compiler.take() {
+            let _ = compiler_thread.join();
+        }
         self.runner = None;
         if let Some(ephemeral_dir) = self.ephemeral_compile_directory.take() {
             let _ = fs::remove_dir_all(ephemeral_dir);
@@ -277,6 +293,12 @@ pub(super) fn compute_live_vision_execution_state(
             NeuralEngineVisionState::Encoding
         };
         return (exec_state, Some(active_bucket));
+    }
+    if state.background_compiler.is_some() {
+        return (
+            NeuralEngineVisionState::Compiling,
+            telemetry.last_queued_bucket(),
+        );
     }
     if vision_in_flight_count.load(Ordering::Acquire) > 0 {
         let queued_bucket = telemetry.last_queued_bucket();

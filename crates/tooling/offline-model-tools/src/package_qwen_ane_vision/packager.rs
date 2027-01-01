@@ -237,6 +237,9 @@ fn to_mil_attention_tiling(tiling: QwenAneVisionAttentionTiling) -> VisionAttent
         QwenAneVisionAttentionTiling::QueryTiled => VisionAttentionTiling::default(),
         QwenAneVisionAttentionTiling::SplitHead4d => VisionAttentionTiling::SplitHead4D,
         QwenAneVisionAttentionTiling::Untiled => VisionAttentionTiling::Untiled,
+        QwenAneVisionAttentionTiling::SplitHead4dQueryTiled => {
+            VisionAttentionTiling::split_head_4d_query_tiled_default()
+        }
     }
 }
 

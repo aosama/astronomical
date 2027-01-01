@@ -16,7 +16,9 @@ use super::mil_graph::{GraphValue, MilGraph, MilGraphError};
 use super::mil_graph_operations::{BinaryOperation, GeluMode};
 use super::mil_multi_function::{MilMultiFunctionProgram, MultiFunctionInterfaces};
 use super::package_layout::MlProgramPackageContents;
-use super::vision_tower_attention::{VisionAttentionTiling, attend_vision_heads};
+use super::vision_tower_attention::{
+    VisionAttentionInputs, VisionAttentionTiling, attend_vision_heads,
+};
 use super::vision_tower_projection::{
     VisionProjectionRole, VisionTowerBuildOptions, append_vision_affine_projection,
 };
@@ -92,7 +94,7 @@ impl VisionTowerShape {
         self.hidden_channels * self.spatial_merge_area()
     }
 
-    fn validate(&self) -> Result<(), VisionTowerError> {
+    pub(super) fn validate(&self) -> Result<(), VisionTowerError> {
         let required_positive = [
             self.patch_input_channels,
             self.hidden_channels,
@@ -459,17 +461,17 @@ fn append_vision_attention(
     let rotated_queries = apply_vision_rope(graph, &queries, rotary_cosines_4d, rotary_sines_4d)?;
     let rotated_keys = apply_vision_rope(graph, &keys, rotary_cosines_4d, rotary_sines_4d)?;
 
-    // Pre-scaling Q before Q^T @ K matches Qwen3-VL's head_dim^(-0.5) scaling
-    // while keeping dot products well inside fp16 range on the Neural Engine.
     let attention_scale = (head_dimension as f64).powf(-0.5) as f32;
-    let scaled_queries = graph.scale(&rotated_queries, attention_scale)?;
     let attended_heads = attend_vision_heads(
         graph,
-        &scaled_queries,
-        &rotated_keys,
-        &values,
-        attention_mask_4d,
-        patch_count,
+        VisionAttentionInputs {
+            queries: &rotated_queries,
+            keys: &rotated_keys,
+            values: &values,
+            attention_mask_4d,
+            patch_count,
+        },
+        attention_scale,
         options.attention_tiling,
     )?;
     let attended_channels =

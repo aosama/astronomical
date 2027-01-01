@@ -18,7 +18,8 @@ use ipc_protocol::{
 
 use super::contract::{
     EngineGenerationStart, GeneratedToken, GenerationFinalization, InferenceEngine,
-    LiveNeuralEngineTelemetryUpdate, LoadProgressUpdate, PreparedInferenceRequest,
+    LiveNeuralEngineTelemetryUpdate, LoadProgressUpdate, NeuralEngineVisionPrewarmStep,
+    PreparedInferenceRequest,
 };
 use super::{EngineLoadResult, InferenceEngineError};
 use crate::memory::telemetry::{MlxMemoryLimitAdjustment, MlxMemoryTelemetry};
@@ -66,6 +67,10 @@ pub trait DynInferenceEngine<Request>: Send {
     fn advance_neural_engine_preparation_boxed(
         &mut self,
     ) -> EngineFuture<'_, Option<NeuralEnginePrefillStatus>>;
+
+    fn advance_neural_engine_vision_prewarm_boxed(
+        &mut self,
+    ) -> EngineFuture<'_, NeuralEngineVisionPrewarmStep>;
 
     fn poll_live_neural_engine_telemetry_boxed(
         &mut self,
@@ -147,6 +152,12 @@ where
         &mut self,
     ) -> EngineFuture<'_, Option<NeuralEnginePrefillStatus>> {
         Box::pin(self.advance_neural_engine_preparation())
+    }
+
+    fn advance_neural_engine_vision_prewarm_boxed(
+        &mut self,
+    ) -> EngineFuture<'_, NeuralEngineVisionPrewarmStep> {
+        Box::pin(self.advance_neural_engine_vision_prewarm())
     }
 
     fn poll_live_neural_engine_telemetry_boxed(
@@ -251,6 +262,13 @@ where
     ) -> impl Future<Output = Result<Option<NeuralEnginePrefillStatus>, InferenceEngineError>> + Send
     {
         self.as_mut().advance_neural_engine_preparation_boxed()
+    }
+
+    fn advance_neural_engine_vision_prewarm(
+        &mut self,
+    ) -> impl Future<Output = Result<NeuralEngineVisionPrewarmStep, InferenceEngineError>> + Send
+    {
+        self.as_mut().advance_neural_engine_vision_prewarm_boxed()
     }
 
     fn poll_live_neural_engine_telemetry(

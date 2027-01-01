@@ -56,6 +56,9 @@ pub enum QwenAneVisionAttentionTiling {
     SplitHead4d,
     /// Untiled `[1, H, P, P]` attention for every bucket.
     Untiled,
+    /// Per-head `BC1S` channel-axis `softmax(axis = 1)` with contiguous-`D`
+    /// query tiling (`tile = 2,048`, `1.42×` at `2,304p`, `1.50×` at `4,096p`, `#3799`).
+    SplitHead4dQueryTiled,
 }
 
 /// Serialized manifest written beside a hybrid Qwen3.5 / Qwen4 model's

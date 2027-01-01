@@ -35,31 +35,50 @@ const IDLE_UNLOAD_DISABLED_SENTINEL_SECONDS: u64 = 0;
 /// good, which is the very thing the idle unload exists to prevent.
 const STALLED_PREPARATION_HOLD: Duration = Duration::from_secs(10 * 60);
 
-/// How far a Neural Engine preparation has come, as the idle clock sees it.
-/// Any change between two idle checks counts as progress.
+/// How far a background Neural Engine preparation or vision bucket prewarm has
+/// come, as the idle clock sees it. Any change between two idle checks counts
+/// as progress.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NeuralEnginePreparationProgress {
-    pub completed_program_count: u32,
-    pub is_waiting_to_measure: bool,
+pub enum NeuralEnginePreparationProgress {
+    /// Text-prefill ANE slice compilation or measurement (`#3285`).
+    Prefill {
+        completed_program_count: u32,
+        is_waiting_to_measure: bool,
+    },
+    /// Idle ANE vision bucket compilation/loading (`#3799`).
+    Vision {
+        loaded_bucket_count: u32,
+        active_bucket_patches: Option<u32>,
+    },
 }
 
 impl NeuralEnginePreparationProgress {
-    /// The progress a published status describes, or `None` when the status
-    /// is not a preparation under way.
-    pub fn from_status(
+    /// The progress published worker health describes, or `None` when neither
+    /// text-prefill preparation nor idle vision bucket compilation is active.
+    pub fn from_statuses(
         neural_engine_prefill: Option<&ipc_protocol::NeuralEnginePrefillStatus>,
+        neural_engine_vision: Option<&ipc_protocol::NeuralEngineVisionStatus>,
     ) -> Option<Self> {
-        match neural_engine_prefill {
-            Some(ipc_protocol::NeuralEnginePrefillStatus::Preparing {
-                completed_program_count,
-                is_waiting_to_measure,
-                ..
-            }) => Some(Self {
+        if let Some(ipc_protocol::NeuralEnginePrefillStatus::Preparing {
+            completed_program_count,
+            is_waiting_to_measure,
+            ..
+        }) = neural_engine_prefill
+        {
+            return Some(Self::Prefill {
                 completed_program_count: *completed_program_count,
                 is_waiting_to_measure: *is_waiting_to_measure,
-            }),
-            _ => None,
+            });
         }
+        if let Some(vision) = neural_engine_vision
+            && vision.state == ipc_protocol::NeuralEngineVisionState::Compiling
+        {
+            return Some(Self::Vision {
+                loaded_bucket_count: vision.loaded_bucket_count,
+                active_bucket_patches: vision.active_bucket_patches,
+            });
+        }
+        None
     }
 }
 
@@ -241,8 +260,9 @@ fn published_preparation_progress(
     runtime: &WorkerLoopRuntime,
 ) -> Option<NeuralEnginePreparationProgress> {
     let worker_health_snapshot = runtime.health_snapshot.read().ok()?;
-    NeuralEnginePreparationProgress::from_status(
+    NeuralEnginePreparationProgress::from_statuses(
         worker_health_snapshot.neural_engine_prefill.as_ref(),
+        worker_health_snapshot.neural_engine_vision.as_ref(),
     )
 }
 
