@@ -36,6 +36,9 @@ public final class AstronomicalMenuApplication: NSObject, NSApplicationDelegate,
   private lazy var cliLinkInstaller = CliLinkInstaller(channel: applicationIdentity.channel)
   private lazy var commandChannel = ProcessCommandChannel(channel: applicationIdentity.channel)
   private var commandObservations: [NSObjectProtocol] = []
+  private var screenParametersObservation: NSObjectProtocol?
+  private let popoverViewportBudget = PopoverViewportBudget(
+    visibleScreenHeight: NSScreen.main?.visibleFrame.height)
   private var statusItem: NSStatusItem?
   private var telemetryPopover: NSPopover?
   private var latestMenuBarTitle = ""
@@ -66,10 +69,11 @@ public final class AstronomicalMenuApplication: NSObject, NSApplicationDelegate,
     let popover = NSPopover()
     popover.behavior = .transient
     popover.delegate = self
-    popover.contentViewController = NSHostingController(
+    let hostingController = NSHostingController(
       rootView: OrbitalTelemetryPopover(
         telemetryStore: telemetryStore,
         updateNoticeStore: updateNoticeCoordinator.store,
+        viewportBudget: popoverViewportBudget,
         applicationIdentity: applicationIdentity,
         openObservatory: { [weak self] in self?.openObservatory() },
         openDownloadModels: { [weak self] in self?.openDownloadModels() },
@@ -87,7 +91,20 @@ public final class AstronomicalMenuApplication: NSObject, NSApplicationDelegate,
         quitApplication: { [weak self] in self?.quitEverything() }
       )
     )
+    // Keep NSPopover synchronized with SwiftUI's min/intrinsic/max bounds as
+    // technical details or active-display height change (#3789).
+    hostingController.sizingOptions = [.minSize, .intrinsicContentSize, .maxSize]
+    popover.contentViewController = hostingController
     telemetryPopover = popover
+    screenParametersObservation = NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.refreshPopoverViewportBudget()
+      }
+    }
     telemetryStore.onNeuralEngineBannerDue = { [weak self] neuralEngineBanner in
       self?.neuralEngineBannerPresenter.present(neuralEngineBanner)
     }
@@ -122,6 +139,10 @@ public final class AstronomicalMenuApplication: NSObject, NSApplicationDelegate,
       DistributedNotificationCenter.default().removeObserver(commandObservation)
     }
     commandObservations = []
+    if let screenParametersObservation {
+      NotificationCenter.default.removeObserver(screenParametersObservation)
+      self.screenParametersObservation = nil
+    }
     daemonMaintenanceTask?.cancel()
     daemonMaintenanceTask = nil
     updateNoticeCoordinator.stop()
@@ -172,6 +193,7 @@ public final class AstronomicalMenuApplication: NSObject, NSApplicationDelegate,
 
   private func showTelemetryPopover() {
     guard let statusButton = statusItem?.button, let telemetryPopover else { return }
+    refreshPopoverViewportBudget()
     // Without this the very first click dismisses the transient popover before
     // it is visible: macOS treats the click gesture as outside the popover the
     // moment this app is not the active app, which it is when you click the
@@ -191,6 +213,13 @@ public final class AstronomicalMenuApplication: NSObject, NSApplicationDelegate,
     // A version skipped, or automatic checks turned off, in the main app
     // since the last look should not still be offered here.
     updateNoticeCoordinator.store.applyCurrentSettings()
+  }
+
+  private func refreshPopoverViewportBudget() {
+    let activeVisibleScreenHeight =
+      statusItem?.button?.window?.screen?.visibleFrame.height
+      ?? NSScreen.main?.visibleFrame.height
+    popoverViewportBudget.update(visibleScreenHeight: activeVisibleScreenHeight)
   }
 
   public func popoverDidClose(_ notification: Notification) {
