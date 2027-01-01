@@ -11,13 +11,16 @@ use neural_engine_runtime::host_description::current_host_environment;
 const NEURAL_ENGINE_PROGRAM_ROOT_DIRECTORY_NAME: &str = "neural-engine-programs";
 const ANE_SIDECAR_PROGRAM_SUBDIRECTORY_NAME: &str = "sidecars";
 
-/// macOS `aned` enforces an approximately `3.50–4.00 GB` per-application
-/// `coreml_model_cache` ceiling for compiled `.hwx` binaries (#3515, #3682).
-/// Reserving `1.80 GB` (`1,932,735,283` bytes) for vision buckets guarantees
-/// at least `1.70 GB` stays permanently available for hybrid prefill slices
-/// (`Mixer OUT`, `Shared Expert`, `in_proj_z`, `Attention-IN`) without
-/// triggering `aned` LRU thrashing across launches.
-const VISION_ANED_CACHE_BUDGET_BYTES: u64 = 1_932_735_283;
+/// macOS `aned` enforces an approximately `3.50–4.00 GiB` per-application
+/// `coreml_model_cache` ceiling for compiled `.hwx` binaries (#3515, #3682,
+/// #3792). Because the 80-program `FP16 + PreScaledW8A8` hybrid prefill
+/// sidecars (`shared_expert + in_proj_z`) occupy `0.55 GiB` (`588 MB`),
+/// budgeting `2.75 GiB` (`2,952,790,016` bytes) for vision buckets leaves
+/// `0.75–1.25 GiB` permanently available for hybrid prefill while allowing a
+/// `0.84 GiB` FP16 5-bucket vision tower to retain 3 buckets (`[1024, 2304,
+/// 4096]` = `2.52 GiB`, `3.07 GiB` combined) instead of dropping `2304` and
+/// forcing `1,025..=2,304`-patch images onto `4,096` (#3792).
+const VISION_ANED_CACHE_BUDGET_BYTES: u64 = 2_952_790_016;
 /// Vision sidecars below `256 MiB` never threaten macOS `aned`'s `3.50 GB`
 /// ceiling across five patch buckets, so they retain every manifest bucket.
 const SMALL_VISION_SIDECAR_THRESHOLD_BYTES: u64 = 256 * 1_024 * 1_024;
@@ -280,18 +283,28 @@ mod tests {
 
     #[test]
     fn should_coalesce_heavy_fp16_vision_buckets_within_aned_cache_budget() {
-        let fp16_sidecar_bytes = 901_720_481_u64; // ~0.84 GB Qwen4 FP16 ViT
+        let fp16_sidecar_bytes = 901_720_481_u64; // ~0.84 GiB Qwen4 FP16 ViT -> 3 safe buckets
         assert_eq!(
             select_aned_cache_safe_buckets(&FULL_QWEN_BUCKETS, fp16_sidecar_bytes),
+            vec![1_024, 2_304, 4_096]
+        );
+        // Oversized ~1.40 GiB tower still coalesces cleanly to 2 buckets ([1024, 4096]).
+        assert_eq!(
+            select_aned_cache_safe_buckets(&FULL_QWEN_BUCKETS, 1_450_000_000),
             vec![1_024, 4_096]
         );
     }
 
     #[test]
     fn should_keep_more_buckets_for_dynw8_and_all_buckets_for_small_vision_towers() {
-        let dynw8_sidecar_bytes = 450_000_000_u64; // ~0.42 GB Qwen4 DynW8 ViT -> 4 safe buckets
+        let dynw8_sidecar_bytes = 450_000_000_u64; // ~0.42 GiB Qwen4 DynW8 ViT -> all 5 buckets fit
         assert_eq!(
             select_aned_cache_safe_buckets(&FULL_QWEN_BUCKETS, dynw8_sidecar_bytes),
+            FULL_QWEN_BUCKETS.to_vec()
+        );
+        // ~0.70 GiB tower -> 4 safe buckets ([576, 1024, 2304, 4096]).
+        assert_eq!(
+            select_aned_cache_safe_buckets(&FULL_QWEN_BUCKETS, 720_000_000),
             vec![576, 1_024, 2_304, 4_096]
         );
         // Boundary: compact < 256 MiB sidecars keep all buckets untouched.
@@ -299,13 +312,13 @@ mod tests {
             select_aned_cache_safe_buckets(&FULL_QWEN_BUCKETS, 64 * 1_024 * 1_024),
             FULL_QWEN_BUCKETS.to_vec()
         );
-        // Boundary: 1- or 2-bucket sidecars always keep every bucket, and >1.8 GB keeps max.
+        // Boundary: 1- or 2-bucket sidecars always keep every bucket, and >2.75 GiB keeps max.
         assert_eq!(
             select_aned_cache_safe_buckets(&[1_024, 4_096], 901_720_481),
             vec![1_024, 4_096]
         );
         assert_eq!(
-            select_aned_cache_safe_buckets(&FULL_QWEN_BUCKETS, 2_000_000_000),
+            select_aned_cache_safe_buckets(&FULL_QWEN_BUCKETS, 3_000_000_000),
             vec![4_096]
         );
         assert!(select_aned_cache_safe_buckets(&[], 901_720_481).is_empty());

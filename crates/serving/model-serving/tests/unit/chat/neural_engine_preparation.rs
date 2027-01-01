@@ -50,6 +50,11 @@ struct PreparingEngine {
     /// What `update_mlx_memory_limit` returns when the daemon lowers or raises
     /// the ceiling live; `None` keeps the default rejection.
     live_ceiling_status_after_change: VecDeque<Option<NeuralEnginePrefillStatus>>,
+    scripted_tokens: VecDeque<GeneratedToken>,
+    scripted_live_telemetry: VecDeque<(
+        Option<NeuralEnginePrefillStatus>,
+        Option<ipc_protocol::NeuralEngineVisionStatus>,
+    )>,
 }
 
 impl InferenceEngine for PreparingEngine {
@@ -86,6 +91,21 @@ impl InferenceEngine for PreparingEngine {
         Ok(self.scripted_steps.pop_front().flatten())
     }
 
+    async fn poll_live_neural_engine_telemetry(
+        &mut self,
+    ) -> Result<
+        (
+            Option<NeuralEnginePrefillStatus>,
+            Option<ipc_protocol::NeuralEngineVisionStatus>,
+        ),
+        InferenceEngineError,
+    > {
+        Ok(self
+            .scripted_live_telemetry
+            .pop_front()
+            .unwrap_or((None, None)))
+    }
+
     async fn start_generation(
         &mut self,
         _generation_request: ScriptedInferenceRequest,
@@ -97,7 +117,10 @@ impl InferenceEngine for PreparingEngine {
         &mut self,
         _request_id: RequestId,
     ) -> Result<GeneratedToken, InferenceEngineError> {
-        Ok(GeneratedToken::EndOfSequence)
+        Ok(self
+            .scripted_tokens
+            .pop_front()
+            .unwrap_or(GeneratedToken::EndOfSequence))
     }
 
     async fn inject_input_tokens(
@@ -153,6 +176,8 @@ fn engine_with_steps(
         step_count: Arc::clone(&step_count),
         owner_thread_has_stopped: false,
         live_ceiling_status_after_change: VecDeque::new(),
+        scripted_tokens: VecDeque::new(),
+        scripted_live_telemetry: VecDeque::new(),
     };
     (engine, step_count)
 }
@@ -331,4 +356,113 @@ async fn should_emit_neural_engine_prefill_changed_immediately_on_live_ceiling_d
     assert_eq!(after_raise, vec![readmitted]);
     assert_eq!(step_count.load(Ordering::SeqCst), 2);
     spawned.worker_task.abort();
+}
+
+fn concurrent_overlap_prefill_status(
+    offloaded_tokens_count: u64,
+    total_ane_predict_ms: u64,
+) -> NeuralEnginePrefillStatus {
+    NeuralEnginePrefillStatus::ConcurrentOverlap {
+        slice_name: "shared_expert+in_proj_z".to_owned(),
+        layer_count: 80,
+        loaded_layer_count: 80,
+        tile_token_count: 512,
+        weight_encoding: "fp16+pre_scaled_w8a8".to_owned(),
+        prefill_flops_share_percent: 17,
+        weight_payload_bytes: 587_984_475,
+        offloaded_tokens_count,
+        total_ane_predict_ms,
+    }
+}
+
+fn settled_live_vision_status() -> ipc_protocol::NeuralEngineVisionStatus {
+    ipc_protocol::NeuralEngineVisionStatus {
+        layer_count: 27,
+        weight_encoding: "fp16".to_owned(),
+        patch_buckets: vec![1_024, 2_304, 4_096],
+        gpu_memory_saved_bytes: 901_720_481,
+        state: ipc_protocol::NeuralEngineVisionState::Ready,
+        active_bucket_patches: None,
+        loaded_bucket_count: 2,
+        images_encoded_count: 8,
+        visual_tokens_encoded_count: 4_160,
+        total_encode_ms: 6_800,
+        last_encode_ms: Some(845),
+        last_bucket_patches: Some(2_304),
+        last_visual_token_count: Some(520),
+    }
+}
+
+#[tokio::test]
+async fn should_emit_live_neural_engine_prefill_and_vision_telemetry_during_prefill_progress_chunks()
+ {
+    let initial_overlap = concurrent_overlap_prefill_status(0, 0);
+    let live_overlap = concurrent_overlap_prefill_status(4_096, 172);
+    let live_vision = settled_live_vision_status();
+
+    let (mut engine, _step_count) = engine_with_steps(initial_overlap.clone(), Vec::new());
+    engine
+        .scripted_tokens
+        .push_back(GeneratedToken::PrefillProgress {
+            processed_token_count: 4_096,
+            elapsed_millis: 2_000,
+            forward_prefill_chunk_elapsed_millis: 2_000,
+            completed_prefill_chunk_tokens: 4_096,
+            mlx_memory_telemetry: None,
+            expert_residency_telemetry: None,
+            expert_memory_mode: None,
+            prompt_work_reuse: ipc_protocol::WorkerPromptWorkReuse {
+                target_eligible_token_count: 8_192,
+                target_restored_token_count: 0,
+            },
+            astro_ssd_prompt_cache_diagnostics: None,
+            neural_engine_chunk: None,
+            prompt_layer_progress: None,
+        });
+    engine
+        .scripted_live_telemetry
+        .push_back((Some(live_overlap.clone()), Some(live_vision.clone())));
+
+    let worker = EngineBackedWorker::new(
+        ScriptedChatProcessor::with_prompt_token_count(8_192),
+        engine,
+    )
+    .with_mlx_memory_ceilings(48 * 1_073_741_824, 36 * 1_073_741_824);
+    let (daemon_transport, worker_transport) = duplex(MAX_IPC_FRAME_BYTES * 2);
+    let (daemon_read, daemon_write) = split(daemon_transport);
+    let (worker_read, worker_write) = split(worker_transport);
+    let worker_task = tokio::spawn(worker.run(worker_read, worker_write));
+    let mut daemon_reader = ProtocolReader::new(daemon_read);
+    let mut daemon_writer = ProtocolWriter::new(daemon_write);
+
+    prefill_statuses_through(&mut daemon_reader, &initial_overlap).await;
+    daemon_writer
+        .send_command(&WorkerCommand::Generate(chat_command(901, 4)))
+        .await
+        .expect("send request");
+
+    let mut saw_live_prefill_before_done = false;
+    let mut saw_live_vision_before_done = false;
+    loop {
+        let ev = timeout(STEP_LIMIT, next_raw_event(&mut daemon_reader))
+            .await
+            .expect("worker event");
+        match ev {
+            WorkerEvent::NeuralEnginePrefillChanged {
+                neural_engine_prefill,
+            } if neural_engine_prefill == live_overlap => {
+                saw_live_prefill_before_done = true;
+            }
+            WorkerEvent::NeuralEngineVisionChanged {
+                neural_engine_vision,
+            } if neural_engine_vision == live_vision => {
+                saw_live_vision_before_done = true;
+            }
+            WorkerEvent::Completed { .. } => break,
+            _ => {}
+        }
+    }
+    assert!(saw_live_prefill_before_done);
+    assert!(saw_live_vision_before_done);
+    worker_task.abort();
 }

@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use engine_core::astro_ssd_prompt_cache::{
     AstroSsdPromptCacheCounters, PersistentVisualEmbeddingModelContract,
@@ -13,6 +13,7 @@ use serial_test::file_serial;
 use text_generation::execution_error::TextExecutionError;
 
 use super::{
+    MAX_PIPELINED_VISION_LOOKAHEAD, MIN_LEADING_TEXT_TOKENS_FOR_ASYNC_FIRST_IMAGE,
     PipelinedVisualPlacement, PreparedSessionVisualEmbeddings, VisualEmbeddingResolutionInputs,
     prepare_pipelined_or_resolved_visual_embeddings,
 };
@@ -30,6 +31,8 @@ struct StubAsyncVisionEncoder {
     in_flight_count: Arc<AtomicUsize>,
     sync_encode_count: Arc<AtomicUsize>,
     async_submit_count: Arc<AtomicUsize>,
+    ready_flags: std::sync::Mutex<Vec<Arc<AtomicBool>>>,
+    observed_cancel_tokens: std::sync::Mutex<Vec<Arc<AtomicBool>>>,
     fail_on_async_finish: bool,
 }
 
@@ -37,6 +40,7 @@ struct StubPendingEncode {
     fill_value: f32,
     row_count: usize,
     in_flight_count: Arc<AtomicUsize>,
+    is_ready: Arc<AtomicBool>,
     fail_on_finish: bool,
 }
 
@@ -47,6 +51,10 @@ impl Drop for StubPendingEncode {
 }
 
 impl PendingSingleImageEncode for StubPendingEncode {
+    fn is_ready(&self) -> bool {
+        self.is_ready.load(Ordering::Acquire)
+    }
+
     fn finish(
         self: Box<Self>,
         runtime: &MlxRuntime,
@@ -87,14 +95,35 @@ impl Qwen3_5VisionEncoder for StubAsyncVisionEncoder {
     fn submit_single_image_background(
         &self,
         processed_image: &ProcessedImage,
+        progress_reporter: Option<&LoadProgressReporter>,
+    ) -> Result<Box<dyn PendingSingleImageEncode>, TextExecutionError> {
+        self.submit_single_image_background_cancellable(processed_image, progress_reporter, None)
+    }
+
+    fn submit_single_image_background_cancellable(
+        &self,
+        processed_image: &ProcessedImage,
         _progress_reporter: Option<&LoadProgressReporter>,
+        cancel_token: Option<Arc<AtomicBool>>,
     ) -> Result<Box<dyn PendingSingleImageEncode>, TextExecutionError> {
         self.async_submit_count.fetch_add(1, Ordering::AcqRel);
         self.in_flight_count.fetch_add(1, Ordering::AcqRel);
+        let ready_flag = Arc::new(AtomicBool::new(false));
+        self.ready_flags
+            .lock()
+            .expect("ready_flags lock")
+            .push(Arc::clone(&ready_flag));
+        if let Some(token) = cancel_token {
+            self.observed_cancel_tokens
+                .lock()
+                .expect("cancel_tokens lock")
+                .push(token);
+        }
         Ok(Box::new(StubPendingEncode {
             fill_value: f32::from(processed_image.encoded_image_sha256[0]),
             row_count: processed_image.image_token_count_after_spatial_merge,
             in_flight_count: Arc::clone(&self.in_flight_count),
+            is_ready: ready_flag,
             fail_on_finish: self.fail_on_async_finish,
         }))
     }
@@ -134,6 +163,8 @@ impl TestVisionHarness {
                 in_flight_count: Arc::new(AtomicUsize::new(0)),
                 sync_encode_count: Arc::new(AtomicUsize::new(0)),
                 async_submit_count: Arc::new(AtomicUsize::new(0)),
+                ready_flags: std::sync::Mutex::new(Vec::new()),
+                observed_cancel_tokens: std::sync::Mutex::new(Vec::new()),
                 fail_on_async_finish,
             },
         }
@@ -246,11 +277,13 @@ fn should_pipeline_three_images_in_order_and_release_in_flight_guard_on_completi
         vec![1.0; 2 * HIDDEN_SIZE]
     );
     assert_eq!(harness.encoder.sync_encode_count.load(Ordering::Acquire), 1);
+    // Lookahead queue (#3792) submits both remaining missing images upfront so
+    // the ANE vision worker never idles between spans.
     assert_eq!(
         harness.encoder.async_submit_count.load(Ordering::Acquire),
-        1
+        2
     );
-    assert_eq!(harness.encoder.in_flight_count.load(Ordering::Acquire), 1);
+    assert_eq!(harness.encoder.in_flight_count.load(Ordering::Acquire), 2);
 
     let mut pipeline = prepared.pipelined_visual_prefill.expect("pipeline active");
     assert_eq!(pipeline.ready_token_frontier(), 4);
@@ -332,4 +365,107 @@ fn should_keep_single_image_on_direct_path_and_clean_up_guard_on_early_drop_or_e
             .is_err()
     );
     assert_eq!(harness.encoder.in_flight_count.load(Ordering::Acquire), 0);
+}
+
+#[test]
+#[file_serial]
+fn should_coalesce_consecutive_ready_lookahead_images_and_refill_window() {
+    let harness = TestVisionHarness::new(false);
+    let reporter = LoadProgressReporter::default();
+
+    // 11 uncached images (Image 0 upfront + 10 remaining -> caps lookahead at 8).
+    let mut images = Vec::new();
+    let mut row_counts = Vec::new();
+    let mut prompt = Vec::new();
+    for idx in 1..=11_u8 {
+        images.push(synthetic_image(idx, 1));
+        row_counts.push(1);
+        prompt.push(100 + u32::from(idx));
+        prompt.push(IMAGE_PAD_TOKEN_ID);
+    }
+
+    let prepared = harness.prepare(10, &images, &prompt, &row_counts, &reporter);
+    assert_eq!(harness.encoder.sync_encode_count.load(Ordering::Acquire), 1);
+    assert_eq!(
+        harness.encoder.async_submit_count.load(Ordering::Acquire),
+        MAX_PIPELINED_VISION_LOOKAHEAD
+    );
+    let mut pipeline = prepared.pipelined_visual_prefill.expect("pipeline active");
+    assert_eq!(
+        pipeline.queued_encode_count(),
+        MAX_PIPELINED_VISION_LOOKAHEAD
+    );
+
+    // Mark the first 4 queued images (Images 2, 3, 4, 5) as already completed
+    // in the background while GPU was prefilling Span 0.
+    {
+        let flags = harness.encoder.ready_flags.lock().expect("flags");
+        for flag in flags.iter().take(4) {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
+    let mut attribution = PerformanceAttribution::disabled();
+    let (coalesced_span, has_more) = pipeline
+        .advance_to_next_frontier(&harness.context(), &mut attribution)
+        .expect("coalesce 4 ready images");
+    assert!(has_more);
+    let coalesced = coalesced_span.expect("coalesced embeddings");
+    assert_eq!(coalesced.shape(), &[4, HIDDEN_SIZE as i32]);
+    // All 10 async images have now been submitted (8 initial + 2 refilled).
+    assert_eq!(
+        harness.encoder.async_submit_count.load(Ordering::Acquire),
+        10
+    );
+    assert_eq!(pipeline.queued_encode_count(), 6);
+    // Frontier jumped straight to Image 6's `<|image_pad|>` offset (`5 * 2 + 1 = 11`).
+    assert_eq!(pipeline.ready_token_frontier(), 11);
+
+    drop(pipeline);
+    assert_eq!(harness.encoder.in_flight_count.load(Ordering::Acquire), 0);
+    // Dropping early sets cooperative `cancel_token` BEFORE draining queued handles.
+    let cancel_tokens = harness
+        .encoder
+        .observed_cancel_tokens
+        .lock()
+        .expect("tokens");
+    assert!(cancel_tokens.iter().all(|t| t.load(Ordering::Acquire)));
+}
+
+#[test]
+#[file_serial]
+fn should_pipeline_first_image_asynchronously_when_preceded_by_long_leading_text_span() {
+    let harness = TestVisionHarness::new(false);
+    let reporter = LoadProgressReporter::default();
+    let images = vec![synthetic_image(9, 2)];
+    let mut prompt = vec![42_u32; MIN_LEADING_TEXT_TOKENS_FOR_ASYNC_FIRST_IMAGE];
+    prompt.push(IMAGE_PAD_TOKEN_ID);
+    prompt.push(IMAGE_PAD_TOKEN_ID);
+    prompt.push(99);
+
+    let prepared = harness.prepare(20, &images, &prompt, &[2], &reporter);
+    // Zero upfront blocking encode: Span 0 (`0..512`) is pure text!
+    assert_eq!(harness.encoder.sync_encode_count.load(Ordering::Acquire), 0);
+    assert_eq!(
+        harness.encoder.async_submit_count.load(Ordering::Acquire),
+        1
+    );
+    assert!(prepared.initial_visual_embeddings.is_none());
+    let mut pipeline = prepared.pipelined_visual_prefill.expect("pipeline active");
+    assert_eq!(
+        pipeline.ready_token_frontier(),
+        MIN_LEADING_TEXT_TOKENS_FOR_ASYNC_FIRST_IMAGE
+    );
+
+    let mut attribution = PerformanceAttribution::disabled();
+    let (span_1, has_more) = pipeline
+        .advance_to_next_frontier(&harness.context(), &mut attribution)
+        .expect("harvest async first image");
+    assert!(!has_more);
+    let span_1 = span_1.expect("first image embeddings");
+    assert_eq!(span_1.shape(), &[2, HIDDEN_SIZE as i32]);
+    assert_eq!(
+        read_bf16_as_f32(&harness.runtime, &span_1),
+        vec![9.0; 2 * HIDDEN_SIZE]
+    );
 }

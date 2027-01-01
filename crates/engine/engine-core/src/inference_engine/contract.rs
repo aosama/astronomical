@@ -13,6 +13,13 @@ use crate::memory::telemetry::MlxMemoryLimitAdjustment;
 use crate::memory::telemetry::MlxMemoryTelemetry;
 pub use memory_policy::telemetry::ExpertResidencyTelemetry;
 
+/// Changed live Apple Neural Engine prefill and vision statuses polled during
+/// active prompt processing (`#3794`).
+pub type LiveNeuralEngineTelemetryUpdate = (
+    Option<NeuralEnginePrefillStatus>,
+    Option<ipc_protocol::NeuralEngineVisionStatus>,
+);
+
 /// Asynchronous inference-engine contract that keeps runtime-affine work off Tokio threads.
 pub trait InferenceEngine {
     /// Architecture-specific prepared input accepted by this engine.
@@ -76,6 +83,16 @@ pub trait InferenceEngine {
     ) -> impl Future<Output = Result<Option<NeuralEnginePrefillStatus>, InferenceEngineError>> + Send
     {
         async move { Ok(None) }
+    }
+
+    /// Polls changed live Apple Neural Engine prefill and vision statuses during
+    /// active prompt processing so `/v1/status` reflects pipelined image encodes
+    /// and offloaded prompt tokens in real time (#3794).
+    fn poll_live_neural_engine_telemetry(
+        &mut self,
+    ) -> impl Future<Output = Result<LiveNeuralEngineTelemetryUpdate, InferenceEngineError>> + Send
+    {
+        async move { Ok((None, None)) }
     }
 
     /// Submits a minimal idle GPU touch to keep Apple Silicon AGX clocks and
@@ -212,6 +229,12 @@ pub trait MlxInferenceExecution: 'static {
     /// Moves work that continues after readiness one step along.
     fn advance_neural_engine_preparation(&mut self) -> Option<NeuralEnginePrefillStatus> {
         None
+    }
+
+    /// Polls changed live Apple Neural Engine prefill counters and vision status
+    /// mid-request without releasing or mutating running handles (#3794).
+    fn poll_live_neural_engine_telemetry(&mut self) -> LiveNeuralEngineTelemetryUpdate {
+        (None, None)
     }
 
     /// Submits a minimal idle GPU touch on the MLX owner thread when a model is

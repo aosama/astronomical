@@ -303,10 +303,33 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
     let pending_job = async_tower
         .submit_single_image_background(&valid_image, None)
         .expect("submit background ANE vision encode");
+    // #3793 & #3794: Wait for the background worker to finish `predict()`
+    // BEFORE calling `.finish()`, and verify that `vision_in_flight_count`
+    // already returned to `0` on the worker thread and live telemetry already
+    // transitioned to `Ready` with incremented `images_encoded_count`.
+    let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !pending_job.is_ready() {
+        assert!(
+            std::time::Instant::now() < wait_deadline,
+            "timed out waiting for background ANE vision encode"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     assert_eq!(
         in_flight_counter.load(std::sync::atomic::Ordering::Acquire),
-        1
+        0,
+        "worker thread must release VisionInFlightPauseGuard before finish() runs"
     );
+    let polled_live = async_tower
+        .poll_changed_live_status()
+        .expect("live vision status changed when background encode completed");
+    assert_eq!(
+        polled_live.state,
+        ipc_protocol::NeuralEngineVisionState::Ready
+    );
+    assert!(polled_live.images_encoded_count >= 1);
+    assert!(async_tower.poll_changed_live_status().is_none());
+
     let async_embeddings = pending_job
         .finish(&runtime, None)
         .expect("background ANE vision encode succeeds");
@@ -334,13 +357,31 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
     let dropped_job = async_tower
         .submit_single_image_background(&valid_image, None)
         .expect("submit background encode to drop");
-    assert_eq!(
-        in_flight_counter.load(std::sync::atomic::Ordering::Acquire),
-        1
-    );
     drop(dropped_job);
     assert_eq!(
         in_flight_counter.load(std::sync::atomic::Ordering::Acquire),
         0
     );
+
+    // #3794 regression contract: after `start_generation` drops its
+    // `LoadProgressReceiver`, calling `finish(Some(&closed_reporter))` must NOT
+    // poison `last_emitted_status`, so `poll_changed_live_status()` still
+    // delivers the settled `Ready` status to the daemon.
+    let (closed_reporter, dropped_receiver) = LoadProgressReporter::channel();
+    let (live_startup_reporter, _open_receiver) = LoadProgressReporter::channel();
+    let post_start_job = async_tower
+        .submit_single_image_background(&valid_image, Some(&live_startup_reporter))
+        .expect("submit pipelined background job during start_generation");
+    drop(dropped_receiver);
+    let _ = post_start_job
+        .finish(&runtime, Some(&closed_reporter))
+        .expect("finish pipelined job after start_generation closed receiver");
+    let settled_after_closed_reporter = async_tower
+        .poll_changed_live_status()
+        .expect("poll_changed_live_status must emit settled Ready status after closed reporter");
+    assert_eq!(
+        settled_after_closed_reporter.state,
+        ipc_protocol::NeuralEngineVisionState::Ready
+    );
+    assert_eq!(settled_after_closed_reporter.active_bucket_patches, None);
 }

@@ -14,7 +14,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::Instant;
 
 use engine_core::inference_engine::LoadProgressReporter;
@@ -33,90 +33,18 @@ use super::ane_sidecar_program_cache::{
     sidecar_program_cache_entry_directory,
 };
 use super::neural_engine_vision_tower_async::{
-    ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX, AneVisionTelemetryCounters,
-    AneVisionTowerMetadata, LazyAneVisionState, PendingAneVisionEncode,
-    fp16_bits_to_mlx_visual_embeddings, record_ane_vision_encode,
-    resolve_compiled_vision_program_cache_path,
+    ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX, AneVisionTowerMetadata, LazyAneVisionState,
+    PendingAneVisionEncode, SharedAneVisionTelemetry, compute_live_vision_execution_state,
+    fp16_bits_to_mlx_visual_embeddings, resolve_compiled_vision_program_cache_path,
 };
+#[path = "neural_engine_vision_tower_backend.rs"]
+mod backend;
+
+pub use backend::QwenVisionTowerBackend;
+
 use super::vision_in_flight_guard::VisionInFlightPauseGuard;
 use crate::qwen3_5_core::artifacts::ValidatedQwenAneVisionSidecar;
-use crate::qwen3_5_core::vision::{
-    PendingSingleImageEncode, ProcessedImage, Qwen3_5VisionEncoder, Qwen3_5VisionModel,
-};
-
-/// Unified vision tower owner for `Qwen3_5ModelBase`: either the traditional
-/// MLX GPU safetensors tower or a pre-baked Apple Neural Engine sidecar.
-#[derive(Debug)]
-pub enum QwenVisionTowerBackend {
-    MlxGpu(Box<Qwen3_5VisionModel>),
-    NeuralEngine(Box<QwenNeuralEngineVisionTower>),
-}
-
-impl QwenVisionTowerBackend {
-    #[must_use]
-    pub fn as_encoder(&self) -> &dyn Qwen3_5VisionEncoder {
-        match self {
-            Self::MlxGpu(vision_model) => vision_model.as_ref(),
-            Self::NeuralEngine(ane_vision_tower) => ane_vision_tower.as_ref(),
-        }
-    }
-
-    #[must_use]
-    pub fn is_neural_engine(&self) -> bool {
-        matches!(self, Self::NeuralEngine(_))
-    }
-
-    /// Supplies the daemon's `astro_neural_engine_program_cache` directory for
-    /// compiling portable `.mlpackage` vision sidecars once per host.
-    pub fn set_astro_neural_engine_program_cache_directory(
-        &mut self,
-        astro_neural_engine_program_cache_directory: Option<PathBuf>,
-    ) {
-        if let Self::NeuralEngine(ane_vision_tower) = self {
-            ane_vision_tower.set_astro_neural_engine_program_cache_directory(
-                astro_neural_engine_program_cache_directory,
-            );
-        }
-    }
-
-    /// Shares the model's background ANE vision in-flight counter so
-    /// concurrent text-prefill ANE engines pause automatically while vision
-    /// runs on `"ane-vision-encoder"` (#3689).
-    pub fn set_vision_in_flight_counter(&mut self, vision_in_flight_count: Arc<AtomicUsize>) {
-        if let Self::NeuralEngine(ane_vision_tower) = self {
-            ane_vision_tower.set_vision_in_flight_counter(vision_in_flight_count);
-        }
-    }
-
-    /// Temporarily pauses background vision <-> prefill pipelining so one
-    /// loaded model can run interleaved serial vs pipelined A-B-A benchmarks
-    /// on identical requests (#3689). Serving leaves this unset (`false`).
-    pub fn set_async_background_encode_paused_for_measurement(&self, is_paused: bool) {
-        if let Self::NeuralEngine(ane_vision_tower) = self {
-            ane_vision_tower.set_async_background_encode_paused_for_measurement(is_paused);
-        }
-    }
-
-    #[must_use]
-    pub fn resident_payload_bytes(&self) -> u64 {
-        self.as_encoder().resident_payload_bytes()
-    }
-
-    #[must_use]
-    pub fn tower_payload_bytes(&self) -> u64 {
-        self.as_encoder().tower_payload_bytes()
-    }
-
-    pub fn release_used_weights(
-        &mut self,
-        runtime: &MlxRuntime,
-    ) -> Result<bool, TextExecutionError> {
-        match self {
-            Self::MlxGpu(vision_model) => vision_model.release_used_weights(runtime),
-            Self::NeuralEngine(ane_vision_tower) => ane_vision_tower.release_used_weights(runtime),
-        }
-    }
-}
+use crate::qwen3_5_core::vision::{PendingSingleImageEncode, ProcessedImage, Qwen3_5VisionEncoder};
 
 /// Pre-baked Apple Neural Engine vision encoder bound to a hybrid Qwen artifact.
 pub struct QwenNeuralEngineVisionTower {
@@ -161,6 +89,7 @@ impl QwenNeuralEngineVisionTower {
                 sidecar,
                 effective_patch_buckets,
                 output_dtype,
+                telemetry: Arc::new(SharedAneVisionTelemetry::default()),
             }),
             astro_neural_engine_program_cache_directory,
             vision_in_flight_count: Arc::new(AtomicUsize::new(0)),
@@ -169,7 +98,7 @@ impl QwenNeuralEngineVisionTower {
                 compiled_model_path: None,
                 runner: None,
                 ephemeral_compile_directory: None,
-                telemetry: AneVisionTelemetryCounters::default(),
+                last_emitted_status: None,
             })),
         }
     }
@@ -216,12 +145,39 @@ impl QwenNeuralEngineVisionTower {
         )
     }
 
-    /// Current settled (`ready`) Apple Neural Engine vision status snapshot.
+    /// Current live Apple Neural Engine vision status snapshot, reflecting
+    /// active background pipelined jobs as well as settled totals (#3794).
     #[must_use]
     pub fn current_status(&self) -> NeuralEngineVisionStatus {
         let state = self.state.borrow();
+        let (exec_state, active_bucket) = compute_live_vision_execution_state(
+            &state,
+            &self.metadata.telemetry,
+            &self.vision_in_flight_count,
+        );
         self.metadata
-            .build_status_from_state(&state, NeuralEngineVisionState::Ready, None)
+            .build_status_from_state(&state, exec_state, active_bucket)
+    }
+
+    /// Returns `Some(status)` whenever the live vision status (state, active
+    /// bucket, loaded bucket count, or encoded image totals) has changed since
+    /// the last status emission (#3794).
+    #[must_use]
+    pub fn poll_changed_live_status(&self) -> Option<NeuralEngineVisionStatus> {
+        let mut state = self.state.borrow_mut();
+        let (exec_state, active_bucket) = compute_live_vision_execution_state(
+            &state,
+            &self.metadata.telemetry,
+            &self.vision_in_flight_count,
+        );
+        let live_status = self
+            .metadata
+            .build_status_from_state(&state, exec_state, active_bucket);
+        if state.last_emitted_status.as_ref() == Some(&live_status) {
+            return None;
+        }
+        state.last_emitted_status = Some(live_status.clone());
+        Some(live_status)
     }
 
     /// Encodes one preprocessed image purely on `CpuAndNeuralEngine`, returning
@@ -251,7 +207,7 @@ impl QwenNeuralEngineVisionTower {
         )?;
         self.metadata.emit_progress_status(
             progress_reporter,
-            &state,
+            &mut state,
             NeuralEngineVisionState::Encoding,
             Some(selected_bucket_u32),
         );
@@ -261,20 +217,24 @@ impl QwenNeuralEngineVisionTower {
             .runner
             .as_ref()
             .expect("ANE vision runner initialized above");
-        let encode_outcome = runner
+        let encode_result = runner
             .submit_encode_image_patches(
                 processed_image.pixel_values.clone(),
                 geometry.grid_height,
                 geometry.grid_width,
             )
-            .and_then(|pending| pending.wait())
-            .map_err(|error| {
-                self.metadata.emit_ready_status(progress_reporter, &state);
-                TextExecutionError::TextModelForward {
-                    description: format!("qwen ANE vision encode failed: {error}"),
-                }
-            })?;
+            .and_then(|pending| pending.wait());
         drop(pause_guard);
+        let encode_outcome = match encode_result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.metadata
+                    .emit_ready_status(progress_reporter, &mut state);
+                return Err(TextExecutionError::TextModelForward {
+                    description: format!("qwen ANE vision encode failed: {error}"),
+                });
+            }
+        };
         let merged_tokens = self.merged_token_count(geometry.actual_patches);
         tracing::info!(
             bucket_patches = geometry.selected_bucket,
@@ -285,13 +245,13 @@ impl QwenNeuralEngineVisionTower {
             predict_ms = encode_outcome.predict_ms,
             "encoded image on Apple Neural Engine vision tower"
         );
-        record_ane_vision_encode(
-            &mut state.telemetry,
+        self.metadata.telemetry.record_completed_encode(
             selected_bucket_u32,
             merged_tokens,
             encode_outcome.predict_ms,
         );
-        self.metadata.emit_ready_status(progress_reporter, &state);
+        self.metadata
+            .emit_ready_status(progress_reporter, &mut state);
         Ok((
             encode_outcome.row_major_fp16,
             merged_tokens,
@@ -496,6 +456,7 @@ impl QwenNeuralEngineVisionTower {
             self.metadata.effective_patch_buckets.clone(),
             CoreMlComputeUnits::CpuAndNeuralEngine,
         )
+        .map(|runner| runner.with_max_resident_buckets(self.metadata.effective_patch_buckets.len()))
         .map_err(|error| TextExecutionError::TextModelForward {
             description: format!("failed to open Qwen ANE vision runner: {error}"),
         })?;
@@ -590,13 +551,25 @@ impl Qwen3_5VisionEncoder for QwenNeuralEngineVisionTower {
         processed_image: &ProcessedImage,
         progress_reporter: Option<&LoadProgressReporter>,
     ) -> Result<Box<dyn PendingSingleImageEncode>, TextExecutionError> {
+        self.submit_single_image_background_cancellable(processed_image, progress_reporter, None)
+    }
+
+    fn submit_single_image_background_cancellable(
+        &self,
+        processed_image: &ProcessedImage,
+        progress_reporter: Option<&LoadProgressReporter>,
+        cancel_token: Option<Arc<AtomicBool>>,
+    ) -> Result<Box<dyn PendingSingleImageEncode>, TextExecutionError> {
         let geometry = self.validate_image_geometry(processed_image)?;
         let selected_bucket_u32 = u32::try_from(geometry.selected_bucket).unwrap_or(u32::MAX);
+        self.metadata
+            .telemetry
+            .note_queued_bucket(selected_bucket_u32);
         let mut state = self.state.borrow_mut();
         if self.needs_cold_compile(&state) {
             self.metadata.emit_progress_status(
                 progress_reporter,
-                &state,
+                &mut state,
                 NeuralEngineVisionState::Compiling,
                 Some(selected_bucket_u32),
             );
@@ -606,42 +579,66 @@ impl Qwen3_5VisionEncoder for QwenNeuralEngineVisionTower {
             .runner
             .as_ref()
             .expect("ANE vision runner initialized above");
-        let active_state = if runner.is_bucket_loaded(geometry.selected_bucket) {
-            NeuralEngineVisionState::Encoding
-        } else {
-            NeuralEngineVisionState::Compiling
-        };
-        self.metadata.emit_progress_status(
-            progress_reporter,
-            &state,
-            active_state,
-            Some(selected_bucket_u32),
-        );
+        let active_state =
+            if let Some((worker_bucket, worker_loading)) = runner.active_worker_bucket() {
+                let current_state = if worker_loading {
+                    NeuralEngineVisionState::Compiling
+                } else {
+                    NeuralEngineVisionState::Encoding
+                };
+                (current_state, worker_bucket)
+            } else if runner.is_bucket_loaded(geometry.selected_bucket) {
+                (NeuralEngineVisionState::Encoding, selected_bucket_u32)
+            } else {
+                (NeuralEngineVisionState::Compiling, selected_bucket_u32)
+            };
+        let merged_tokens = self.merged_token_count(geometry.actual_patches);
         // Acquire the exclusion guard BEFORE dispatching onto the worker so
-        // concurrent text-prefill ANE slices never race the background job.
+        // concurrent text-prefill ANE slices never race the background job,
+        // and move the guard INTO the worker exit hook so `vision_in_flight_count`
+        // decrements on `"ane-vision-encoder"` the instant `predict()` finishes
+        // rather than staying latched until GPU joins at the span frontier (#3793).
         let pause_guard =
             VisionInFlightPauseGuard::acquire(Arc::clone(&self.vision_in_flight_count));
-        let pending = match runner.submit_encode_image_patches(
+        let worker_telemetry = Arc::clone(&self.metadata.telemetry);
+        let pending = match runner.submit_encode_image_patches_with_hooks(
             processed_image.pixel_values.clone(),
             geometry.grid_height,
             geometry.grid_width,
+            cancel_token,
+            Some(Box::new(move |maybe_outcome| {
+                if let Some(outcome) = maybe_outcome {
+                    let bucket_u32 =
+                        u32::try_from(outcome.bucket_patches).unwrap_or(selected_bucket_u32);
+                    worker_telemetry.record_completed_encode(
+                        bucket_u32,
+                        merged_tokens,
+                        outcome.predict_ms,
+                    );
+                }
+                drop(pause_guard);
+            })),
         ) {
             Ok(pending) => pending,
             Err(error) => {
-                drop(pause_guard);
-                self.metadata.emit_ready_status(progress_reporter, &state);
+                self.metadata
+                    .emit_ready_status(progress_reporter, &mut state);
                 return Err(TextExecutionError::TextModelForward {
                     description: format!("failed to submit background ANE vision encode: {error}"),
                 });
             }
         };
-        let merged_tokens = self.merged_token_count(geometry.actual_patches);
+        self.metadata.emit_progress_status(
+            progress_reporter,
+            &mut state,
+            active_state.0,
+            Some(active_state.1),
+        );
         Ok(Box::new(PendingAneVisionEncode {
             pending,
-            _pause_guard: pause_guard,
             state: Rc::clone(&self.state),
             metadata: Rc::clone(&self.metadata),
-            selected_bucket: geometry.selected_bucket,
+            vision_in_flight_count: Arc::clone(&self.vision_in_flight_count),
             actual_patches: geometry.actual_patches,
             merged_tokens,
         }))

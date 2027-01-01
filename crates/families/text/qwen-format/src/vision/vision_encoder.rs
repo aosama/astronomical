@@ -17,6 +17,13 @@ use super::{ProcessedImage, Qwen3_5VisionModel, TextExecutionError};
 /// (such as the Apple Neural Engine vision worker) while the GPU prefills
 /// earlier prompt spans concurrently (issue #3689).
 pub trait PendingSingleImageEncode {
+    /// Non-blocking check returning `true` when the background worker has
+    /// already finished encoding this image so multiple ready images can be
+    /// coalesced into one wider GPU prefill span (#3792).
+    fn is_ready(&self) -> bool {
+        false
+    }
+
     /// Blocks until the background vision encode finishes, converts the
     /// embeddings into the model's `MlxArray` dtype, and emits settled
     /// telemetry to `progress_reporter`.
@@ -56,6 +63,18 @@ pub trait Qwen3_5VisionEncoder: std::fmt::Debug {
         Err(TextExecutionError::InvalidInput {
             description: "vision encoder does not support asynchronous background encoding",
         })
+    }
+
+    /// Dispatches one image onto the background hardware worker with an
+    /// optional cooperative cancellation flag shared by a multi-image lookahead
+    /// queue (#3792).
+    fn submit_single_image_background_cancellable(
+        &self,
+        processed_image: &ProcessedImage,
+        progress_reporter: Option<&LoadProgressReporter>,
+        _cancel_token: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<Box<dyn PendingSingleImageEncode>, TextExecutionError> {
+        self.submit_single_image_background(processed_image, progress_reporter)
     }
 
     /// Snapshot of Apple Neural Engine vision capabilities and session totals,

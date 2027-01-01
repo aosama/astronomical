@@ -569,4 +569,20 @@ test("should_not_show_stale_decode_speed_on_gpu_card_during_prompt_processing_or
         neural_engine_vision: hybridAneVision({ state: "compiling", active_bucket_patches: 4096 }),
     });
     assert.equal(compilingVision.triSilicon.gpu.primary, "Free during compile");
+
+    const pipelinedVision = call("neuralEnginePanelContent", {
+        activity: "prompt_processing",
+        progress: { phase: "target", processed_tokens: 68_205, total_tokens: 269_656, elapsed_ms: 64_600 },
+        last_reply_generation_tok_per_second: 56,
+        expert_residency: { total_layer_count: 40 },
+        draft_model: { state: "drafting" },
+        neural_engine_vision: hybridAneVision({
+            state: "encoding",
+            active_bucket_patches: 2304,
+            images_encoded_count: 14,
+            patch_buckets: [1024, 2304, 4096],
+        }),
+    });
+    assert.equal(pipelinedVision.triSilicon.gpu.primary, "Parallel with ANE vision");
+    assert.match(pipelinedVision.triSilicon.ane.detail, /Pipelined with GPU prefill · 14 encoded/);
 });

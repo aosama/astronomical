@@ -95,7 +95,7 @@ where
             .vision_model()
             .and_then(|vision_encoder| vision_encoder.neural_engine_vision_status())
         {
-            progress_reporter.report_neural_engine_vision(neural_engine_vision_status);
+            let _ = progress_reporter.report_neural_engine_vision(neural_engine_vision_status);
         }
     }
     Ok(prepared)

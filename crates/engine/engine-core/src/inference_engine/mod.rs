@@ -6,7 +6,7 @@ pub mod load_result;
 
 pub use contract::{
     EngineGenerationStart, GeneratedToken, GenerationFinalization, InferenceEngine,
-    MlxInferenceExecution,
+    LiveNeuralEngineTelemetryUpdate, MlxInferenceExecution,
 };
 pub use dyn_engine::{DynInferenceEngine, EngineFuture};
 pub use error::InferenceEngineError;

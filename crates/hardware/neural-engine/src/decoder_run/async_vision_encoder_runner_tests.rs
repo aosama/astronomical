@@ -117,3 +117,68 @@ fn should_encode_asynchronously_drain_on_early_drop_and_release_buckets() {
     assert_eq!(async_runner.release_loaded_buckets(), 1);
     assert_eq!(async_runner.loaded_bucket_count(), 0);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn should_run_worker_exit_hook_before_wait_and_honor_cooperative_cancellation() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let (async_runner, shape) = build_synthetic_async_vision_runner(temp_dir.path());
+    let valid_patches = vec![0.05_f32; 256 * shape.patch_input_channels];
+
+    // #3793: `on_worker_exit` must decrement the pause counter on the worker
+    // thread as soon as `predict()` completes, BEFORE the caller invokes `wait()`.
+    let in_flight = Arc::new(AtomicUsize::new(1));
+    let worker_in_flight = Arc::clone(&in_flight);
+    let pending = async_runner
+        .submit_encode_image_patches_with_hooks(
+            valid_patches.clone(),
+            16,
+            16,
+            None,
+            Some(Box::new(move |maybe_outcome| {
+                assert!(maybe_outcome.is_some());
+                worker_in_flight.fetch_sub(1, Ordering::AcqRel);
+            })),
+        )
+        .expect("submit job with exit hook");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pending.is_ready() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for background encode"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        in_flight.load(Ordering::Acquire),
+        0,
+        "worker exit hook must release pause counter before caller calls wait()"
+    );
+    let outcome = pending.wait().expect("encode succeeded");
+    assert_eq!(outcome.bucket_patches, 256);
+
+    // #3792: Pre-cancelled task skips execution immediately while still running
+    // `on_worker_exit(None)` so no exclusion counter ever leaks.
+    let cancel_token = Arc::new(AtomicBool::new(true));
+    let cancelled_counter = Arc::new(AtomicUsize::new(1));
+    let worker_cancelled_counter = Arc::clone(&cancelled_counter);
+    let cancelled_job = async_runner
+        .submit_encode_image_patches_with_hooks(
+            valid_patches,
+            16,
+            16,
+            Some(cancel_token),
+            Some(Box::new(move |maybe_outcome| {
+                assert!(maybe_outcome.is_none());
+                worker_cancelled_counter.fetch_sub(1, Ordering::AcqRel);
+            })),
+        )
+        .expect("submit pre-cancelled job");
+    assert!(cancelled_job.wait().is_err());
+    assert_eq!(cancelled_counter.load(Ordering::Acquire), 0);
+}

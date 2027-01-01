@@ -261,6 +261,24 @@ impl NeuralEnginePrefillLifecycle {
         }
     }
 
+    /// Polls live hybrid ANE prefill counters mid-request without mutating or
+    /// releasing active programs so `/v1/status` reflects offloaded prompt
+    /// tokens and ANE compute time on every prefill chunk (#3794).
+    pub fn poll_live_counters(
+        &mut self,
+        model: &crate::qwen3_5_core::model::base::Qwen3_5ModelBase,
+    ) -> Option<NeuralEnginePrefillStatus> {
+        if self.preparation.is_some() {
+            return None;
+        }
+        let updated = super::neural_engine_mixer_out_lifecycle::poll_live_hybrid_prefill_counters(
+            model,
+            &self.status,
+        )?;
+        self.status = updated.clone();
+        Some(updated)
+    }
+
     fn advance_active_preparation(
         &mut self,
         host: &mut dyn NeuralEngineHost,
@@ -306,6 +324,15 @@ macro_rules! qwen3_5_inference_execution_bridge {
                 &mut self,
             ) -> Option<ipc_protocol::NeuralEnginePrefillStatus> {
                 <$engine_state>::advance_neural_engine_preparation(self)
+            }
+
+            fn poll_live_neural_engine_telemetry(
+                &mut self,
+            ) -> (
+                Option<ipc_protocol::NeuralEnginePrefillStatus>,
+                Option<ipc_protocol::NeuralEngineVisionStatus>,
+            ) {
+                <$engine_state>::poll_live_neural_engine_telemetry(self)
             }
         }
     };

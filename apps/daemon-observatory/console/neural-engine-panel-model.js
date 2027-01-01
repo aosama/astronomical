@@ -240,6 +240,13 @@ function neuralEngineGpuCardSummary(statusDocument, isPureAne) {
     const draftMode = statusDocument.draft_model?.state === "drafting" ? " + DFlash" : "";
     const layerText = (statusDocument.expert_residency?.total_layer_count || 0) > 0 ? `MoE${draftMode}` : `MLX Metal${draftMode}`;
     const visionState = statusDocument.neural_engine_vision?.state;
+    const isPipelinedVisionWithGpu = visionState === "encoding"
+        && statusDocument.activity === "prompt_processing"
+        && Boolean(statusDocument.progress)
+        && statusDocument.progress.phase !== "encoding_images";
+    if (isPipelinedVisionWithGpu) {
+        return { primary: "Parallel with ANE vision", detail: `${layerText} · Reading prompt while ANE encodes next image` };
+    }
     if (visionState === "compiling" || visionState === "encoding" || (statusDocument.activity === "prompt_processing" && statusDocument.progress?.phase === "encoding_images")) {
         return { primary: visionState === "compiling" ? "Free during compile" : "Free during vision", detail: "GPU stays free while ANE handles vision" };
     }
@@ -327,11 +334,19 @@ function neuralEngineVisionPanelContent(statusDocument, vision, prefill) {
             ? "Vision · Prefill unavailable"
             : `Vision (${encodingLabel})`;
     let aneDetail;
+    const isPipelinedVisionWithGpu = vision.state === "encoding"
+        && statusDocument.activity === "prompt_processing"
+        && Boolean(statusDocument.progress)
+        && statusDocument.progress.phase !== "encoding_images";
     if (vision.state === "compiling") {
         const elapsedMs = statusDocument.progress?.elapsed_ms || 0;
         aneDetail = elapsedMs >= 1000
             ? `First-time ANE bucket compile · ${(elapsedMs / 1000).toFixed(1)} s (cached after)`
             : "First-time ANE bucket compile (cached after)";
+    } else if (isPipelinedVisionWithGpu) {
+        aneDetail = imagesCount > 0
+            ? `Pipelined with GPU prefill · ${imagesCount.toLocaleString()} encoded`
+            : "Pipelined with GPU prefill";
     } else if (isVisionBusy) {
         aneDetail = "Running all vision blocks on ANE while GPU stays free";
     } else if (isHybridBusy) {

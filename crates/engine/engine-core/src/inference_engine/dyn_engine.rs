@@ -18,7 +18,7 @@ use ipc_protocol::{
 
 use super::contract::{
     EngineGenerationStart, GeneratedToken, GenerationFinalization, InferenceEngine,
-    LoadProgressUpdate, PreparedInferenceRequest,
+    LiveNeuralEngineTelemetryUpdate, LoadProgressUpdate, PreparedInferenceRequest,
 };
 use super::{EngineLoadResult, InferenceEngineError};
 use crate::memory::telemetry::{MlxMemoryLimitAdjustment, MlxMemoryTelemetry};
@@ -66,6 +66,10 @@ pub trait DynInferenceEngine<Request>: Send {
     fn advance_neural_engine_preparation_boxed(
         &mut self,
     ) -> EngineFuture<'_, Option<NeuralEnginePrefillStatus>>;
+
+    fn poll_live_neural_engine_telemetry_boxed(
+        &mut self,
+    ) -> EngineFuture<'_, LiveNeuralEngineTelemetryUpdate>;
 
     fn pulse_agx_residency_boxed(&mut self) -> EngineFuture<'_, ()>;
 
@@ -143,6 +147,12 @@ where
         &mut self,
     ) -> EngineFuture<'_, Option<NeuralEnginePrefillStatus>> {
         Box::pin(self.advance_neural_engine_preparation())
+    }
+
+    fn poll_live_neural_engine_telemetry_boxed(
+        &mut self,
+    ) -> EngineFuture<'_, LiveNeuralEngineTelemetryUpdate> {
+        Box::pin(self.poll_live_neural_engine_telemetry())
     }
 
     fn pulse_agx_residency_boxed(&mut self) -> EngineFuture<'_, ()> {
@@ -241,6 +251,13 @@ where
     ) -> impl Future<Output = Result<Option<NeuralEnginePrefillStatus>, InferenceEngineError>> + Send
     {
         self.as_mut().advance_neural_engine_preparation_boxed()
+    }
+
+    fn poll_live_neural_engine_telemetry(
+        &mut self,
+    ) -> impl Future<Output = Result<LiveNeuralEngineTelemetryUpdate, InferenceEngineError>> + Send
+    {
+        self.as_mut().poll_live_neural_engine_telemetry_boxed()
     }
 
     fn pulse_agx_residency(

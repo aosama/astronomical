@@ -63,6 +63,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         )
         .await?;
         emit_neural_engine_chunk(neural_engine_chunk, event_writer).await?;
+        self.emit_live_neural_engine_telemetry_if_changed(event_writer)
+            .await?;
         active_generation.prefill_processed_tokens = active_generation
             .prefill_processed_tokens
             .saturating_add(processed_token_count);

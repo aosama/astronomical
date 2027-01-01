@@ -62,6 +62,7 @@ pub struct VisionEncoderRunner {
     compute_units: CoreMlComputeUnits,
     position_table: VisionPositionTable,
     buckets: Vec<VisionBucketSlot>,
+    max_resident_buckets: usize,
     use_generation: u64,
 }
 
@@ -104,8 +105,36 @@ impl VisionEncoderRunner {
             compute_units,
             position_table,
             buckets,
+            max_resident_buckets: MAX_RESIDENT_VISION_BUCKETS,
             use_generation: 0,
         })
+    }
+
+    /// Bounds how many patch-bucket Core ML handles stay resident in memory at
+    /// once before least-recently-used eviction (#3792).
+    #[must_use]
+    pub fn with_max_resident_buckets(mut self, max_resident_buckets: usize) -> Self {
+        self.max_resident_buckets = max_resident_buckets.max(1);
+        self
+    }
+
+    /// Sorted patch-count buckets configured on this runner.
+    #[must_use]
+    pub fn patch_buckets(&self) -> Vec<usize> {
+        self.buckets.iter().map(|slot| slot.patch_count).collect()
+    }
+
+    /// Bitmask of resident bucket slots (`slot_index < 64`) for lock-free
+    /// cross-thread residency snapshots (#3794).
+    #[must_use]
+    pub fn loaded_bucket_bitmask(&self) -> u64 {
+        let mut mask = 0_u64;
+        for (slot_index, slot) in self.buckets.iter().enumerate().take(64) {
+            if slot.program.is_some() {
+                mask |= 1_u64 << slot_index;
+            }
+        }
+        mask
     }
 
     #[must_use]
@@ -332,7 +361,7 @@ impl VisionEncoderRunner {
         slot_index: usize,
     ) -> Result<&mut CoreMlGraphProgram, DecoderRunError> {
         if self.buckets[slot_index].program.is_none() {
-            while self.loaded_bucket_count() >= MAX_RESIDENT_VISION_BUCKETS
+            while self.loaded_bucket_count() >= self.max_resident_buckets
                 && let Some(victim_index) = select_lru_eviction_slot(
                     self.buckets
                         .iter()
