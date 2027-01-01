@@ -105,48 +105,7 @@ pub(crate) fn assert_neural_engine_and_config_contract_lanes_are_gated(workflow:
     assert!(checks_formatting, "no lane checks Rust formatting any more");
 }
 
-pub(crate) fn assert_linux_pr_guard_and_neural_engine_mlx_link_check(workflow: &Value) {
-    let guard_job = required_job(workflow, "linux-pr-guard");
-    assert_eq!(
-        required_text(guard_job, "name", "job linux-pr-guard"),
-        "Linux PR guard"
-    );
-    assert_eq!(
-        required_text(guard_job, "runs-on", "job linux-pr-guard"),
-        "ubuntu-24.04"
-    );
-    assert!(
-        required_u64(guard_job, "timeout-minutes", "job linux-pr-guard") <= 20,
-        "linux-pr-guard exceeded its 20-minute cap"
-    );
-    let guard_condition = required_text(guard_job, "if", "job linux-pr-guard");
-    assert!(guard_condition.contains("needs.detect-changes.result != 'success'"));
-    assert!(guard_condition.contains("needs.detect-changes.outputs.rust_core_required == 'true'"));
-    assert!(
-        guard_condition
-            .contains("needs.detect-changes.outputs.neural_engine_tests_required == 'true'")
-    );
-    let guard_steps = steps_of(guard_job, "linux-pr-guard");
-    let guard_runs = guard_steps
-        .iter()
-        .filter_map(|step| step.get("run").and_then(Value::as_str))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(guard_runs.contains("cargo check --locked --workspace --all-targets"));
-    assert!(guard_runs.contains("cargo build --locked --workspace --all-targets"));
-    assert!(guard_runs.contains("cargo nextest run --locked --workspace --no-fail-fast"));
-    for step in &guard_steps {
-        if let Some(with_map) = step.get("with").and_then(Value::as_mapping) {
-            assert_ne!(
-                with_map
-                    .get(Value::from("operation"))
-                    .and_then(Value::as_str),
-                Some("save"),
-                "linux-pr-guard must restore caches read-only; nightly linux-mlx owns Linux cache saves"
-            );
-        }
-    }
-
+pub(crate) fn assert_neural_engine_mlx_link_check(workflow: &Value) {
     let neural_engine_runs = steps_of(required_job(workflow, "neural-engine"), "neural-engine")
         .iter()
         .filter_map(|step| step.get("run").and_then(Value::as_str))

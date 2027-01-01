@@ -22,10 +22,9 @@ use contract_support::{
 };
 use serde_yaml::Value;
 use workflow_job_gate_assertions::{
-    assert_linux_pr_guard_and_neural_engine_mlx_link_check,
     assert_macos_concurrency_never_cancels_in_flight_runs,
     assert_macos_jobs_keep_hard_caps_and_fail_closed_authority,
-    assert_neural_engine_and_config_contract_lanes_are_gated,
+    assert_neural_engine_and_config_contract_lanes_are_gated, assert_neural_engine_mlx_link_check,
 };
 
 #[test]
@@ -541,13 +540,29 @@ fn should_keep_the_linux_workspace_off_pull_requests() {
         !pull_request_jobs.contains_key(Value::from("linux-mlx")),
         "the Linux workspace is back in the pull request workflow"
     );
+    assert!(
+        !pull_request_jobs.contains_key(Value::from("linux-pr-guard")),
+        "the Linux PR guard is back in the pull request workflow"
+    );
     let linux_workflow = linux_workspace_workflow_contract();
     let linux_triggers = triggers_of(&linux_workflow);
-    assert!(linux_triggers.get("schedule").is_some());
+    let schedule_entries = linux_triggers
+        .get("schedule")
+        .and_then(Value::as_sequence)
+        .expect("the Linux workspace must run on a weekly schedule");
+    let cron_values: Vec<&str> = schedule_entries
+        .iter()
+        .map(|entry| required_text(entry, "cron", "linux-mlx schedule"))
+        .collect();
+    assert_eq!(
+        cron_values,
+        ["11 3 * * 0"],
+        "the Linux workspace must run once a week overnight"
+    );
     assert!(linux_triggers.get("workflow_dispatch").is_some());
     assert!(
         linux_triggers.get("pull_request").is_none() && linux_triggers.get("push").is_none(),
-        "the Linux workspace must run nightly and on demand only"
+        "the Linux workspace must run weekly and on demand only"
     );
 }
 
@@ -603,12 +618,11 @@ fn should_build_and_test_the_whole_workspace_on_both_linux_architectures() {
     );
 }
 
-/// A scoped single-runner Linux PR guard catches Linux-only compiler/warning,
-/// linker, and macOS-only test regressions before merge without running two
-/// Linux runners or slowing down Swift/UI/docs/catalog pull requests (#3719).
+/// The macOS neural-engine lane verifies `mlx-hand-off` test linking on pull
+/// requests without running a Linux workspace build per PR.
 #[test]
-fn should_run_a_scoped_single_runner_linux_pr_guard_and_neural_engine_mlx_link_check() {
-    assert_linux_pr_guard_and_neural_engine_mlx_link_check(&workflow_contract());
+fn should_run_the_neural_engine_mlx_link_check() {
+    assert_neural_engine_mlx_link_check(&workflow_contract());
 }
 
 // The build database records output mtimes, so touching a restored .build
