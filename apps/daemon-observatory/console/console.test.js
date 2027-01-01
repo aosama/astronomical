@@ -529,3 +529,63 @@ test("should_open_the_models_tab_from_see_all_models_without_marking_the_shortcu
     assert.deepEqual(clickedTabs, ["download-models"], "a shortcut to a missing view does nothing");
     assert.equal(seeAllButton.attributes["aria-current"], undefined);
 });
+
+test("should_update_models_ane_vision_telemetry_in_place_without_rebuilding_tuning_page_on_status_polls", async () => {
+    const scriptContext = createConsoleContext();
+    attachRecordingElements(scriptContext);
+    scriptContext.document.body = { dataset: {} };
+    scriptContext.document.querySelectorAll = () => [];
+    scriptContext.renderOverviewNow = () => {};
+    scriptContext.renderOverviewClientLine = () => {};
+    scriptContext.renderOverviewNextStep = () => {};
+    scriptContext.renderOverviewMemory = () => {};
+    scriptContext.renderOverviewModel = () => {};
+    scriptContext.renderOverviewSession = () => {};
+    scriptContext.rememberMemoryPageStatus = () => {};
+    scriptContext.renderMemoryLimitControl = () => {};
+    scriptContext.renderConfigurationStatus = () => {};
+    scriptContext.renderNeuralEnginePanel = () => {};
+    scriptContext.renderUnderTheHoodNeuralEngine = () => {};
+    scriptContext.pollSystemTelemetry = async () => {};
+    scriptContext.configurationEditorState = { schema: {}, workingDocument: {} };
+    let tuningRebuildCount = 0;
+    let liveSyncCount = 0;
+    scriptContext.renderTuningPage = () => { tuningRebuildCount += 1; };
+    scriptContext.syncInstalledModelsLiveTelemetry = () => { liveSyncCount += 1; };
+
+    let currentStatus = {
+        status: "ready",
+        ready_model_id: "Qwen4-35B-ANE",
+        neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 912680550, images_encoded_count: 56 }
+    };
+    scriptContext.fetch = async () => ({ ok: true, json: async () => currentStatus });
+
+    // Initial load of a model structurally updates /models once.
+    await vm.runInContext("pollStatus()", scriptContext);
+    assert.equal(tuningRebuildCount, 1);
+    assert.equal(liveSyncCount, 0);
+
+    // Identical repeated poll triggers neither full redraw nor live sync.
+    await vm.runInContext("pollStatus()", scriptContext);
+    assert.equal(tuningRebuildCount, 1);
+    assert.equal(liveSyncCount, 0);
+
+    // Live ANE vision image-count increments must update in place, NEVER rebuild /models.
+    currentStatus = {
+        ...currentStatus,
+        neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 912680550, images_encoded_count: 57 }
+    };
+    await vm.runInContext("pollStatus()", scriptContext);
+    currentStatus = {
+        ...currentStatus,
+        neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 912680550, images_encoded_count: 58 }
+    };
+    await vm.runInContext("pollStatus()", scriptContext);
+    assert.equal(tuningRebuildCount, 1, "encoding images must never tear down #tuning-list or #tuning-detail");
+    assert.equal(liveSyncCount, 2, "each telemetry tick updates live notes in place");
+
+    // Boundary: unloading or swapping to another model triggers one structural redraw.
+    currentStatus = { status: "ready", ready_model_id: null, neural_engine_vision: null };
+    await vm.runInContext("pollStatus()", scriptContext);
+    assert.equal(tuningRebuildCount, 2);
+});

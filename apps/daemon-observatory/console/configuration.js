@@ -22,6 +22,7 @@ const configurationEditorState = {
     discoveredModels: [],
     addedModelIdentifiers: [],
     selectedModelIdentifier: undefined,
+    lastRenderedDrawerModelIdentifier: undefined,
     isDrawerOpen: false,
     installedSearchQuery: "",
     installedKindFilter: "all",

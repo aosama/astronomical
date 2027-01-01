@@ -319,3 +319,117 @@ test("should_count_free_disk_space_in_the_render_fingerprint_only_as_the_shown_f
     assert.equal(fingerprinted("null").models_directory_free_bytes, null, "no figure stays as it came");
     assert.equal(vm.runInContext("downloadModelsFingerprintedCatalogDocument(null)", scriptContext), null);
 });
+
+test("should_update_download_progress_and_free_disk_in_place_without_rebuilding_catalog_or_models_page", () => {
+    const scriptContext = createDownloadModelsContext();
+    const downloadModelsDocument = createDownloadModelsDocument();
+    scriptContext.document = downloadModelsDocument;
+    const fakeWindow = {
+        scrollX: 0,
+        scrollY: 320,
+        scrollTo(options) {
+            fakeWindow.scrollX = options.left;
+            fakeWindow.scrollY = options.top;
+        }
+    };
+    scriptContext.window = fakeWindow;
+    scriptContext.configurationEditorState = { schema: {}, workingDocument: {} };
+    let tuningPageRenderCount = 0;
+    scriptContext.renderTuningPage = () => { tuningPageRenderCount += 1; };
+
+    let catalogReplaceCount = 0;
+    const originalReplaceChildren = downloadModelsDocument.catalogContainer.replaceChildren.bind(
+        downloadModelsDocument.catalogContainer
+    );
+    downloadModelsDocument.catalogContainer.replaceChildren = (...children) => {
+        catalogReplaceCount += 1;
+        fakeWindow.scrollY = 0;
+        return originalReplaceChildren(...children);
+    };
+
+    const baseCatalog = {
+        schema_version: 7,
+        models_directory_free_bytes: 200 * 1073741824,
+        entries: [
+            validCatalogEntry({
+                huggingface_id: "astronomical-test/installed-chat",
+                model_id: "Installed-Chat",
+                ready_on_this_mac: true
+            }),
+            validCatalogEntry({
+                huggingface_id: "astronomical-test/active-download",
+                model_id: "Active-Download",
+                approximate_size_bytes: 10 * 1073741824,
+                ready_on_this_mac: false
+            })
+        ]
+    };
+    scriptContext.catalogDocument = baseCatalog;
+    vm.runInContext(`
+        downloadModelsServingCeilingBytes = 36 * 1073741824;
+        downloadModelsCatalogDocument = catalogDocument;
+        downloadModelsCurrentDownload = {
+            state: "downloading",
+            huggingface_id: "astronomical-test/active-download",
+            bytes_completed: 2 * 1073741824,
+            bytes_total: 10 * 1073741824
+        };
+        renderDownloadModelsCatalogDocument(catalogDocument);
+    `, scriptContext);
+
+    assert.equal(catalogReplaceCount, 1);
+    assert.equal(tuningPageRenderCount, 1, "initial catalog sync updates /models once");
+    assert.equal(fakeWindow.scrollY, 320, "structural render preserves viewport scroll");
+
+    // Live download progress tick + free-disk GB shift must patch in place without rebuilding either page.
+    scriptContext.nextCatalogDocument = {
+        ...baseCatalog,
+        models_directory_free_bytes: 197 * 1073741824
+    };
+    vm.runInContext(`
+        downloadModelsCatalogDocument = nextCatalogDocument;
+        downloadModelsCurrentDownload = {
+            state: "downloading",
+            huggingface_id: "astronomical-test/active-download",
+            bytes_completed: 5 * 1073741824,
+            bytes_total: 10 * 1073741824
+        };
+        downloadModelsMeasuredBytesPerSecond = 50 * 1048576;
+        renderDownloadModelsCatalogDocument(nextCatalogDocument);
+    `, scriptContext);
+
+    assert.equal(catalogReplaceCount, 1, "live download & free-disk ticks must not call replaceChildren");
+    assert.equal(tuningPageRenderCount, 1, "live download & free-disk ticks must never rebuild /models");
+    const progressFill = downloadModelsDocument.catalogContainer.querySelector(".download-models-download-progress-fill");
+    const rowStatus = downloadModelsDocument.catalogContainer.querySelector("[data-download-progress-for]");
+    const addMeta = downloadModelsDocument.catalogContainer.querySelector("[data-download-models-add-meta]");
+    assert.equal(progressFill.style.width, "50%");
+    assert.equal(rowStatus.textContent, "Downloading · 50%");
+    assert.match(addMeta.textContent, /197 GB free for downloads/);
+
+    // Download-tab-only UI state (sorting) rebuilds #download-models-catalog once, preserves scroll,
+    // and STILL skips rebuilding /models.
+    vm.runInContext(`
+        downloadModelsSortAscending = false;
+        renderDownloadModelsCatalogDocument(nextCatalogDocument);
+    `, scriptContext);
+    assert.equal(catalogReplaceCount, 2);
+    assert.equal(tuningPageRenderCount, 1, "Download-tab sort must not rebuild /models");
+    assert.equal(fakeWindow.scrollY, 320);
+
+    // Boundary: when serving ceiling actually changes (affecting RAM bars on /models), /models updates once.
+    vm.runInContext(`
+        downloadModelsServingCeilingBytes = 24 * 1073741824;
+        renderDownloadModelsCatalogDocument(nextCatalogDocument);
+    `, scriptContext);
+    assert.equal(tuningPageRenderCount, 2);
+
+    // Boundary: free-disk metadata transitioning from finite to null is structural so the heading updates cleanly.
+    scriptContext.withoutFreeDiskCatalog = { ...baseCatalog, models_directory_free_bytes: null };
+    vm.runInContext(`
+        downloadModelsCatalogDocument = withoutFreeDiskCatalog;
+        renderDownloadModelsCatalogDocument(withoutFreeDiskCatalog);
+    `, scriptContext);
+    assert.equal(catalogReplaceCount, 4);
+    assert.equal(tuningPageRenderCount, 2, "free-disk presence change on /download-models still skips /models");
+});

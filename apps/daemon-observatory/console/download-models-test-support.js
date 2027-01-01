@@ -63,6 +63,25 @@ function createDownloadModelsContext() {
     return scriptContext;
 }
 
+function downloadModelsElementMatchesSelector(candidateElement, selector) {
+    if (selector.startsWith(".")) {
+        return String(candidateElement.className).split(/\s+/).includes(selector.slice(1));
+    }
+    if (selector.startsWith("[") && selector.endsWith("]")) {
+        const attributeName = selector.slice(1, -1);
+        return Object.hasOwn(candidateElement.attributes, attributeName);
+    }
+    return false;
+}
+
+function queryDownloadModelsElements(rootElement, selector, matches = []) {
+    for (const childElement of rootElement.children || []) {
+        if (downloadModelsElementMatchesSelector(childElement, selector)) matches.push(childElement);
+        queryDownloadModelsElements(childElement, selector, matches);
+    }
+    return matches;
+}
+
 function createDownloadModelsElement(tagName, onElementRegistered, onElementFocused) {
     return {
         tagName: tagName.toUpperCase(),
@@ -103,7 +122,11 @@ function createDownloadModelsElement(tagName, onElementRegistered, onElementFocu
             if (onElementRegistered) onElementRegistered(child);
             return child;
         },
-        querySelectorAll() { return []; },
+        querySelector(selector) { return queryDownloadModelsElements(this, selector)[0] || null; },
+        querySelectorAll(selector) { return queryDownloadModelsElements(this, selector); },
+        getAttribute(attributeName) {
+            return Object.hasOwn(this.attributes, attributeName) ? this.attributes[attributeName] : null;
+        },
         removeAttribute(attributeName) { delete this.attributes[attributeName]; },
         setAttribute(attributeName, attributeValue) {
             this.attributes[attributeName] = attributeValue;

@@ -75,9 +75,11 @@ function renderMemoryLimitButtons(statusDocument) {
     // A configuration above the reachable maximum also earns Apply: the input
     // already rests on the reachable value, so one click replaces it.
     const configurationIsUnreachable = configurationIsExplicit && configuredGigabytes > bounds.maximumGigabytes;
-    applyButton.hidden = Number(input.value) === appliedMaximumGigabytes(statusDocument, bounds)
+    const shouldHideApply = Number(input.value) === appliedMaximumGigabytes(statusDocument, bounds)
         && !configurationIsUnreachable;
-    resetButton.hidden = !configurationIsExplicit;
+    if (applyButton.hidden !== shouldHideApply) { applyButton.hidden = shouldHideApply; }
+    const shouldHideReset = !configurationIsExplicit;
+    if (resetButton.hidden !== shouldHideReset) { resetButton.hidden = shouldHideReset; }
 }
 
 let lastRenderedMemoryStatusDocument = null;

@@ -226,7 +226,7 @@ test("should_offer_the_prompt_chunk_as_automatic_or_a_number_with_the_m5_advice"
 });
 
 test("should_never_write_markup_from_configuration_values", () => {
-    for (const scriptName of ["configuration.js", "configuration-controls.js", "configuration-pages.js", "configuration-layout.js"]) {
+    for (const scriptName of ["configuration.js", "configuration-controls.js", "models-drawer.js", "configuration-pages.js", "configuration-layout.js"]) {
         const pageScript = fs.readFileSync(path.join(__dirname, scriptName), "utf8");
         assert.equal(pageScript.includes("innerHTML"), false, scriptName);
         assert.equal(pageScript.includes("insertAdjacentHTML"), false, scriptName);
