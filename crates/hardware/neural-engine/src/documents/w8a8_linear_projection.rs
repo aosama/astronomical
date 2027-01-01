@@ -11,7 +11,9 @@
 
 use thiserror::Error;
 
+use super::lut4_quantization::emit_output_grouped_lut_weight;
 use super::mil_graph::{GraphValue, MilGraph, MilGraphError};
+use super::mil_graph_compression::SubByteLutBits;
 use super::mil_graph_operations::{BinaryOperation, Reduction, UnaryOperation};
 use super::mil_graph_quantization::SymmetricInt8Weights;
 use crate::weights::half_precision::{f16_bits_to_f32, f32_to_f16_bits};
@@ -45,6 +47,11 @@ pub enum LinearProjectionEncoding {
     /// `~0.44 ms` per `512`-token `4096->2048` tile vs `~0.65 ms` for in-ANE
     /// `DynamicW8A8`, issue #3661). Caller restores the per-token peak on GPU.
     PreScaledW8A8,
+    /// Output-channel-grouped 4-bit Lloyd-Max LUT palettization
+    /// (`constexpr_lut_to_dense`, `lut_shape = [out_ch / rows_per_table, 1, 1, 1, 16, 1]`)
+    /// with lossless FP16 activations (#3690). Streams natively on Apple Silicon
+    /// M1–M6 (`off_ane == 0`) at `~4x` smaller weight footprint than FP16.
+    Lut4OutputGroup { rows_per_table: usize },
 }
 
 /// Row-major `[output_channels, input_channels]` weight source for a linear stage.
@@ -175,7 +182,9 @@ fn prepare_stage_input(
     encoding: LinearProjectionEncoding,
 ) -> Result<(GraphValue, Option<GraphValue>), LinearProjectionError> {
     match encoding {
-        LinearProjectionEncoding::DenseFp16 => Ok((input.clone(), None)),
+        LinearProjectionEncoding::DenseFp16 | LinearProjectionEncoding::Lut4OutputGroup { .. } => {
+            Ok((input.clone(), None))
+        }
         LinearProjectionEncoding::PreScaledW8A8 => {
             let quantized_input =
                 graph.quantize_dequantize_int8(input, DYNAMIC_W8A8_UNIT_INT8_SCALE)?;
@@ -273,6 +282,21 @@ fn emit_weight_part(
                 reason: "failed to quantize linear projection weights to symmetric int8",
             })?;
             Ok(graph.affine_dequantize_int8_weight(&quantized))
+        }
+        LinearProjectionEncoding::Lut4OutputGroup { rows_per_table } => {
+            let sliced_f32 = slice_weight_columns_as_f32(weights, slice);
+            emit_output_grouped_lut_weight(
+                graph,
+                &sliced_f32,
+                slice.output_channels,
+                slice.part_width,
+                SubByteLutBits::Bits4,
+                rows_per_table,
+            )
+            .map_err(|err| match err {
+                Ok(graph_error) => LinearProjectionError::MilGraph(graph_error),
+                Err(reason) => LinearProjectionError::InvalidShape { reason },
+            })
         }
     }
 }

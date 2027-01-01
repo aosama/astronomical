@@ -221,6 +221,13 @@ fn to_mil_projection_encoding(encoding: QwenAneVisionWeightEncoding) -> VisionPr
     match encoding {
         QwenAneVisionWeightEncoding::Fp16 => VisionProjectionEncoding::DenseFp16,
         QwenAneVisionWeightEncoding::DynW8 => VisionProjectionEncoding::DynamicW8A8,
+        QwenAneVisionWeightEncoding::Fp16AttnDynW8Mlp => {
+            VisionProjectionEncoding::Fp16AttentionDynamicW8A8Mlp
+        }
+        QwenAneVisionWeightEncoding::Lut4 => VisionProjectionEncoding::lut4_default(),
+        QwenAneVisionWeightEncoding::Fp16AttnLut4Mlp => {
+            VisionProjectionEncoding::fp16_attention_lut4_mlp_default()
+        }
     }
 }
 

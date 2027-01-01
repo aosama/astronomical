@@ -19,17 +19,24 @@ pub(super) use sparse_attention_indexer_proof::{
     reference_composed_indexer_scores,
 };
 
+fn prove_core_sparse_kernels(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+) -> Result<bool, MlxRuntimeError> {
+    Ok(prove_indexer_direct_kernel(runtime, kernels)?
+        && prove_sparse_block_sdpa_kernel(runtime, kernels)?
+        && prove_sparse_block_sdpa_tree_kernel(runtime, kernels)?
+        && prove_sparse_block_sdpa_paged_kernel(runtime, kernels)?
+        && prove_prefill_kernels(runtime, &kernels.prefill)?)
+}
+
 /// Declares and verifies the sparse-attention decode, verify, and prefill
 /// kernels on this GPU against composed MLX steps before serving enables them.
 pub(super) fn proven_sparse_attention_kernels(
     runtime: &MlxRuntime,
 ) -> Result<Option<SparseAttentionKernels>, MlxRuntimeError> {
     let mut kernels = SparseAttentionKernels::declare()?;
-    if !prove_indexer_direct_kernel(runtime, &kernels)?
-        || !prove_sparse_block_sdpa_kernel(runtime, &kernels)?
-        || !prove_sparse_block_sdpa_paged_kernel(runtime, &kernels)?
-        || !prove_prefill_kernels(runtime, &kernels.prefill)?
-    {
+    if !prove_core_sparse_kernels(runtime, &kernels)? {
         return Ok(None);
     }
     // The M5 NAX prefill kernels need Metal 4 matrix units; if compilation or
@@ -230,10 +237,11 @@ fn build_sparse_sdpa_proof_case_with_geometry(
     })
 }
 
-fn prove_sparse_block_sdpa_kernel(
+type DefaultSdpaProofFixture = (SparseSdpaProofCase, [&'static [i32]; 2], [i32; 2]);
+
+fn default_sdpa_proof_case(
     runtime: &MlxRuntime,
-    kernels: &SparseAttentionKernels,
-) -> Result<bool, MlxRuntimeError> {
+) -> Result<DefaultSdpaProofFixture, MlxRuntimeError> {
     let kept_rows: [&[i32]; 2] = [&[6, 1, 4, 2], &[7, 0, 5, 3]];
     let query_ends = [34, 35];
     let proof_case = build_sparse_sdpa_proof_case(
@@ -244,7 +252,49 @@ fn prove_sparse_block_sdpa_kernel(
         &[8, 8],
         [1.1, 2.3, 3.7],
     )?;
+    Ok((proof_case, kept_rows, query_ends))
+}
+
+fn prove_sparse_block_sdpa_kernel(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+) -> Result<bool, MlxRuntimeError> {
+    let (proof_case, kept_rows, query_ends) = default_sdpa_proof_case(runtime)?;
     let fused = kernels.sparse_block_sdpa(runtime, &proof_case.as_inputs(4))?;
+    proof_case.verify_against_dense(runtime, fused, &kept_rows, &query_ends, 4)
+}
+
+fn prove_sparse_block_sdpa_tree_kernel(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+) -> Result<bool, MlxRuntimeError> {
+    use super::sparse_attention_tree_kernels::{
+        TREE_SPARSE_SDPA_MASK_STRIDE, TreeSparseBlockSdpaInputs,
+        encode_tree_suffix_visibility_masks,
+    };
+
+    // Compare branching-tree sparse SDPA against exact dense reference on an
+    // identical suffix (`past_complete_blocks = 8`, `suffix_len = 3`).
+    let (proof_case, kept_rows, query_ends) = default_sdpa_proof_case(runtime)?;
+    let gates = vec![-1, -1, -2, -1, -1, -1];
+    let encoded =
+        encode_tree_suffix_visibility_masks(2, 3, 8, &gates).expect("valid tree suffix masks");
+    let suffix_masks =
+        runtime.array_from_u32(&encoded, &[2, TREE_SPARSE_SDPA_MASK_STRIDE as i32])?;
+    let fused = kernels.sparse_block_sdpa_tree(
+        runtime,
+        &TreeSparseBlockSdpaInputs {
+            queries: &proof_case.queries,
+            key_slab: &proof_case.key_slab,
+            value_slab: &proof_case.value_slab,
+            kept_blocks: &proof_case.kept_blocks,
+            suffix_masks: &suffix_masks,
+            past_complete_blocks: 8,
+            suffix_len: 3,
+            compress_ratio: 4,
+            attention_scale: proof_case.scale,
+        },
+    )?;
     proof_case.verify_against_dense(runtime, fused, &kept_rows, &query_ends, 4)
 }
 
@@ -252,16 +302,7 @@ fn prove_sparse_block_sdpa_paged_kernel(
     runtime: &MlxRuntime,
     kernels: &SparseAttentionKernels,
 ) -> Result<bool, MlxRuntimeError> {
-    let kept_rows: [&[i32]; 2] = [&[6, 1, 4, 2], &[7, 0, 5, 3]];
-    let query_ends = [34, 35];
-    let proof_case = build_sparse_sdpa_proof_case(
-        runtime,
-        48,
-        &kept_rows,
-        &query_ends,
-        &[8, 8],
-        [1.1, 2.3, 3.7],
-    )?;
+    let (proof_case, kept_rows, _query_ends) = default_sdpa_proof_case(runtime)?;
     let Some(contiguous) = kernels.sparse_block_sdpa(runtime, &proof_case.as_inputs(4))? else {
         return Ok(false);
     };

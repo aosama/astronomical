@@ -111,3 +111,20 @@ fn should_reject_path_traversal_unsorted_buckets_and_missing_sidecar_files() {
         Err(QwenAneVisionManifestError::MissingArtifact { .. })
     ));
 }
+
+#[test]
+fn should_roundtrip_all_ane_vision_weight_encodings_in_manifest_json() {
+    for encoding in [
+        QwenAneVisionWeightEncoding::Fp16,
+        QwenAneVisionWeightEncoding::DynW8,
+        QwenAneVisionWeightEncoding::Fp16AttnDynW8Mlp,
+        QwenAneVisionWeightEncoding::Lut4,
+        QwenAneVisionWeightEncoding::Fp16AttnLut4Mlp,
+    ] {
+        let mut manifest = valid_qwen4_manifest();
+        manifest.weight_encoding = encoding;
+        let bytes = serde_json::to_vec(&manifest).expect("serialize");
+        let parsed: QwenAneVisionManifest = serde_json::from_slice(&bytes).expect("deserialize");
+        assert_eq!(parsed.weight_encoding, encoding);
+    }
+}

@@ -6,7 +6,7 @@ use engine_core::speculative_decoding::dflash_drafter::{
     DFlashDrafterConfiguration, DraftLattice, DraftTree, DraftTreeOptions, KeyedNoise,
     SlotCandidates, best_first_draft_tree, draft_lattice, draft_lattice_from_candidates,
     head_only_draft_lattice, head_only_draft_lattice_from_candidates,
-    select_host_linear_chain_from_candidates,
+    select_host_best_first_tree_from_candidates,
 };
 use engine_core::speculative_decoding::keyed_sampling::RequestKeyedNoise;
 use engine_core::speculative_decoding::tree_rows::TreeRows;
@@ -47,7 +47,7 @@ pub(super) fn select_host_linear_chain_rows<Target: DraftRoundModel>(
     };
     let (noise, sampling_temperature) =
         sampling_noise_and_temperature(round_request.target_token_choice, &keyed_noise);
-    let tree = select_host_linear_chain_from_candidates(
+    let tree = select_host_best_first_tree_from_candidates(
         runtime,
         selector_weights,
         drafted_block.hidden_rows,

@@ -4,7 +4,13 @@
 use mlx_bridge::{MlxArray, MlxDtype};
 use text_generation::execution_error::TextExecutionError;
 
+use super::sparse_attention_kernels::should_use_in_place_sparse_attention;
 use super::sparse_attention_tree_geometry::TreeSparseBlockGeometry;
+use super::sparse_attention_tree_kernels::{
+    TREE_SPARSE_SDPA_MASK_STRIDE, TreeSparseBlockSdpaInputs, encode_tree_suffix_visibility_masks,
+};
+use crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt as _;
+use crate::qwen4_exp::astro_decoder_state_cache::FullAttentionKeyValueState;
 use crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef;
 
 impl Qwen4ModelRef<'_> {
@@ -130,6 +136,110 @@ impl Qwen4ModelRef<'_> {
         Ok(runtime.logical_or(
             &always_visible,
             &runtime.logical_and(&is_block_gated, &block_gated_hit)?,
+        )?)
+    }
+
+    fn eligible_in_place_tree_kv_slabs<'a>(
+        key_value_state: &'a FullAttentionKeyValueState,
+        context_offset: i32,
+        geometry: &TreeSparseBlockGeometry,
+        kept_block_count: i32,
+        compress_ratio: i32,
+    ) -> Option<(&'a MlxArray, &'a MlxArray)> {
+        let min_complete_blocks = geometry
+            .complete_blocks_per_row
+            .iter()
+            .copied()
+            .min()
+            .unwrap_or(0);
+        if min_complete_blocks <= kept_block_count
+            || !should_use_in_place_sparse_attention(
+                geometry.row_count,
+                context_offset + geometry.row_count,
+                kept_block_count,
+                compress_ratio,
+                false,
+            )
+        {
+            return None;
+        }
+        Some((
+            key_value_state.keys_state()?,
+            key_value_state.values_state()?,
+        ))
+    }
+
+    /// Dispatches linear-chain or branching-tree in-place block-indexed sparse
+    /// GQA SDPA when all rows are strictly past the sparse token budget (#3778).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_in_place_sparse_tree_attention(
+        &self,
+        is_linear_chain: bool,
+        rotated_queries: &MlxArray,
+        key_value_state: &FullAttentionKeyValueState,
+        kept_blocks: &MlxArray,
+        context_offset: i32,
+        geometry: &TreeSparseBlockGeometry,
+        kept_block_count: i32,
+        compress_ratio: i32,
+        attention_scale: f32,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        let Some((key_slab, value_slab)) = Self::eligible_in_place_tree_kv_slabs(
+            key_value_state,
+            context_offset,
+            geometry,
+            kept_block_count,
+            compress_ratio,
+        ) else {
+            return Ok(None);
+        };
+        if is_linear_chain {
+            let runtime = &self.runtime;
+            let query_ends: Vec<i32> = (0..geometry.row_count)
+                .map(|row| context_offset + row + 1)
+                .collect();
+            let query_ends_array = runtime.array_from_i32(&query_ends, &[geometry.row_count])?;
+            let complete_counts_array =
+                runtime.array_from_i32(&geometry.complete_blocks_per_row, &[geometry.row_count])?;
+            return self.run_in_place_sparse_block_sdpa(
+                rotated_queries,
+                (key_slab, value_slab),
+                kept_blocks,
+                &query_ends_array,
+                &complete_counts_array,
+                compress_ratio,
+                attention_scale,
+            );
+        }
+        let Some(sparse_kernels) = self.sparse_attention_kernels() else {
+            return Ok(None);
+        };
+        let suffix_len = geometry.past_tail_len + geometry.row_count;
+        let Some(encoded_masks) = encode_tree_suffix_visibility_masks(
+            geometry.row_count as usize,
+            suffix_len as usize,
+            geometry.past_complete_blocks,
+            &geometry.suffix_column_gate_blocks,
+        ) else {
+            return Ok(None);
+        };
+        let suffix_masks = self.runtime.array_from_u32(
+            &encoded_masks,
+            &[geometry.row_count, TREE_SPARSE_SDPA_MASK_STRIDE as i32],
+        )?;
+        Ok(sparse_kernels.sparse_block_sdpa_tree(
+            &self.runtime,
+            &TreeSparseBlockSdpaInputs {
+                queries: rotated_queries,
+                key_slab,
+                value_slab,
+                kept_blocks,
+                suffix_masks: &suffix_masks,
+                past_complete_blocks: geometry.past_complete_blocks,
+                suffix_len,
+                compress_ratio,
+                attention_scale,
+            },
         )?)
     }
 }

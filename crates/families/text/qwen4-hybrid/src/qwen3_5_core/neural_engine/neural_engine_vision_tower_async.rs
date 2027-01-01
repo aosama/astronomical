@@ -230,6 +230,9 @@ pub(super) fn ane_vision_weight_encoding_label(
     match encoding {
         QwenAneVisionWeightEncoding::Fp16 => "fp16",
         QwenAneVisionWeightEncoding::DynW8 => "dyn_w8",
+        QwenAneVisionWeightEncoding::Fp16AttnDynW8Mlp => "fp16_attn_dyn_w8_mlp",
+        QwenAneVisionWeightEncoding::Lut4 => "lut4",
+        QwenAneVisionWeightEncoding::Fp16AttnLut4Mlp => "fp16_attn_lut4_mlp",
     }
 }
 

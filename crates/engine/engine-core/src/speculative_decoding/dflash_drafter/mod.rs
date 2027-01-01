@@ -85,9 +85,13 @@ pub use dynamic_context_shortlist::{
 pub use head_only_draft_lattice::{
     head_only_draft_lattice, head_only_draft_lattice_from_candidates,
 };
+pub use host_linear_chain_selector::{
+    HostLinearChainInputs, select_host_best_first_tree, select_host_linear_chain,
+};
 #[cfg(feature = "direct-mlx")]
-pub use host_linear_chain_selector::select_host_linear_chain_from_candidates;
-pub use host_linear_chain_selector::{HostLinearChainInputs, select_host_linear_chain};
+pub use host_linear_chain_selector::{
+    select_host_best_first_tree_from_candidates, select_host_linear_chain_from_candidates,
+};
 pub use selector_codebook::HostQ8Codebook;
 
 #[cfg(test)]

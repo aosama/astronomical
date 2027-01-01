@@ -122,58 +122,103 @@ fn should_leave_already_64_aligned_intermediate_channels_unchanged() {
     );
 }
 
+fn vision_blob_len(
+    shape: VisionTowerShape,
+    weights: &OwnedVisionTowerWeights,
+    buckets: &[usize],
+    projection_encoding: VisionProjectionEncoding,
+    contraction_part_width: usize,
+) -> usize {
+    vision_tower_multifunction_document_with_options(
+        shape,
+        &weights.as_borrowed(),
+        buckets,
+        VisionTowerBuildOptions {
+            projection_encoding,
+            contraction_part_width,
+            attention_tiling: VisionAttentionTiling::AdaptiveSramTiled,
+        },
+    )
+    .expect("vision multifunction package")
+    .1
+    .weight_blob_file
+    .len()
+}
+
 #[test]
 fn should_shrink_weight_blob_with_dynamic_w8a8_and_deduplicate_across_buckets() {
     let shape = small_qwen4_like_shape(128);
     let weights = OwnedVisionTowerWeights::synthetic(shape, 2);
 
-    let (_, fp16_package) = vision_tower_multifunction_document_with_options(
+    let fp16_bytes = vision_blob_len(
         shape,
-        &weights.as_borrowed(),
+        &weights,
         &[16, 32],
-        VisionTowerBuildOptions {
-            projection_encoding: VisionProjectionEncoding::DenseFp16,
-            contraction_part_width: DEFAULT_VISION_CONTRACTION_PART_WIDTH,
-            attention_tiling: VisionAttentionTiling::AdaptiveSramTiled,
-        },
-    )
-    .expect("fp16 multifunction package");
-
-    let (_, w8_single) = vision_tower_multifunction_document_with_options(
+        VisionProjectionEncoding::DenseFp16,
+        DEFAULT_VISION_CONTRACTION_PART_WIDTH,
+    );
+    let w8_single_bytes = vision_blob_len(
         shape,
-        &weights.as_borrowed(),
+        &weights,
         &[16],
-        VisionTowerBuildOptions {
-            projection_encoding: VisionProjectionEncoding::DynamicW8A8,
-            contraction_part_width: 64,
-            attention_tiling: VisionAttentionTiling::AdaptiveSramTiled,
-        },
-    )
-    .expect("w8a8 single bucket with contraction split");
-
-    let (_, w8_multi) = vision_tower_multifunction_document_with_options(
+        VisionProjectionEncoding::DynamicW8A8,
+        64,
+    );
+    let w8_multi_bytes = vision_blob_len(
         shape,
-        &weights.as_borrowed(),
+        &weights,
         &[16, 32],
-        VisionTowerBuildOptions {
-            projection_encoding: VisionProjectionEncoding::DynamicW8A8,
-            contraction_part_width: 64,
-            attention_tiling: VisionAttentionTiling::AdaptiveSramTiled,
-        },
-    )
-    .expect("w8a8 multi bucket");
+        VisionProjectionEncoding::DynamicW8A8,
+        64,
+    );
 
     assert_eq!(
-        w8_single.weight_blob_file.len(),
-        w8_multi.weight_blob_file.len(),
+        w8_single_bytes, w8_multi_bytes,
         "DynamicW8A8 weight blobs must deduplicate across patch buckets"
     );
     assert!(
-        w8_multi.weight_blob_file.len() < fp16_package.weight_blob_file.len(),
-        "DynamicW8A8 weight blob ({}) must be smaller than dense fp16 ({})",
-        w8_multi.weight_blob_file.len(),
-        fp16_package.weight_blob_file.len()
+        w8_multi_bytes < fp16_bytes,
+        "DynamicW8A8 weight blob ({w8_multi_bytes}) must be smaller than dense fp16 ({fp16_bytes})"
     );
+}
+
+#[test]
+fn should_shrink_weight_blob_with_lut4_and_mixed_precision_and_deduplicate_across_buckets() {
+    let shape = small_qwen4_like_shape(128);
+    let weights = OwnedVisionTowerWeights::synthetic(shape, 2);
+
+    let fp16_bytes = vision_blob_len(
+        shape,
+        &weights,
+        &[16, 32],
+        VisionProjectionEncoding::DenseFp16,
+        DEFAULT_VISION_CONTRACTION_PART_WIDTH,
+    );
+    let lut4_single_bytes = vision_blob_len(
+        shape,
+        &weights,
+        &[16],
+        VisionProjectionEncoding::lut4_default(),
+        64,
+    );
+    let lut4_multi_bytes = vision_blob_len(
+        shape,
+        &weights,
+        &[16, 32],
+        VisionProjectionEncoding::lut4_default(),
+        64,
+    );
+    let mixed_lut4_bytes = vision_blob_len(
+        shape,
+        &weights,
+        &[16, 32],
+        VisionProjectionEncoding::fp16_attention_lut4_mlp_default(),
+        64,
+    );
+
+    assert_eq!(lut4_single_bytes, lut4_multi_bytes);
+    assert!(lut4_multi_bytes < mixed_lut4_bytes);
+    assert!(mixed_lut4_bytes < fp16_bytes);
 }
 
 #[test]

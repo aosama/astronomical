@@ -30,11 +30,18 @@ pub const DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS: [usize; 5] = [256, 576, 1_024, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QwenAneVisionWeightEncoding {
-    /// Lossless dense FP16 (`0.83 GB` for 27-block Qwen4 ViT; universal M1-M5).
+    /// Lossless dense FP16 (`0.83 GB` for 27-block Qwen4 ViT; universal M1-M6).
     Fp16,
     /// CoreML8 `DynW8` (`W8A8` per-channel signed INT8 weights with dynamic
     /// per-patch activation rescaling, `0.42 GB` for 27-block Qwen4 ViT; M2+).
     DynW8,
+    /// Mixed precision (#3690): `DenseFp16` attention/merger + `DynamicW8A8` MLP.
+    Fp16AttnDynW8Mlp,
+    /// Output-channel-grouped 4-bit Lloyd-Max LUT palettization (`~215 MiB` for
+    /// 27-block Qwen4 ViT; fits under 256 MiB for 5-bucket `aned` caching; M1-M6).
+    Lut4,
+    /// Mixed precision (#3690): `DenseFp16` attention/merger + 4-bit LUT MLP.
+    Fp16AttnLut4Mlp,
 }
 
 /// Self-attention tiling strategy baked into the multifunction vision program.

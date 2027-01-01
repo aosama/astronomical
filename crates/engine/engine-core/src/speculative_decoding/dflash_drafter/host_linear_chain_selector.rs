@@ -1,11 +1,10 @@
-//! Host-side linear causal-chain DFlash2 candidate selector.
+//! Host-side linear-chain and lazy best-first DFlash2 candidate selector.
 //!
-//! When a target verifies a linear causal chain (`children_per_node == 1`, such
-//! as Qwen 4 / sparse MoE), only one parent token is ever expanded at each slot.
-//! Scoring `K = 16` candidates against that single parent takes ~15 µs on the
-//! host CPU using host-resident Q8 codebooks (`HostQ8Codebook`), eliminating
+//! Scoring `K = 16` candidates against each expanded parent takes ~15–25 µs on
+//! the host CPU using host-resident Q8 codebooks (`HostQ8Codebook`), eliminating
 //! both the GPU `K x K` bilinear lattice kernel launch and ~135 MiB of wired
-//! MLX GPU active memory for the two 248K codebooks.
+//! MLX GPU active memory for the two 248K codebooks on both linear chains and
+//! compact branching trees (`node_budget <= 7`, issue #3778).
 
 #[cfg(feature = "direct-mlx")]
 use mlx_bridge::{MlxArray, MlxDtype};
@@ -14,17 +13,20 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 #[cfg(feature = "direct-mlx")]
 use super::draft_lattice::SlotCandidates;
-use super::draft_tree::{DraftTree, DraftTreeOptions, KeyedNoise};
+use super::draft_tree::{
+    DraftTree, DraftTreeOptions, FrontierNode, KeyedNoise, best_candidates, best_frontier_index,
+};
 #[cfg(feature = "direct-mlx")]
 use super::drafter_weights::CandidateSelectorWeights;
 use super::selector_codebook::HostQ8Codebook;
 
 /// Evaluates `candidates` and the small `[slots, rank]` selector projection on
-/// the GPU in one sync, then selects the linear causal chain on the host using
-/// `weights`' host-resident Q8 codebooks.
+/// the GPU in one sync, then runs host-side linear-chain (`children == 1`) or
+/// lazy best-first (`children > 1`) selection using `weights`' host-resident Q8
+/// codebooks.
 #[cfg(feature = "direct-mlx")]
 #[allow(clippy::too_many_arguments)]
-pub fn select_host_linear_chain_from_candidates(
+pub fn select_host_best_first_tree_from_candidates(
     runtime: &MlxRuntime,
     weights: &CandidateSelectorWeights,
     proposal_hidden_rows: &MlxArray,
@@ -39,7 +41,7 @@ pub fn select_host_linear_chain_from_candidates(
         weights.successor_codebook.as_host_q8(),
     ) else {
         return Err(MlxRuntimeError::RuntimeOperation {
-            operation: "host linear-chain candidate selection",
+            operation: "host best-first candidate selection",
             description: "candidate selector codebooks are not host-resident Q8".to_owned(),
         });
     };
@@ -56,7 +58,7 @@ pub fn select_host_linear_chain_from_candidates(
     let candidate_ids = candidates.token_ids.to_vec_u32()?;
     let unary_scores = candidates.logits.to_vec_f32()?;
     let projected_values = projected_f32.to_vec_f32()?;
-    Ok(select_host_linear_chain(
+    Ok(select_host_best_first_tree(
         predecessor,
         successor,
         &HostLinearChainInputs {
@@ -72,6 +74,33 @@ pub fn select_host_linear_chain_from_candidates(
         options,
         keyed_noise,
     ))
+}
+
+/// Evaluates `candidates` and the small `[slots, rank]` selector projection on
+/// the GPU in one sync, then selects the linear causal chain on the host using
+/// `weights`' host-resident Q8 codebooks.
+#[cfg(feature = "direct-mlx")]
+#[allow(clippy::too_many_arguments)]
+pub fn select_host_linear_chain_from_candidates(
+    runtime: &MlxRuntime,
+    weights: &CandidateSelectorWeights,
+    proposal_hidden_rows: &MlxArray,
+    candidates: SlotCandidates,
+    anchor_token_id: u32,
+    anchor_position: u64,
+    options: &DraftTreeOptions,
+    keyed_noise: Option<&dyn KeyedNoise>,
+) -> Result<DraftTree, MlxRuntimeError> {
+    select_host_best_first_tree_from_candidates(
+        runtime,
+        weights,
+        proposal_hidden_rows,
+        candidates,
+        anchor_token_id,
+        anchor_position,
+        options,
+        keyed_noise,
+    )
 }
 
 /// Host-resident tensors read back from the GPU for one linear-chain round.
@@ -185,9 +214,104 @@ fn score_linear_slot(
     best_index
 }
 
+/// Pure host-side lazy best-first tree search matching `best_first_draft_tree`
+/// bit-for-bit for any `children_per_node` (`1..=16`) while evaluating edge
+/// products only for the `<= node_budget` parents actually expanded (#3778).
+#[must_use]
+pub fn select_host_best_first_tree(
+    predecessor: &HostQ8Codebook,
+    successor: &HostQ8Codebook,
+    inputs: &HostLinearChainInputs<'_>,
+    options: &DraftTreeOptions,
+    keyed_noise: Option<&dyn KeyedNoise>,
+) -> DraftTree {
+    if options.is_linear_chain() {
+        return select_host_linear_chain(predecessor, successor, inputs, options, keyed_noise);
+    }
+    let mut tree = DraftTree::default();
+    if options.node_budget == 0 || inputs.depth == 0 || inputs.candidate_count == 0 {
+        return tree;
+    }
+    let temperature = match keyed_noise {
+        Some(_) => options.sampling_temperature.max(1e-6),
+        None => 1.0,
+    };
+    let mut weighted_parent = vec![0.0_f32; inputs.rank];
+    let mut slot_scores = Vec::with_capacity(inputs.candidate_count);
+    let mut frontier: Vec<FrontierNode> = Vec::with_capacity(options.node_budget * 4);
+    let mut expand = |point: (Option<usize>, u32, usize, f64), frontier: &mut Vec<FrontierNode>| {
+        expand_host_frontier(
+            predecessor,
+            successor,
+            inputs,
+            options,
+            keyed_noise,
+            temperature,
+            point,
+            &mut weighted_parent,
+            &mut slot_scores,
+            frontier,
+        );
+    };
+    expand((None, inputs.anchor_token_id, 0, 0.0), &mut frontier);
+    while !frontier.is_empty() && tree.token_ids.len() < options.node_budget {
+        let chosen = frontier.swap_remove(best_frontier_index(&frontier));
+        let chosen_index = tree.push_frontier_node(chosen);
+        if chosen.depth + 1 < inputs.depth && tree.token_ids.len() < options.node_budget {
+            expand(
+                (
+                    Some(chosen_index),
+                    chosen.token_id,
+                    chosen.depth + 1,
+                    chosen.path_score,
+                ),
+                &mut frontier,
+            );
+        }
+    }
+    tree
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_host_frontier(
+    predecessor: &HostQ8Codebook,
+    successor: &HostQ8Codebook,
+    inputs: &HostLinearChainInputs<'_>,
+    options: &DraftTreeOptions,
+    keyed_noise: Option<&dyn KeyedNoise>,
+    temperature: f64,
+    (parent_index, parent_token_id, depth, parent_path_score): (Option<usize>, u32, usize, f64),
+    weighted_parent: &mut [f32],
+    slot_scores: &mut Vec<f64>,
+    frontier: &mut Vec<FrontierNode>,
+) {
+    let projected_row = &inputs.projected[depth * inputs.rank..(depth + 1) * inputs.rank];
+    predecessor.fill_weighted_row(parent_token_id, projected_row, weighted_parent);
+    let _ = score_linear_slot(
+        successor,
+        weighted_parent,
+        inputs,
+        depth,
+        options,
+        keyed_noise,
+        temperature,
+        slot_scores,
+    );
+    let row_start = depth * inputs.candidate_count;
+    for candidate_index in best_candidates(slot_scores, options.children_per_node) {
+        frontier.push(FrontierNode {
+            path_score: parent_path_score + slot_scores[candidate_index],
+            parent_index,
+            candidate_index,
+            token_id: inputs.candidate_ids[row_start + candidate_index],
+            depth,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{HostLinearChainInputs, select_host_linear_chain};
+    use super::{HostLinearChainInputs, select_host_best_first_tree, select_host_linear_chain};
     use crate::speculative_decoding::dflash_drafter::draft_tree::{
         DraftLattice, DraftTreeOptions, KeyedNoise, best_first_draft_tree,
     };
@@ -267,6 +391,30 @@ mod tests {
         }
     }
 
+    fn assert_matches_best_first(
+        predecessor: &HostQ8Codebook,
+        successor: &HostQ8Codebook,
+        inputs: &HostLinearChainInputs<'_>,
+        lattice: &DraftLattice,
+        options: &DraftTreeOptions,
+    ) {
+        for noise in [None, Some(&FixedNoise as &dyn KeyedNoise)] {
+            let expected = best_first_draft_tree(lattice, inputs.anchor_position, options, noise);
+            let actual =
+                select_host_best_first_tree(predecessor, successor, inputs, options, noise);
+            assert_eq!(actual.token_ids, expected.token_ids);
+            assert_eq!(actual.parent_indices, expected.parent_indices);
+            assert_eq!(actual.depths, expected.depths);
+            for (lhs, rhs) in actual
+                .reach_probabilities
+                .iter()
+                .zip(expected.reach_probabilities.iter())
+            {
+                assert!((lhs - rhs).abs() < 1e-6, "reach mismatch: {lhs} vs {rhs}");
+            }
+        }
+    }
+
     #[test]
     fn should_match_best_first_draft_tree_on_linear_chains_with_and_without_noise() {
         let (vocab, rank, depth, k) = (32, 64, 4, 4);
@@ -297,22 +445,7 @@ mod tests {
             ..DraftTreeOptions::linear_causal_chain(depth)
         };
 
-        // Positive: greedy and noisy runs match best_first_draft_tree identically.
-        for noise in [None, Some(&FixedNoise as &dyn KeyedNoise)] {
-            let expected = best_first_draft_tree(&lattice, 100, &options, noise);
-            let actual =
-                select_host_linear_chain(&predecessor, &successor, &inputs, &options, noise);
-            assert_eq!(actual.token_ids, expected.token_ids);
-            assert_eq!(actual.parent_indices, expected.parent_indices);
-            assert_eq!(actual.depths, expected.depths);
-            for (lhs, rhs) in actual
-                .reach_probabilities
-                .iter()
-                .zip(expected.reach_probabilities.iter())
-            {
-                assert!((lhs - rhs).abs() < 1e-6, "reach mismatch: {lhs} vs {rhs}");
-            }
-        }
+        assert_matches_best_first(&predecessor, &successor, &inputs, &lattice, &options);
 
         // Boundary / negative: zero node budget and out-of-range anchor token.
         let empty = select_host_linear_chain(
@@ -333,5 +466,41 @@ mod tests {
         assert_eq!(oob_tree.token_ids.len(), depth);
         assert!(HostQ8Codebook::from_parts(vec![], vec![], vec![], 0, 64).is_none());
         assert!(HostQ8Codebook::from_parts(vec![0; 16], vec![1.0], vec![0.0], 1, 60).is_none());
+    }
+
+    #[test]
+    fn should_match_best_first_draft_tree_on_branching_trees_with_and_without_noise() {
+        let (vocab, rank, depth, k) = (32, 64, 7, 6);
+        let predecessor = synthetic_codebook(vocab, rank, 11);
+        let successor = synthetic_codebook(vocab, rank, 29);
+        let candidate_ids: Vec<u32> = (0..(depth * k))
+            .map(|index| ((index * 7 + 3) % vocab) as u32)
+            .collect();
+        let unary_scores: Vec<f32> = (0..(depth * k))
+            .map(|index| 1.5 - 0.12 * (index % k) as f32)
+            .collect();
+        let projected: Vec<f32> = (0..(depth * rank))
+            .map(|index| 0.04 * ((index % 9) as f32 - 4.0))
+            .collect();
+        let inputs = HostLinearChainInputs {
+            depth,
+            candidate_count: k,
+            rank,
+            candidate_ids: &candidate_ids,
+            unary_scores: &unary_scores,
+            projected: &projected,
+            anchor_token_id: 5,
+            anchor_position: 256,
+        };
+        let lattice = reference_lattice_from_codebooks(&predecessor, &successor, &inputs);
+
+        for children_per_node in [2_usize, 3_usize, 16_usize] {
+            let options = DraftTreeOptions {
+                children_per_node,
+                sampling_temperature: 1.0,
+                ..DraftTreeOptions::dense_branching_tree_with_budget(7)
+            };
+            assert_matches_best_first(&predecessor, &successor, &inputs, &lattice, &options);
+        }
     }
 }

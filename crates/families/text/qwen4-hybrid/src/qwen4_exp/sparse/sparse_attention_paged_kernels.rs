@@ -3,16 +3,13 @@
 
 use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel};
 use model_primitives::metal_kernel_declaration::declare_metal_kernel;
-use model_primitives::metal_kernel_template::{
-    dtype as dtype_template_argument, integer as integer_template_argument,
-};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::metal_kernels::ASTRO_FAMILY_QWEN4_HYBRID_SPARSE_BLOCK_SDPA_PAGED;
 
 use super::sparse_attention_kernels::{
     CommonSdpaGeometry, SIMD_WIDTH, SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS, ensure_uint32,
-    split_k_for_kept_blocks, split_k_grid, split_k_partial_output_specs,
+    launch_split_k_sparse_sdpa_partials, split_k_for_kept_blocks,
 };
 
 /// Sentinel slot ID written into `kept_physical_slots` for an entry that must
@@ -77,8 +74,8 @@ impl SparseAttentionPagedKernel {
         };
         let kept_u32 = ensure_uint32(runtime, inputs.kept_physical_slots)?;
         let scale_scalar = runtime.array_from_f32(&[inputs.attention_scale], &[])?;
-        let common = &geometry.common;
-        let partials = runtime.apply_metal_kernel(
+        let partial_triplet = launch_split_k_sparse_sdpa_partials(
+            runtime,
             &self.sparse_block_sdpa_paged,
             &[
                 inputs.queries,
@@ -91,25 +88,10 @@ impl SparseAttentionPagedKernel {
                 inputs.tail_offsets,
                 &scale_scalar,
             ],
-            &split_k_partial_output_specs(common, geometry.split_k),
-            split_k_grid(common, geometry.split_k),
-            [SIMD_WIDTH, common.gqa_ratio, 1],
-            &[
-                dtype_template_argument("T", MlxDtype::BFloat16),
-                integer_template_argument("GQA_RATIO", common.gqa_ratio),
-                integer_template_argument("D", common.head_dimension),
-                integer_template_argument("COMPRESS", geometry.compress_ratio),
-                integer_template_argument("SPLIT_K", geometry.split_k),
-            ],
+            &geometry.common,
+            geometry.compress_ratio,
+            geometry.split_k,
         )?;
-        let partial_triplet: [MlxArray; 3] =
-            partials
-                .try_into()
-                .map_err(|_| MlxRuntimeError::RuntimeOperation {
-                    operation: "launch paged sparse block SDPA partials",
-                    description: "expected 3 partial outputs from sparse_block_sdpa_paged"
-                        .to_owned(),
-                })?;
         Ok(Some((partial_triplet, geometry)))
     }
 }

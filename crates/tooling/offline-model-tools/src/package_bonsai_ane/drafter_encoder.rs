@@ -53,6 +53,19 @@ pub(crate) struct SourceDrafterConfig {
 }
 
 impl SourceDrafterConfig {
+    /// Reads Speculators-format DFlash2 `config.json` (`transformer_layer_config`
+    /// and `aux_hidden_state_layer_ids`, e.g. Qwen4-35B-A3B) (#3783).
+    pub(crate) fn read_standalone(drafter_dir: &Path) -> Result<Self, String> {
+        let raw = fs::read(drafter_dir.join("config.json"))
+            .map_err(|err| format!("failed to read drafter config.json: {err}"))?;
+        let root: Value = serde_json::from_slice(&raw)
+            .map_err(|err| format!("failed to parse drafter config.json: {err}"))?;
+        if root["transformer_layer_config"].is_object() {
+            return parse_speculators_drafter_config(&root);
+        }
+        Err("standalone drafter config.json requires transformer_layer_config".to_owned())
+    }
+
     pub(crate) fn read(
         drafter_dir: &Path,
         target_config: &SourceModelConfig,
@@ -80,35 +93,16 @@ impl SourceDrafterConfig {
             return Err("drafter target_layer_ids contains out-of-range layer index".to_owned());
         }
         let layer_attention = parse_drafter_layer_attention(&root)?;
-        let sliding_window = root["sliding_window"].as_u64().unwrap_or(2048) as usize;
-        let selector_rank = dflash["selector_rank"].as_u64().map(|v| v as usize);
-        let selector_top_k = dflash["selector_top_k"].as_u64().unwrap_or(16) as usize;
-        let rope_theta = root["rope_parameters"]["rope_theta"]
-            .as_f64()
-            .or_else(|| root["rope_theta"].as_f64())
-            .unwrap_or(10_000_000.0) as f32;
-        Ok(Self {
-            block_size: read_u64(dflash, "block_size")? as usize,
-            mask_token_id: read_u64(dflash, "mask_token_id")? as u32,
-            hidden_channels,
-            intermediate_channels: read_u64(&root, "intermediate_size")? as usize,
-            attention_heads: read_u64(&root, "num_attention_heads")? as usize,
-            key_value_heads: read_u64(&root, "num_key_value_heads")? as usize,
-            head_dimension: read_u64(&root, "head_dim")? as usize,
-            vocabulary_size: root["vocab_size"]
+        build_source_drafter_config(
+            &root,
+            dflash,
+            target_layer_ids,
+            layer_attention,
+            root["vocab_size"]
                 .as_u64()
                 .map_or(target_config.vocabulary_size, |v| v as usize),
-            sliding_window,
-            layer_attention,
-            block_is_causal: root["is_causal"].as_bool().unwrap_or(false),
-            conv_kernel_size: dflash["conv_kernel_size"].as_u64().unwrap_or(2) as usize,
-            conv_group_size: dflash["conv_group_size"].as_u64().unwrap_or(16) as usize,
-            selector_rank,
-            selector_top_k,
-            target_layer_ids,
-            rms_norm_epsilon: root["rms_norm_eps"].as_f64().unwrap_or(1.0e-6) as f32,
-            rope_theta,
-        })
+            root["is_causal"].as_bool().unwrap_or(false),
+        )
     }
 
     pub(crate) fn kv_slot_count(&self) -> usize {
@@ -251,7 +245,7 @@ pub(crate) fn verify_drafter_placement(
     Ok(())
 }
 
-fn read_drafter_package_weights(
+pub(crate) fn read_drafter_package_weights(
     checkpoint: &mut SourceCheckpoint,
     config: &SourceDrafterConfig,
     shape: &DFlashDrafterShape,
@@ -372,7 +366,7 @@ fn read_drafter_conv(
     })
 }
 
-fn package_selector_codebooks(
+pub(crate) fn package_selector_codebooks(
     checkpoint: &mut SourceCheckpoint,
     vocabulary_size: usize,
     rank: usize,
@@ -446,4 +440,58 @@ fn read_usize_array(object: &Value, field: &str) -> Result<Vec<usize>, String> {
         out.push(val as usize);
     }
     Ok(out)
+}
+
+fn parse_speculators_drafter_config(root: &Value) -> Result<SourceDrafterConfig, String> {
+    let layer_cfg = &root["transformer_layer_config"];
+    let target_layer_ids = read_usize_array(root, "aux_hidden_state_layer_ids")?;
+    let layer_attention = parse_drafter_layer_attention(layer_cfg)?;
+    let vocabulary_size = root["draft_vocab_size"]
+        .as_u64()
+        .or_else(|| layer_cfg["vocab_size"].as_u64())
+        .ok_or_else(|| "drafter config.json missing draft_vocab_size/vocab_size".to_owned())?
+        as usize;
+    let block_is_causal = !root["sliding_window_non_causal"].as_bool().unwrap_or(true);
+    build_source_drafter_config(
+        layer_cfg,
+        root,
+        target_layer_ids,
+        layer_attention,
+        vocabulary_size,
+        block_is_causal,
+    )
+}
+
+fn build_source_drafter_config(
+    layer_cfg: &Value,
+    dflash_cfg: &Value,
+    target_layer_ids: Vec<usize>,
+    layer_attention: Vec<BonsaiAneDrafterAttentionKind>,
+    vocabulary_size: usize,
+    block_is_causal: bool,
+) -> Result<SourceDrafterConfig, String> {
+    let rope_theta = layer_cfg["rope_parameters"]["rope_theta"]
+        .as_f64()
+        .or_else(|| layer_cfg["rope_theta"].as_f64())
+        .unwrap_or(10_000_000.0) as f32;
+    Ok(SourceDrafterConfig {
+        block_size: read_u64(dflash_cfg, "block_size")? as usize,
+        mask_token_id: read_u64(dflash_cfg, "mask_token_id")? as u32,
+        hidden_channels: read_u64(layer_cfg, "hidden_size")? as usize,
+        intermediate_channels: read_u64(layer_cfg, "intermediate_size")? as usize,
+        attention_heads: read_u64(layer_cfg, "num_attention_heads")? as usize,
+        key_value_heads: read_u64(layer_cfg, "num_key_value_heads")? as usize,
+        head_dimension: read_u64(layer_cfg, "head_dim")? as usize,
+        vocabulary_size,
+        sliding_window: layer_cfg["sliding_window"].as_u64().unwrap_or(2048) as usize,
+        layer_attention,
+        block_is_causal,
+        conv_kernel_size: dflash_cfg["conv_kernel_size"].as_u64().unwrap_or(2) as usize,
+        conv_group_size: dflash_cfg["conv_group_size"].as_u64().unwrap_or(16) as usize,
+        selector_rank: dflash_cfg["selector_rank"].as_u64().map(|v| v as usize),
+        selector_top_k: dflash_cfg["selector_top_k"].as_u64().unwrap_or(16) as usize,
+        target_layer_ids,
+        rms_norm_epsilon: layer_cfg["rms_norm_eps"].as_f64().unwrap_or(1.0e-6) as f32,
+        rope_theta,
+    })
 }

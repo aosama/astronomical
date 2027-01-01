@@ -17,7 +17,9 @@ use super::mil_graph_operations::{BinaryOperation, GeluMode};
 use super::mil_multi_function::{MilMultiFunctionProgram, MultiFunctionInterfaces};
 use super::package_layout::MlProgramPackageContents;
 use super::vision_tower_attention::{VisionAttentionTiling, attend_vision_heads};
-use super::vision_tower_projection::{VisionTowerBuildOptions, append_vision_affine_projection};
+use super::vision_tower_projection::{
+    VisionProjectionRole, VisionTowerBuildOptions, append_vision_affine_projection,
+};
 use crate::graph_interface::{GraphFeature, GraphInterface, GraphInterfaceError};
 
 pub const VISION_PATCH_INPUTS_NAME: &str = "patch_inputs";
@@ -325,6 +327,7 @@ fn build_vision_bucket_graph(
         shape.hidden_channels,
         shape.patch_input_channels,
         options.projection_encoding,
+        VisionProjectionRole::PatchEmbed,
         options.contraction_part_width,
     )?;
     let mut hidden_states = graph.binary(
@@ -406,6 +409,7 @@ fn append_vision_block(
         shape.intermediate_channels,
         shape.hidden_channels,
         options.projection_encoding,
+        VisionProjectionRole::Mlp,
         options.contraction_part_width,
     )?;
     let mlp_activated = graph.gelu(&mlp_hidden, GeluMode::TanhApproximation)?;
@@ -416,6 +420,7 @@ fn append_vision_block(
         shape.hidden_channels,
         shape.intermediate_channels,
         options.projection_encoding,
+        VisionProjectionRole::Mlp,
         options.contraction_part_width,
     )?;
     Ok(graph.binary(BinaryOperation::Add, &post_attention, &mlp_output)?)
@@ -442,6 +447,7 @@ fn append_vision_attention(
         shape.hidden_channels * 3,
         shape.hidden_channels,
         options.projection_encoding,
+        VisionProjectionRole::Attention,
         options.contraction_part_width,
     )?;
     let qkv_parts = graph.split(&qkv_projected, 1, 3)?;
@@ -475,6 +481,7 @@ fn append_vision_attention(
         shape.hidden_channels,
         shape.hidden_channels,
         options.projection_encoding,
+        VisionProjectionRole::Attention,
         options.contraction_part_width,
     )
 }
@@ -532,6 +539,7 @@ fn append_patch_merger(
         merger_input_channels,
         merger_input_channels,
         options.projection_encoding,
+        VisionProjectionRole::Merger,
         options.contraction_part_width,
     )?;
     let merger_activated = graph.gelu(&merger_hidden, GeluMode::Exact)?;
@@ -542,6 +550,7 @@ fn append_patch_merger(
         shape.output_channels,
         merger_input_channels,
         options.projection_encoding,
+        VisionProjectionRole::Merger,
         options.contraction_part_width,
     )
 }

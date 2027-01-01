@@ -127,6 +127,22 @@ impl DraftTreeOptions {
         }
     }
 
+    /// Compact branching-tree selector settings for resident sparse MoE targets
+    /// (`children_per_node = 3`, default `node_budget = 7` -> 8 verify rows, #3778),
+    /// paired with `collapse_to_linear_chain_if_nearly_single_path` so confident
+    /// rounds stay linear while uncertain rounds hedge with siblings.
+    #[must_use]
+    pub const fn moe_branching_tree(node_budget: usize) -> Self {
+        Self {
+            node_budget,
+            children_per_node: 3,
+            score_temperature: DENSE_BRANCHING_TREE_SCORE_TEMPERATURE,
+            edge_weight: DENSE_BRANCHING_TREE_EDGE_WEIGHT,
+            noise_weight: DENSE_BRANCHING_TREE_NOISE_WEIGHT,
+            sampling_temperature: 1.0,
+        }
+    }
+
     /// Converts these options to the linear causal-chain search profile while
     /// preserving the current `node_budget` and `sampling_temperature`.
     #[must_use]
@@ -431,16 +447,26 @@ impl DraftTree {
         self.depths = depths;
         self.reach_probabilities = reach_probabilities;
     }
+
+    pub(super) fn push_frontier_node(&mut self, chosen: FrontierNode) -> usize {
+        let chosen_index = self.token_ids.len();
+        self.token_ids.push(chosen.token_id);
+        self.parent_indices.push(chosen.parent_index);
+        self.depths.push(chosen.depth);
+        self.reach_probabilities
+            .push(chosen.path_score.exp().clamp(0.0, 1.0) as f32);
+        chosen_index
+    }
 }
 
 /// A candidate waiting on the search frontier.
 #[derive(Debug, Clone, Copy)]
-struct FrontierNode {
-    path_score: f64,
-    parent_index: Option<usize>,
-    candidate_index: usize,
-    token_id: u32,
-    depth: usize,
+pub(super) struct FrontierNode {
+    pub(super) path_score: f64,
+    pub(super) parent_index: Option<usize>,
+    pub(super) candidate_index: usize,
+    pub(super) token_id: u32,
+    pub(super) depth: usize,
 }
 
 /// Where the next slot's candidates hang: under the anchor or a chosen node.
@@ -484,12 +510,7 @@ pub fn best_first_draft_tree(
     );
     while !frontier.is_empty() && tree.token_ids.len() < options.node_budget {
         let chosen = frontier.swap_remove(best_frontier_index(&frontier));
-        let chosen_index = tree.token_ids.len();
-        tree.token_ids.push(chosen.token_id);
-        tree.parent_indices.push(chosen.parent_index);
-        tree.depths.push(chosen.depth);
-        tree.reach_probabilities
-            .push(chosen.path_score.exp().clamp(0.0, 1.0) as f32);
+        let chosen_index = tree.push_frontier_node(chosen);
         if chosen.depth + 1 < lattice.depth {
             scorer.expand(
                 ExpansionPoint {
@@ -507,7 +528,7 @@ pub fn best_first_draft_tree(
 
 /// The best frontier node: highest path score, ties to the earlier parent
 /// (the anchor first), then the lower token id, as TensorFold orders them.
-fn best_frontier_index(frontier: &[FrontierNode]) -> usize {
+pub(super) fn best_frontier_index(frontier: &[FrontierNode]) -> usize {
     let mut best_index = 0;
     for (candidate_index, candidate) in frontier.iter().enumerate().skip(1) {
         if ranks_before(candidate, &frontier[best_index]) {
@@ -538,7 +559,7 @@ fn parent_order(node: &FrontierNode) -> i64 {
 
 /// The indices of the `count` highest scores, best first, ties to the lower
 /// index. A slot holds 16 candidates, so a selection pass per pick is cheap.
-fn best_candidates(slot_scores: &[f64], count: usize) -> Vec<usize> {
+pub(super) fn best_candidates(slot_scores: &[f64], count: usize) -> Vec<usize> {
     let mut is_taken = vec![false; slot_scores.len()];
     let mut picked = Vec::with_capacity(count.min(slot_scores.len()));
     while picked.len() < count.min(slot_scores.len()) {

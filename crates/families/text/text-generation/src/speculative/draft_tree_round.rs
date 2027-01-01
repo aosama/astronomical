@@ -421,13 +421,12 @@ fn drafted_tree_rows<Target: DraftRoundModel>(
         &block_ids,
         &pending_tap_rows,
     )?;
-    if tree_options.is_linear_chain()
-        && let Some(selector_weights) = context
-            .draft_runtime
-            .drafter_weights
-            .candidate_selector
-            .as_ref()
-            .filter(|selector| selector.uses_host_codebooks())
+    if let Some(selector_weights) = context
+        .draft_runtime
+        .drafter_weights
+        .candidate_selector
+        .as_ref()
+        .filter(|selector| selector.uses_host_codebooks())
     {
         return select_host_linear_chain_rows(
             context.model,
