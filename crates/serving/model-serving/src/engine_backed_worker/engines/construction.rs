@@ -72,6 +72,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             engine_placement,
             parallel_slots_status: None,
             is_neural_engine_preparation_running: false,
+            is_neural_engine_vision_prewarm_running: false,
             has_request_run_since_settling: false,
             agx_residency_keep_alive:
                 crate::engine_backed_worker::agx_residency_keep_alive::AgxResidencyKeepAliveState::default(),

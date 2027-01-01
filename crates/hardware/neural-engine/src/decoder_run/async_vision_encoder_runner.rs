@@ -11,7 +11,7 @@
 //! and guaranteed drain-on-drop cleanup.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -25,6 +25,10 @@ type VisionRunnerTask = Box<dyn FnOnce(&mut VisionEncoderRunner) + Send>;
 /// a background vision task exits `predict()` (or aborts on cancellation /
 /// error), before the completion channel unblocks (#3793, #3794).
 pub type AsyncVisionWorkerExitHook = Box<dyn FnOnce(Option<&AsyncVisionEncodeOutcome>) + Send>;
+
+/// Hook invoked on the `"ane-vision-encoder"` worker thread immediately after
+/// a non-blocking bucket prewarm finishes loading (or fails) (#3799).
+pub type AsyncVisionBucketLoadExitHook = Box<dyn FnOnce(Result<bool, &DecoderRunError>) + Send>;
 
 enum VisionWorkerCommand {
     Run(VisionRunnerTask),
@@ -51,6 +55,28 @@ struct AsyncVisionLiveState {
     loaded_bucket_count: AtomicU32,
     active_bucket_patches: AtomicU32,
     active_is_loading_bucket: AtomicBool,
+    queued_or_active_tasks: AtomicUsize,
+}
+
+struct QueuedWorkerTaskGuard {
+    live_state: Arc<AsyncVisionLiveState>,
+}
+
+impl QueuedWorkerTaskGuard {
+    fn enter(live_state: Arc<AsyncVisionLiveState>) -> Self {
+        live_state
+            .queued_or_active_tasks
+            .fetch_add(1, Ordering::AcqRel);
+        Self { live_state }
+    }
+}
+
+impl Drop for QueuedWorkerTaskGuard {
+    fn drop(&mut self) {
+        self.live_state
+            .queued_or_active_tasks
+            .fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl AsyncVisionLiveState {
@@ -120,6 +146,31 @@ impl Drop for WorkerExitHookGuard {
     fn drop(&mut self) {
         if let Some(hook) = self.hook.take() {
             hook(None);
+        }
+    }
+}
+
+struct BucketLoadExitHookGuard {
+    hook: Option<AsyncVisionBucketLoadExitHook>,
+}
+
+impl BucketLoadExitHookGuard {
+    fn new(hook: Option<AsyncVisionBucketLoadExitHook>) -> Self {
+        Self { hook }
+    }
+
+    fn run(&mut self, outcome: Result<bool, &DecoderRunError>) {
+        if let Some(hook) = self.hook.take() {
+            hook(outcome);
+        }
+    }
+}
+
+impl Drop for BucketLoadExitHookGuard {
+    fn drop(&mut self) {
+        if let Some(hook) = self.hook.take() {
+            let aborted = DecoderRunError::Vision("background ANE bucket load aborted".to_owned());
+            hook(Err(&aborted));
         }
     }
 }
@@ -252,9 +303,11 @@ impl AsyncVisionEncoderRunner {
         let is_ready = Arc::new(AtomicBool::new(false));
         let worker_ready = Arc::clone(&is_ready);
         let live_state = Arc::clone(&self.live_state);
+        let queued_task_guard = QueuedWorkerTaskGuard::enter(Arc::clone(&self.live_state));
         let mut exit_hook_guard = WorkerExitHookGuard::new(on_worker_exit);
 
         self.send_task(Box::new(move |runner: &mut VisionEncoderRunner| {
+            let _queued_task_guard = queued_task_guard;
             let outcome = if cancel_token
                 .as_ref()
                 .is_some_and(|flag| flag.load(Ordering::Acquire))
@@ -301,6 +354,44 @@ impl AsyncVisionEncoderRunner {
             return false;
         }
         (self.live_state.loaded_bucket_mask.load(Ordering::Acquire) & (1_u64 << slot_index)) != 0
+    }
+
+    /// Lock-free check returning `true` while any encode or bucket-prewarm task
+    /// is queued or running on the `"ane-vision-encoder"` worker thread (#3799).
+    #[must_use]
+    pub fn is_worker_busy(&self) -> bool {
+        self.live_state
+            .queued_or_active_tasks
+            .load(Ordering::Acquire)
+            > 0
+    }
+
+    /// Submits a non-blocking Core ML bucket load on `"ane-vision-encoder"` so
+    /// idle prewarming never stalls the caller thread, invoking `on_worker_exit`
+    /// on the worker thread immediately once loading finishes or fails (#3799).
+    pub fn submit_load_bucket_with_hook(
+        &self,
+        bucket_patches: usize,
+        on_worker_exit: Option<AsyncVisionBucketLoadExitHook>,
+    ) -> Result<(), DecoderRunError> {
+        let live_state = Arc::clone(&self.live_state);
+        let queued_task_guard = QueuedWorkerTaskGuard::enter(Arc::clone(&self.live_state));
+        let mut exit_hook_guard = BucketLoadExitHookGuard::new(on_worker_exit);
+        self.send_task(Box::new(move |runner: &mut VisionEncoderRunner| {
+            let _queued_task_guard = queued_task_guard;
+            let load_outcome = {
+                let needs_load = !runner.is_bucket_loaded(bucket_patches);
+                let _active_guard =
+                    ActiveWorkerBucketGuard::enter(&live_state, bucket_patches, needs_load);
+                let result = runner.load_bucket(bucket_patches);
+                live_state.sync_from_runner(runner);
+                result
+            };
+            match &load_outcome {
+                Ok(was_cold) => exit_hook_guard.run(Ok(*was_cold)),
+                Err(error) => exit_hook_guard.run(Err(error)),
+            }
+        }))
     }
 
     /// Lock-free snapshot of `(active_bucket_patches, is_loading_bucket)` when

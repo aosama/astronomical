@@ -133,6 +133,7 @@ fn should_attach_ngram_database_progress_with_determinate_and_indeterminate_step
             started_at: tokio::time::Instant::now(),
             completed_percent: Some(65),
         },
+        0,
     );
     assert_eq!(determinate_json["progress"]["phase"], "ngram_database");
     assert_eq!(determinate_json["progress"]["completed_steps"], 65);
@@ -157,6 +158,7 @@ fn should_attach_ngram_database_progress_with_determinate_and_indeterminate_step
             started_at: tokio::time::Instant::now(),
             completed_percent: None,
         },
+        0,
     );
     assert_eq!(indeterminate_json["progress"]["phase"], "ngram_database");
     assert_eq!(indeterminate_json["progress"]["completed_steps"], 0);
@@ -195,6 +197,7 @@ fn should_attach_prompt_preparation_progress_for_restore_vision_and_setup_stages
                 phase_started_at: tokio::time::Instant::now(),
                 elapsed_millis: 1_250,
             },
+            0,
         );
         assert_eq!(status_json["progress"]["phase"], expected_phase);
         assert_eq!(status_json["progress"]["completed_steps"], completed);
@@ -205,4 +208,35 @@ fn should_attach_prompt_preparation_progress_for_restore_vision_and_setup_stages
                 .is_some_and(|elapsed| elapsed >= 1_250)
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_exclude_mid_prefill_vision_compile_pause_while_respecting_worker_elapsed_floor() {
+    let phase_started_at = tokio::time::Instant::now();
+    tokio::time::advance(Duration::from_millis(15_300)).await;
+
+    let prefill = crate::ActiveRequestProgress::Prefill {
+        prompt_processing_phase: ipc_protocol::WorkerPromptProcessingPhase::Target,
+        processed_tokens: 2_262,
+        total_tokens: 2_899,
+        phase_started_at,
+        elapsed_millis: 3_500,
+        completed_prefill_chunk_tokens: Some(2_262),
+        prompt_layer_progress: None,
+    };
+
+    // Without pause subtraction: wall clock is 15,300 ms (~147 tok/s).
+    let mut unpaused_json = serde_json::json!({});
+    super::attach_active_request_progress(&mut unpaused_json, prefill.clone(), 0);
+    assert_eq!(unpaused_json["progress"]["elapsed_ms"], 15_300);
+
+    // Excluding 11,789 ms of cold ANE bucket compile restores 3,511 ms (~644 tok/s).
+    let mut paused_json = serde_json::json!({});
+    super::attach_active_request_progress(&mut paused_json, prefill.clone(), 11_789);
+    assert_eq!(paused_json["progress"]["elapsed_ms"], 3_511);
+
+    // Boundary: pause larger than wall-clock never drops below worker elapsed floor.
+    let mut floored_json = serde_json::json!({});
+    super::attach_active_request_progress(&mut floored_json, prefill, 99_000);
+    assert_eq!(floored_json["progress"]["elapsed_ms"], 3_500);
 }

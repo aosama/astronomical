@@ -3,7 +3,7 @@ use ipc_protocol::{NeuralEnginePrefillStatus, RequestId};
 use engine_core::inference_engine::contract::PreparedInferenceRequest;
 use engine_core::inference_engine::{
     EngineGenerationStart, EngineLoadResult, GeneratedToken, GenerationFinalization,
-    InferenceEngine, InferenceEngineError, MlxInferenceExecution,
+    InferenceEngine, InferenceEngineError, MlxInferenceExecution, NeuralEngineVisionPrewarmStep,
 };
 use engine_core::memory::telemetry::MlxMemoryLimitAdjustment;
 use engine_core::mlx_inference_engine::MlxInferenceEngine;
@@ -65,6 +65,12 @@ impl<const PREPARES: bool> MlxInferenceExecution for PreparationReportingExecuti
 
     fn advance_neural_engine_preparation(&mut self) -> Option<NeuralEnginePrefillStatus> {
         Some(NeuralEnginePrefillStatus::Off)
+    }
+
+    fn advance_neural_engine_vision_prewarm(&mut self) -> NeuralEngineVisionPrewarmStep {
+        NeuralEngineVisionPrewarmStep::InProgress {
+            status_update: None,
+        }
     }
 
     fn update_mlx_memory_limit(
@@ -140,4 +146,38 @@ async fn should_report_a_gone_owner_thread_for_an_execution_that_prepares_progra
         matches!(preparation_refusal, InferenceEngineError::Fatal { .. }),
         "{preparation_refusal:?}"
     );
+}
+
+#[tokio::test]
+async fn should_gate_neural_engine_vision_prewarm_by_execution_capability() {
+    let mut preparing_engine =
+        MlxInferenceEngine::new(preparation_reporting_execution::<true>).expect("engine starts");
+    assert_eq!(
+        preparing_engine
+            .advance_neural_engine_vision_prewarm()
+            .await
+            .expect("preparing engine answers"),
+        NeuralEngineVisionPrewarmStep::InProgress {
+            status_update: None,
+        }
+    );
+
+    let mut non_preparing_engine =
+        MlxInferenceEngine::new(execution_whose_owner_thread_dies::<false>).expect("engine starts");
+    assert_eq!(
+        non_preparing_engine
+            .advance_neural_engine_vision_prewarm()
+            .await
+            .expect("non-preparing engine short-circuits without touching owner thread"),
+        NeuralEngineVisionPrewarmStep::DONE
+    );
+
+    let mut dead_preparing_engine =
+        MlxInferenceEngine::new(execution_whose_owner_thread_dies::<true>).expect("engine starts");
+    assert!(matches!(
+        dead_preparing_engine
+            .advance_neural_engine_vision_prewarm()
+            .await,
+        Err(InferenceEngineError::Fatal { .. })
+    ));
 }

@@ -105,11 +105,20 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 // Ensure no co-resident helper survives with stale limits even
                 // if the primary accepted a move below a previously higher floor.
                 self.coresident_audio_helpers.clear();
+                let previous_ceiling_bytes = self.effective_mlx_memory_ceiling_bytes;
                 let mlx_memory_limit_changed_event = self.adopt_runtime_memory_limit_adjustment(
                     mlx_memory_limit_adjustment,
                     configuration_generation,
                     live_limit_plan,
                 );
+                if self.effective_mlx_memory_ceiling_bytes > previous_ceiling_bytes
+                    && matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_)))
+                {
+                    // Re-arm idle ANE vision bucket prewarming after a ceiling
+                    // raise in case Tier-1 memory reclamation previously stood
+                    // it down (#3799).
+                    self.is_neural_engine_vision_prewarm_running = true;
+                }
                 event_writer
                     .send_event(&mlx_memory_limit_changed_event)
                     .await?;

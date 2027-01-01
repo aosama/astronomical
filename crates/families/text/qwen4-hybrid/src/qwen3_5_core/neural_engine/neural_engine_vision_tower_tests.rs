@@ -385,3 +385,93 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
     );
     assert_eq!(settled_after_closed_reporter.active_bucket_patches, None);
 }
+
+#[test]
+#[file_serial]
+fn should_prewarm_unloaded_vision_buckets_non_blocking_and_respect_memory_ceiling_suppression() {
+    use engine_core::inference_engine::NeuralEngineVisionPrewarmStep;
+    use std::time::{Duration, Instant};
+
+    let model_dir = tempfile::tempdir().expect("model tempdir");
+    let cache_dir = tempfile::tempdir().expect("program cache tempdir");
+    let sidecar = create_synthetic_ane_vision_sidecar(model_dir.path(), &[256]);
+    let tower = QwenNeuralEngineVisionTower::new(
+        sidecar,
+        Some(cache_dir.path().to_path_buf()),
+        MlxDtype::BFloat16,
+    );
+
+    // Boundary: Tier-1 memory-ceiling suppression stops idle prewarming before
+    // compiling or loading any bucket.
+    tower.suppress_idle_prewarm_for_memory_ceiling();
+    assert!(matches!(
+        tower.advance_idle_bucket_prewarm(),
+        NeuralEngineVisionPrewarmStep::Complete { .. }
+    ));
+    assert_eq!(tower.loaded_bucket_count(), 0);
+
+    // Positive: re-enabling after ceiling raise compiles off-thread and loads
+    // bucket 256 asynchronously without blocking the caller thread.
+    tower.resume_idle_prewarm_after_memory_ceiling_raise();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut saw_compiling_status = false;
+    let final_status = loop {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for idle ANE vision prewarming"
+        );
+        match tower.advance_idle_bucket_prewarm() {
+            NeuralEngineVisionPrewarmStep::InProgress { status_update } => {
+                if let Some(status) = status_update
+                    && status.state == NeuralEngineVisionState::Compiling
+                {
+                    saw_compiling_status = true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            NeuralEngineVisionPrewarmStep::Complete { status_update } => break status_update,
+        }
+    };
+    assert!(saw_compiling_status);
+    assert_eq!(tower.loaded_bucket_count(), 1);
+    let ready = final_status.expect("final Ready status emitted on completion");
+    assert_eq!(ready.state, NeuralEngineVisionState::Ready);
+    assert_eq!(ready.loaded_bucket_count, 1);
+    assert_eq!(ready.active_bucket_patches, None);
+}
+
+#[test]
+#[file_serial]
+fn should_fail_closed_without_spinning_when_idle_vision_prewarm_package_is_missing() {
+    use engine_core::inference_engine::NeuralEngineVisionPrewarmStep;
+    use std::time::{Duration, Instant};
+
+    let model_dir = tempfile::tempdir().expect("model tempdir");
+    let cache_dir = tempfile::tempdir().expect("program cache tempdir");
+    let sidecar = create_synthetic_ane_vision_sidecar(model_dir.path(), &[256]);
+    // Corrupt the source package after validation so background compile fails.
+    fs::remove_dir_all(model_dir.path().join("vision_tower.mlpackage"))
+        .expect("remove source mlpackage");
+    let tower = QwenNeuralEngineVisionTower::new(
+        sidecar,
+        Some(cache_dir.path().to_path_buf()),
+        MlxDtype::BFloat16,
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "prewarm should fail closed");
+        match tower.advance_idle_bucket_prewarm() {
+            NeuralEngineVisionPrewarmStep::InProgress { .. } => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            NeuralEngineVisionPrewarmStep::Complete { .. } => break,
+        }
+    }
+    // Subsequent calls stay Complete without respawning a failing compiler.
+    assert_eq!(
+        tower.advance_idle_bucket_prewarm(),
+        NeuralEngineVisionPrewarmStep::DONE
+    );
+    assert_eq!(tower.loaded_bucket_count(), 0);
+}

@@ -65,6 +65,33 @@ pub fn publish_activity(
     }
 }
 
+fn is_vision_compiling(
+    neural_engine_vision: Option<&ipc_protocol::NeuralEngineVisionStatus>,
+) -> bool {
+    matches!(
+        neural_engine_vision.map(|status| status.state),
+        Some(ipc_protocol::NeuralEngineVisionState::Compiling)
+    )
+}
+
+fn reset_prefill_vision_compile_pause(snapshot: &mut WorkerHealthSnapshot) {
+    snapshot.prefill_vision_compile_pause_millis = 0;
+    snapshot.prefill_vision_compile_paused_since = None;
+}
+
+fn close_prefill_vision_compile_pause(
+    snapshot: &mut WorkerHealthSnapshot,
+    now: tokio::time::Instant,
+) {
+    if let Some(paused_since) = snapshot.prefill_vision_compile_paused_since.take() {
+        let delta_millis = u64::try_from(now.saturating_duration_since(paused_since).as_millis())
+            .unwrap_or(u64::MAX);
+        snapshot.prefill_vision_compile_pause_millis = snapshot
+            .prefill_vision_compile_pause_millis
+            .saturating_add(delta_millis);
+    }
+}
+
 pub fn publish_active_request_progress(
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     progress: ActiveRequestProgress,
@@ -73,6 +100,7 @@ pub fn publish_active_request_progress(
         // Once request progress arrives, any mid-request lazy Neural Engine
         // compilation banner has finished.
         worker_health_snapshot.model_load_in_flight = None;
+        sync_prefill_vision_compile_pause_for_progress(&mut worker_health_snapshot, &progress);
         worker_health_snapshot.active_request_progress = Some(progress);
         worker_health_snapshot.request_progress_count = worker_health_snapshot
             .request_progress_count
@@ -80,10 +108,38 @@ pub fn publish_active_request_progress(
     }
 }
 
+fn sync_prefill_vision_compile_pause_for_progress(
+    snapshot: &mut WorkerHealthSnapshot,
+    next_progress: &ActiveRequestProgress,
+) {
+    let ActiveRequestProgress::Prefill {
+        phase_started_at: next_phase_started_at,
+        ..
+    } = next_progress
+    else {
+        reset_prefill_vision_compile_pause(snapshot);
+        return;
+    };
+    let same_prefill_phase = matches!(
+        snapshot.active_request_progress,
+        Some(ActiveRequestProgress::Prefill {
+            phase_started_at: current_phase_started_at,
+            ..
+        }) if current_phase_started_at == *next_phase_started_at
+    );
+    if !same_prefill_phase {
+        reset_prefill_vision_compile_pause(snapshot);
+        if is_vision_compiling(snapshot.neural_engine_vision.as_ref()) {
+            snapshot.prefill_vision_compile_paused_since = Some(tokio::time::Instant::now());
+        }
+    }
+}
+
 pub fn clear_active_request_progress(health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>) {
     if let Ok(mut worker_health_snapshot) = health_snapshot.write() {
         worker_health_snapshot.model_load_in_flight = None;
         worker_health_snapshot.active_request_progress = None;
+        reset_prefill_vision_compile_pause(&mut worker_health_snapshot);
         // Every way a request ends clears its progress here, so its running
         // work leaves the session averages with it; a completed request was
         // already folded in, which dropped its running work first.
@@ -220,6 +276,27 @@ pub fn publish_neural_engine_vision(
     neural_engine_vision: Option<ipc_protocol::NeuralEngineVisionStatus>,
 ) {
     if let Ok(mut worker_health_snapshot) = health_snapshot.write() {
+        if matches!(
+            worker_health_snapshot.active_request_progress,
+            Some(ActiveRequestProgress::Prefill { .. })
+        ) {
+            if is_vision_compiling(neural_engine_vision.as_ref()) {
+                if worker_health_snapshot
+                    .prefill_vision_compile_paused_since
+                    .is_none()
+                {
+                    worker_health_snapshot.prefill_vision_compile_paused_since =
+                        Some(tokio::time::Instant::now());
+                }
+            } else {
+                close_prefill_vision_compile_pause(
+                    &mut worker_health_snapshot,
+                    tokio::time::Instant::now(),
+                );
+            }
+        } else {
+            reset_prefill_vision_compile_pause(&mut worker_health_snapshot);
+        }
         worker_health_snapshot.neural_engine_vision = neural_engine_vision;
     }
 }

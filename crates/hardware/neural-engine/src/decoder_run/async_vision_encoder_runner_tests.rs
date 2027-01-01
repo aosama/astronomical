@@ -182,3 +182,75 @@ fn should_run_worker_exit_hook_before_wait_and_honor_cooperative_cancellation() 
     assert!(cancelled_job.wait().is_err());
     assert_eq!(cancelled_counter.load(Ordering::Acquire), 0);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn should_prewarm_bucket_asynchronously_with_exit_hook_and_report_errors() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let (async_runner, _shape) = build_synthetic_async_vision_runner(temp_dir.path());
+    assert!(!async_runner.is_worker_busy());
+    assert_eq!(async_runner.loaded_bucket_count(), 0);
+
+    // Positive: non-blocking cold prewarm loads bucket 256 and runs exit hook.
+    let cold_loaded = Arc::new(AtomicBool::new(false));
+    let cold_hook_flag = Arc::clone(&cold_loaded);
+    async_runner
+        .submit_load_bucket_with_hook(
+            256,
+            Some(Box::new(move |result| {
+                assert!(matches!(result, Ok(true)));
+                cold_hook_flag.store(true, Ordering::Release);
+            })),
+        )
+        .expect("submit async bucket prewarm");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cold_loaded.load(Ordering::Acquire) || async_runner.is_worker_busy() {
+        assert!(Instant::now() < deadline, "timed out waiting for prewarm");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(async_runner.loaded_bucket_count(), 1);
+    assert!(async_runner.is_bucket_loaded(256));
+
+    // Boundary: second async prewarm on an already-loaded bucket reports Ok(false).
+    let warm_hit = Arc::new(AtomicBool::new(false));
+    let warm_hook_flag = Arc::clone(&warm_hit);
+    async_runner
+        .submit_load_bucket_with_hook(
+            256,
+            Some(Box::new(move |result| {
+                assert!(matches!(result, Ok(false)));
+                warm_hook_flag.store(true, Ordering::Release);
+            })),
+        )
+        .expect("submit warm bucket prewarm");
+    while !warm_hit.load(Ordering::Acquire) || async_runner.is_worker_busy() {
+        assert!(Instant::now() < deadline, "timed out waiting for warm hit");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    // Negative: unknown bucket invokes exit hook with Err and clears busy state.
+    let error_count = Arc::new(AtomicUsize::new(0));
+    let error_hook_counter = Arc::clone(&error_count);
+    async_runner
+        .submit_load_bucket_with_hook(
+            999,
+            Some(Box::new(move |result| {
+                assert!(result.is_err());
+                error_hook_counter.fetch_add(1, Ordering::AcqRel);
+            })),
+        )
+        .expect("submit invalid bucket prewarm");
+    while error_count.load(Ordering::Acquire) == 0 || async_runner.is_worker_busy() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for error hook"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(async_runner.loaded_bucket_count(), 1);
+}

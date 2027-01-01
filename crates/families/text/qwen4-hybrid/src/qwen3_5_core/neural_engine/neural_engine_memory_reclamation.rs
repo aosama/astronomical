@@ -55,16 +55,28 @@ impl Qwen3_5ModelBase {
             .vision_in_flight_count
             .load(Ordering::Acquire)
             == 0;
-        if vision_is_idle
-            && let Some(QwenVisionTowerBackend::NeuralEngine(ane_vision)) =
-                self.vision_model.as_mut()
-            && ane_vision.loaded_bucket_count() > 0
-            && matches!(ane_vision.release_used_weights(&self.runtime), Ok(true))
-        {
-            reclaimed_any = true;
+        if let Some(QwenVisionTowerBackend::NeuralEngine(ane_vision)) = self.vision_model.as_mut() {
+            // Suppress idle vision bucket prewarming before releasing buckets so
+            // the idle prewarm loop does not immediately reload reclaimed buckets
+            // under a lowered memory ceiling (#3002, #3799).
+            ane_vision.suppress_idle_prewarm_for_memory_ceiling();
+            if vision_is_idle
+                && ane_vision.loaded_bucket_count() > 0
+                && matches!(ane_vision.release_used_weights(&self.runtime), Ok(true))
+            {
+                reclaimed_any = true;
+            }
         }
         clear_idle_prefill_output_slab_pools(&self.optional_accelerators);
         reclaimed_any
+    }
+
+    /// Re-enables idle ANE vision bucket prewarming after `maximum_mlx_memory_gb`
+    /// rises following a Tier-1 stand-down (#3002, #3799).
+    pub fn resume_idle_ane_vision_prewarm_if_present(&self) {
+        if let Some(vision_backend) = self.vision_model.as_ref() {
+            vision_backend.resume_idle_prewarm_after_memory_ceiling_raise();
+        }
     }
 
     /// Tier 2 reclamation (#3002): releases every attached Apple Neural Engine

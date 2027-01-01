@@ -55,6 +55,32 @@ impl Qwen3_5EngineState {
         status
     }
 
+    /// Advances non-blocking idle Apple Neural Engine vision bucket prewarming
+    /// one step while the worker is idle between requests (#3799).
+    pub(in crate::qwen3_5_text::inference_execution) fn advance_neural_engine_vision_prewarm(
+        &mut self,
+    ) -> engine_core::inference_engine::NeuralEngineVisionPrewarmStep {
+        let Some(model) = self.core.model.as_mut() else {
+            return engine_core::inference_engine::NeuralEngineVisionPrewarmStep::DONE;
+        };
+        let step = model.vision_model.as_ref().map_or(
+            engine_core::inference_engine::NeuralEngineVisionPrewarmStep::DONE,
+            |vision| vision.advance_idle_bucket_prewarm(),
+        );
+        let has_update = matches!(
+            &step,
+            engine_core::inference_engine::NeuralEngineVisionPrewarmStep::Complete {
+                status_update: Some(_),
+            } | engine_core::inference_engine::NeuralEngineVisionPrewarmStep::InProgress {
+                status_update: Some(_),
+            }
+        );
+        if has_update {
+            model.sync_neural_engine_wired_bytes();
+        }
+        step
+    }
+
     /// Polls changed live Apple Neural Engine prefill counters and background
     /// vision status mid-request so `/v1/status` stays current across every
     /// prefill chunk and pipelined image completion (#3794).

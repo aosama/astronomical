@@ -34,6 +34,7 @@ pub mod shared_expert;
 pub(crate) mod test_support;
 pub mod vision_tower;
 pub mod vision_tower_attention;
+mod vision_tower_flash_attention;
 pub mod vision_tower_projection;
 pub mod vision_tower_weights;
 pub mod vocabulary_head;

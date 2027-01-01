@@ -373,7 +373,9 @@ fn attach_progress_or_idle_unload(
     application_state: &ApplicationState,
 ) {
     if let Some(progress) = worker_health_snapshot.active_request_progress.clone() {
-        attach_active_request_progress(status_json, progress);
+        let vision_compile_pause_millis =
+            worker_health_snapshot.effective_prefill_vision_compile_pause_millis();
+        attach_active_request_progress(status_json, progress, vision_compile_pause_millis);
         return;
     }
     if let Some(ready_model_id) = worker_health_snapshot.ready_model_id.as_deref()
@@ -512,6 +514,7 @@ fn attach_prompt_layer_progress(
 fn attach_active_request_progress(
     status_json: &mut serde_json::Value,
     progress: ActiveRequestProgress,
+    prefill_vision_compile_pause_millis: u64,
 ) {
     match progress {
         ActiveRequestProgress::PromptPreparation {
@@ -530,7 +533,7 @@ fn attach_active_request_progress(
             );
         }
         prefill @ ActiveRequestProgress::Prefill { .. } => {
-            attach_prefill_progress(status_json, prefill);
+            attach_prefill_progress(status_json, prefill, prefill_vision_compile_pause_millis);
         }
         ActiveRequestProgress::Generation {
             generated_token_count,
@@ -588,7 +591,11 @@ fn attach_active_request_progress(
     }
 }
 
-fn attach_prefill_progress(status_json: &mut serde_json::Value, progress: ActiveRequestProgress) {
+fn attach_prefill_progress(
+    status_json: &mut serde_json::Value,
+    progress: ActiveRequestProgress,
+    prefill_vision_compile_pause_millis: u64,
+) {
     let ActiveRequestProgress::Prefill {
         prompt_processing_phase,
         processed_tokens,
@@ -613,11 +620,19 @@ fn attach_prefill_progress(status_json: &mut serde_json::Value, progress: Active
             prompt_layer_progress,
         )
     };
+    // Subtract mid-prefill cold ANE vision bucket compilation time so a
+    // one-time Core ML compile never drags reported reading tok/s down (#3799).
+    let adjusted_phase_elapsed =
+        phase_started_at
+            .elapsed()
+            .saturating_sub(std::time::Duration::from_millis(
+                prefill_vision_compile_pause_millis,
+            ));
     let live_elapsed_millis = prompt_progress_elapsed_millis(
         reported_processed_tokens,
         total_tokens,
         elapsed_millis,
-        phase_started_at.elapsed(),
+        adjusted_phase_elapsed,
     );
     status_json["progress"] = serde_json::json!({
         "phase": prompt_processing_phase,

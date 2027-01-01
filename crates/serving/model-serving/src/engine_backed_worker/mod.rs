@@ -26,6 +26,9 @@ pub struct EngineBackedWorker<Engines: worker_engines::WorkerEngines> {
     pub(crate) parallel_slots_status: Option<ipc_protocol::ParallelSlotsStatus>,
     /// Programs are still being prepared beside the serving model.
     pub(crate) is_neural_engine_preparation_running: bool,
+    /// Unloaded Apple Neural Engine vision buckets are prewarming asynchronously
+    /// while the worker is idle (#3799).
+    pub(crate) is_neural_engine_vision_prewarm_running: bool,
     /// Only a request can teach anything about running programs, so an idle worker
     /// that has served none never crosses to the owner thread to ask.
     pub(crate) has_request_run_since_settling: bool,

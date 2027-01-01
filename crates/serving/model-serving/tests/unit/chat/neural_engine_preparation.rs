@@ -14,6 +14,7 @@ use tokio::time::timeout;
 
 use super::scripted_chat_test_doubles::ScriptedChatProcessor;
 use super::support::{ScriptedInferenceRequest, chat_command, next_raw_event};
+use engine_core::inference_engine::NeuralEngineVisionPrewarmStep;
 use model_serving::{
     EngineBackedWorker, EngineGenerationStart, EngineLoadResult, GeneratedToken,
     GenerationFinalization, InferenceEngine, InferenceEngineError,
@@ -44,8 +45,11 @@ fn active() -> NeuralEnginePrefillStatus {
 /// Answers each preparation step from a script, then with nothing new.
 struct PreparingEngine {
     status_at_load: NeuralEnginePrefillStatus,
+    vision_status_at_load: Option<ipc_protocol::NeuralEngineVisionStatus>,
     scripted_steps: VecDeque<Option<NeuralEnginePrefillStatus>>,
     step_count: Arc<AtomicUsize>,
+    scripted_vision_prewarm_steps: VecDeque<NeuralEngineVisionPrewarmStep>,
+    vision_prewarm_step_count: Arc<AtomicUsize>,
     owner_thread_has_stopped: bool,
     /// What `update_mlx_memory_limit` returns when the daemon lowers or raises
     /// the ceiling live; `None` keeps the default rejection.
@@ -61,7 +65,9 @@ impl InferenceEngine for PreparingEngine {
     type Request = ScriptedInferenceRequest;
 
     async fn load(&mut self) -> Result<EngineLoadResult, InferenceEngineError> {
-        Ok(EngineLoadResult::new().with_neural_engine_prefill_status(self.status_at_load.clone()))
+        Ok(EngineLoadResult::new()
+            .with_neural_engine_prefill_status(self.status_at_load.clone())
+            .with_neural_engine_vision_status(self.vision_status_at_load.clone()))
     }
 
     async fn update_mlx_memory_limit(
@@ -89,6 +95,22 @@ impl InferenceEngine for PreparingEngine {
             });
         }
         Ok(self.scripted_steps.pop_front().flatten())
+    }
+
+    async fn advance_neural_engine_vision_prewarm(
+        &mut self,
+    ) -> Result<NeuralEngineVisionPrewarmStep, InferenceEngineError> {
+        self.vision_prewarm_step_count
+            .fetch_add(1, Ordering::SeqCst);
+        if self.owner_thread_has_stopped {
+            return Err(InferenceEngineError::Fatal {
+                reason: "the owner thread stopped".to_owned(),
+            });
+        }
+        Ok(self
+            .scripted_vision_prewarm_steps
+            .pop_front()
+            .unwrap_or(NeuralEngineVisionPrewarmStep::DONE))
     }
 
     async fn poll_live_neural_engine_telemetry(
@@ -172,8 +194,11 @@ fn engine_with_steps(
     let step_count = Arc::new(AtomicUsize::new(0));
     let engine = PreparingEngine {
         status_at_load,
+        vision_status_at_load: None,
         scripted_steps: scripted_steps.into(),
         step_count: Arc::clone(&step_count),
+        scripted_vision_prewarm_steps: VecDeque::new(),
+        vision_prewarm_step_count: Arc::new(AtomicUsize::new(0)),
         owner_thread_has_stopped: false,
         live_ceiling_status_after_change: VecDeque::new(),
         scripted_tokens: VecDeque::new(),
@@ -188,9 +213,15 @@ struct SpawnedPreparingWorker {
     worker_task: tokio::task::JoinHandle<Result<(), model_serving::WorkerRuntimeError>>,
 }
 
-fn spawn_preparing_worker(engine: PreparingEngine) -> SpawnedPreparingWorker {
-    let worker = EngineBackedWorker::new(ScriptedChatProcessor::with_prompt_token_count(1), engine)
-        .with_mlx_memory_ceilings(48 * 1_073_741_824, 36 * 1_073_741_824);
+fn spawn_preparing_worker_with_prompt_tokens(
+    engine: PreparingEngine,
+    prompt_token_count: usize,
+) -> SpawnedPreparingWorker {
+    let worker = EngineBackedWorker::new(
+        ScriptedChatProcessor::with_prompt_token_count(prompt_token_count),
+        engine,
+    )
+    .with_mlx_memory_ceilings(48 * 1_073_741_824, 36 * 1_073_741_824);
     let (daemon_transport, worker_transport) = duplex(MAX_IPC_FRAME_BYTES * 2);
     let (daemon_read, daemon_write) = split(daemon_transport);
     let (worker_read, worker_write) = split(worker_transport);
@@ -200,6 +231,10 @@ fn spawn_preparing_worker(engine: PreparingEngine) -> SpawnedPreparingWorker {
         daemon_writer: ProtocolWriter::new(daemon_write),
         worker_task,
     }
+}
+
+fn spawn_preparing_worker(engine: PreparingEngine) -> SpawnedPreparingWorker {
+    spawn_preparing_worker_with_prompt_tokens(engine, 1)
 }
 
 #[tokio::test]
@@ -375,22 +410,33 @@ fn concurrent_overlap_prefill_status(
     }
 }
 
+fn vision_status_with_loaded_buckets(
+    state: ipc_protocol::NeuralEngineVisionState,
+    active_bucket_patches: Option<u32>,
+    loaded_bucket_count: u32,
+) -> ipc_protocol::NeuralEngineVisionStatus {
+    let mut status = ipc_protocol::NeuralEngineVisionStatus::ready(
+        27,
+        "fp16",
+        vec![1_024, 2_304, 4_096],
+        901_720_481,
+    );
+    status.state = state;
+    status.active_bucket_patches = active_bucket_patches;
+    status.loaded_bucket_count = loaded_bucket_count;
+    status
+}
+
 fn settled_live_vision_status() -> ipc_protocol::NeuralEngineVisionStatus {
-    ipc_protocol::NeuralEngineVisionStatus {
-        layer_count: 27,
-        weight_encoding: "fp16".to_owned(),
-        patch_buckets: vec![1_024, 2_304, 4_096],
-        gpu_memory_saved_bytes: 901_720_481,
-        state: ipc_protocol::NeuralEngineVisionState::Ready,
-        active_bucket_patches: None,
-        loaded_bucket_count: 2,
-        images_encoded_count: 8,
-        visual_tokens_encoded_count: 4_160,
-        total_encode_ms: 6_800,
-        last_encode_ms: Some(845),
-        last_bucket_patches: Some(2_304),
-        last_visual_token_count: Some(520),
-    }
+    let mut status =
+        vision_status_with_loaded_buckets(ipc_protocol::NeuralEngineVisionState::Ready, None, 2);
+    status.images_encoded_count = 8;
+    status.visual_tokens_encoded_count = 4_160;
+    status.total_encode_ms = 6_800;
+    status.last_encode_ms = Some(845);
+    status.last_bucket_patches = Some(2_304);
+    status.last_visual_token_count = Some(520);
+    status
 }
 
 #[tokio::test]
@@ -423,20 +469,11 @@ async fn should_emit_live_neural_engine_prefill_and_vision_telemetry_during_pref
         .scripted_live_telemetry
         .push_back((Some(live_overlap.clone()), Some(live_vision.clone())));
 
-    let worker = EngineBackedWorker::new(
-        ScriptedChatProcessor::with_prompt_token_count(8_192),
-        engine,
-    )
-    .with_mlx_memory_ceilings(48 * 1_073_741_824, 36 * 1_073_741_824);
-    let (daemon_transport, worker_transport) = duplex(MAX_IPC_FRAME_BYTES * 2);
-    let (daemon_read, daemon_write) = split(daemon_transport);
-    let (worker_read, worker_write) = split(worker_transport);
-    let worker_task = tokio::spawn(worker.run(worker_read, worker_write));
-    let mut daemon_reader = ProtocolReader::new(daemon_read);
-    let mut daemon_writer = ProtocolWriter::new(daemon_write);
+    let mut spawned = spawn_preparing_worker_with_prompt_tokens(engine, 8_192);
 
-    prefill_statuses_through(&mut daemon_reader, &initial_overlap).await;
-    daemon_writer
+    prefill_statuses_through(&mut spawned.daemon_reader, &initial_overlap).await;
+    spawned
+        .daemon_writer
         .send_command(&WorkerCommand::Generate(chat_command(901, 4)))
         .await
         .expect("send request");
@@ -444,7 +481,7 @@ async fn should_emit_live_neural_engine_prefill_and_vision_telemetry_during_pref
     let mut saw_live_prefill_before_done = false;
     let mut saw_live_vision_before_done = false;
     loop {
-        let ev = timeout(STEP_LIMIT, next_raw_event(&mut daemon_reader))
+        let ev = timeout(STEP_LIMIT, next_raw_event(&mut spawned.daemon_reader))
             .await
             .expect("worker event");
         match ev {
@@ -464,5 +501,100 @@ async fn should_emit_live_neural_engine_prefill_and_vision_telemetry_during_pref
     }
     assert!(saw_live_prefill_before_done);
     assert!(saw_live_vision_before_done);
-    worker_task.abort();
+    spawned.worker_task.abort();
+}
+
+#[tokio::test]
+async fn should_prewarm_unloaded_ane_vision_buckets_after_prefill_prep_and_stop_when_complete() {
+    let initial_vision =
+        vision_status_with_loaded_buckets(ipc_protocol::NeuralEngineVisionState::Ready, None, 0);
+    let compiling_vision = vision_status_with_loaded_buckets(
+        ipc_protocol::NeuralEngineVisionState::Compiling,
+        Some(1_024),
+        0,
+    );
+    let warmed_vision =
+        vision_status_with_loaded_buckets(ipc_protocol::NeuralEngineVisionState::Ready, None, 3);
+
+    let (mut engine, prefill_steps) = engine_with_steps(preparing(0), vec![Some(active())]);
+    let vision_steps = Arc::clone(&engine.vision_prewarm_step_count);
+    engine.vision_status_at_load = Some(initial_vision.clone());
+    engine.scripted_vision_prewarm_steps = VecDeque::from(vec![
+        NeuralEngineVisionPrewarmStep::InProgress {
+            status_update: Some(compiling_vision.clone()),
+        },
+        NeuralEngineVisionPrewarmStep::Complete {
+            status_update: Some(warmed_vision.clone()),
+        },
+    ]);
+
+    let mut spawned = spawn_preparing_worker(engine);
+    let mut observed_vision = Vec::new();
+    let mut saw_prefill_active = false;
+    loop {
+        let ev = timeout(STEP_LIMIT, next_raw_event(&mut spawned.daemon_reader))
+            .await
+            .expect("worker event");
+        match ev {
+            WorkerEvent::NeuralEnginePrefillChanged {
+                neural_engine_prefill,
+            } if neural_engine_prefill == active() => {
+                saw_prefill_active = true;
+            }
+            WorkerEvent::NeuralEngineVisionChanged {
+                neural_engine_vision,
+            } => {
+                if neural_engine_vision == compiling_vision {
+                    assert!(
+                        saw_prefill_active,
+                        "vision prewarm must wait until prefill preparation finishes"
+                    );
+                }
+                let is_done = neural_engine_vision == warmed_vision;
+                observed_vision.push(neural_engine_vision);
+                if is_done {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(
+        observed_vision,
+        vec![initial_vision, compiling_vision, warmed_vision]
+    );
+    assert_eq!(prefill_steps.load(Ordering::SeqCst), 1);
+    assert_eq!(vision_steps.load(Ordering::SeqCst), 2);
+    spawned.worker_task.abort();
+}
+
+#[tokio::test]
+async fn should_skip_vision_prewarm_when_all_buckets_loaded_and_stop_on_owner_error() {
+    let already_warm =
+        vision_status_with_loaded_buckets(ipc_protocol::NeuralEngineVisionState::Ready, None, 3);
+    let (mut warm_engine, _) = engine_with_steps(active(), Vec::new());
+    let warm_steps = Arc::clone(&warm_engine.vision_prewarm_step_count);
+    warm_engine.vision_status_at_load = Some(already_warm);
+    let mut warm_spawned = spawn_preparing_worker(warm_engine);
+    prefill_statuses_through(&mut warm_spawned.daemon_reader, &active()).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(warm_steps.load(Ordering::SeqCst), 0);
+    warm_spawned.worker_task.abort();
+
+    let cold_vision =
+        vision_status_with_loaded_buckets(ipc_protocol::NeuralEngineVisionState::Ready, None, 0);
+    let (mut broken_engine, _) = engine_with_steps(active(), Vec::new());
+    let broken_steps = Arc::clone(&broken_engine.vision_prewarm_step_count);
+    broken_engine.vision_status_at_load = Some(cold_vision);
+    broken_engine.owner_thread_has_stopped = true;
+    let mut broken_spawned = spawn_preparing_worker(broken_engine);
+    prefill_statuses_through(&mut broken_spawned.daemon_reader, &active()).await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(
+        broken_steps.load(Ordering::SeqCst),
+        1,
+        "owner failure must disarm vision prewarming immediately"
+    );
+    broken_spawned.worker_task.abort();
 }

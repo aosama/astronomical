@@ -13,8 +13,8 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use engine_core::inference_engine::LoadProgressReporter;
@@ -28,7 +28,6 @@ use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 
 use super::ane_sidecar_program_cache::{
-    compile_sidecar_package_atomically, prune_superseded_sidecar_cache_entries,
     purge_compiled_sidecar_bundle, select_aned_cache_safe_buckets,
     sidecar_program_cache_entry_directory,
 };
@@ -39,6 +38,8 @@ use super::neural_engine_vision_tower_async::{
 };
 #[path = "neural_engine_vision_tower_backend.rs"]
 mod backend;
+#[path = "neural_engine_vision_tower_prewarm.rs"]
+mod prewarm;
 
 pub use backend::QwenVisionTowerBackend;
 
@@ -99,6 +100,10 @@ impl QwenNeuralEngineVisionTower {
                 runner: None,
                 ephemeral_compile_directory: None,
                 last_emitted_status: None,
+                background_compiler: None,
+                prewarm_suppressed_for_memory_ceiling: false,
+                prewarm_failed: false,
+                prewarm_error: Arc::new(Mutex::new(None)),
             })),
         }
     }
@@ -165,19 +170,7 @@ impl QwenNeuralEngineVisionTower {
     #[must_use]
     pub fn poll_changed_live_status(&self) -> Option<NeuralEngineVisionStatus> {
         let mut state = self.state.borrow_mut();
-        let (exec_state, active_bucket) = compute_live_vision_execution_state(
-            &state,
-            &self.metadata.telemetry,
-            &self.vision_in_flight_count,
-        );
-        let live_status = self
-            .metadata
-            .build_status_from_state(&state, exec_state, active_bucket);
-        if state.last_emitted_status.as_ref() == Some(&live_status) {
-            return None;
-        }
-        state.last_emitted_status = Some(live_status.clone());
-        Some(live_status)
+        self.take_changed_status_locked(&mut state)
     }
 
     /// Encodes one preprocessed image purely on `CpuAndNeuralEngine`, returning
@@ -478,6 +471,9 @@ impl QwenNeuralEngineVisionTower {
         {
             return Ok(existing_path.clone());
         }
+        if let Some(compiled_in_background) = self.join_background_compiler_if_running(state)? {
+            return Ok(compiled_in_background);
+        }
         if let Some(bundled_compiled) = self.metadata.sidecar.bundled_compiled_model_path() {
             state.compiled_model_path = Some(bundled_compiled.clone());
             return Ok(bundled_compiled);
@@ -489,27 +485,15 @@ impl QwenNeuralEngineVisionTower {
             state,
         )?;
         if !target_compiled_path.is_dir() {
-            tracing::info!(
-                package = %portable_package.display(),
-                target = %target_compiled_path.display(),
-                "compiling portable Qwen ANE vision package into astro_neural_engine_program_cache"
-            );
-            compile_sidecar_package_atomically(&portable_package, &target_compiled_path).map_err(
-                |error| TextExecutionError::TextModelForward {
-                    description: format!(
-                        "failed to compile portable Qwen ANE vision package: {error}"
-                    ),
-                },
-            )?;
-            if state.ephemeral_compile_directory.is_none()
-                && let Some(entry_dir) = target_compiled_path.parent()
-            {
-                let _ = prune_superseded_sidecar_cache_entries(
-                    entry_dir,
-                    ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX,
-                    &self.metadata.sidecar.manifest_sha256,
-                );
-            }
+            prewarm::compile_and_prune_vision_package(
+                &portable_package,
+                &target_compiled_path,
+                &self.metadata.sidecar.manifest_sha256,
+                state.ephemeral_compile_directory.is_none(),
+            )
+            .map_err(|error| TextExecutionError::TextModelForward {
+                description: format!("failed to compile portable Qwen ANE vision package: {error}"),
+            })?;
         }
         state.compiled_model_path = Some(target_compiled_path.clone());
         Ok(target_compiled_path)

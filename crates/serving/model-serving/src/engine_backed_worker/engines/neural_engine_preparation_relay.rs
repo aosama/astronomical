@@ -17,6 +17,7 @@ use crate::engine_backed_worker::agx_residency_keep_alive::KeepAliveWaitPlan;
 use crate::engine_backed_worker::runtime::command_inbox::WorkerCommandInbox;
 use crate::engine_backed_worker::support::WorkerRuntimeError;
 use crate::engine_backed_worker::{EngineBackedWorker, LoadedRuntime};
+use engine_core::inference_engine::NeuralEngineVisionPrewarmStep;
 
 /// Often enough that a reused program, which takes about a tenth of a second, waits
 /// about as long again for the next one, and rare enough to cost an idle worker
@@ -39,7 +40,9 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         WriteTransport: AsyncWrite + Unpin,
     {
         loop {
-            if !self.is_neural_engine_preparation_running {
+            if !self.is_neural_engine_preparation_running
+                && !self.is_neural_engine_vision_prewarm_running
+            {
                 if let Some(outcome) = self
                     .poll_settled_idle_wait_once(command_inbox, event_writer)
                     .await?
@@ -52,7 +55,11 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 biased;
                 next_command = command_inbox.next_command() => return Ok(next_command?),
                 () = tokio::time::sleep(PREPARATION_STEP_INTERVAL) => {
-                    self.step_neural_engine_preparation(event_writer).await?;
+                    if self.is_neural_engine_preparation_running {
+                        self.step_neural_engine_preparation(event_writer).await?;
+                    } else if self.is_neural_engine_vision_prewarm_running {
+                        self.step_neural_engine_vision_prewarm(event_writer).await?;
+                    }
                 }
             }
         }
@@ -222,6 +229,49 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 neural_engine_prefill,
             })
             .await?;
+        Ok(())
+    }
+
+    async fn step_neural_engine_vision_prewarm<WriteTransport>(
+        &mut self,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<(), WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        let Some(LoadedRuntime::Autoregressive(loaded_model)) = self.loaded_runtime.as_mut() else {
+            self.is_neural_engine_vision_prewarm_running = false;
+            return Ok(());
+        };
+        let prewarm_step = match loaded_model
+            .engine
+            .advance_neural_engine_vision_prewarm()
+            .await
+        {
+            Ok(step) => step,
+            Err(engine_error) => {
+                tracing::warn!(
+                    error = %engine_error,
+                    "idle Apple Neural Engine vision bucket prewarming stopped"
+                );
+                self.is_neural_engine_vision_prewarm_running = false;
+                return Ok(());
+            }
+        };
+        let (is_complete, status_update) = match prewarm_step {
+            NeuralEngineVisionPrewarmStep::Complete { status_update } => (true, status_update),
+            NeuralEngineVisionPrewarmStep::InProgress { status_update } => (false, status_update),
+        };
+        if is_complete {
+            self.is_neural_engine_vision_prewarm_running = false;
+        }
+        if let Some(neural_engine_vision) = status_update {
+            event_writer
+                .send_event(&WorkerEvent::NeuralEngineVisionChanged {
+                    neural_engine_vision,
+                })
+                .await?;
+        }
         Ok(())
     }
 }

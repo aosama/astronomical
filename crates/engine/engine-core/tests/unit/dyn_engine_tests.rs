@@ -114,9 +114,15 @@ async fn should_keep_the_engine_default_answers_behind_the_box() {
 
     let preparation_status =
         InferenceEngine::advance_neural_engine_preparation(&mut boxed_engine).await;
+    let vision_prewarm_step =
+        InferenceEngine::advance_neural_engine_vision_prewarm(&mut boxed_engine).await;
     let astro_ssd_prompt_cache_stats =
         InferenceEngine::collect_astro_ssd_prompt_cache_stats(&boxed_engine).await;
 
     assert!(matches!(preparation_status, Ok(None)));
+    assert_eq!(
+        vision_prewarm_step.expect("default vision prewarm succeeds"),
+        engine_core::inference_engine::NeuralEngineVisionPrewarmStep::DONE
+    );
     assert!(matches!(astro_ssd_prompt_cache_stats, Ok(None)));
 }
