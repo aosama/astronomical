@@ -644,7 +644,8 @@ fn prompt_preparation_progress_json(
     let live_elapsed_millis = if total_units > 0 && completed_units >= total_units {
         elapsed_millis
     } else {
-        elapsed_millis.max(u64::try_from(phase_started_at.elapsed().as_millis()).unwrap_or(u64::MAX))
+        elapsed_millis
+            .max(u64::try_from(phase_started_at.elapsed().as_millis()).unwrap_or(u64::MAX))
     };
     serde_json::json!({
         "phase": stage.status_phase_label(),

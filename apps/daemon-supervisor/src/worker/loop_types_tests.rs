@@ -256,8 +256,9 @@ fn should_isolate_preparation_and_prefill_phase_clocks_from_prior_request_stages
     active_generation.request_started_at = earlier_request_origin;
 
     // Positive: first preparation stage stamps a fresh origin strictly after request_started_at.
-    let cache_restore_origin = active_generation
-        .preparation_stage_started_at(ipc_protocol::PromptPreparationStage::RestoringAstroSsdPromptCache);
+    let cache_restore_origin = active_generation.preparation_stage_started_at(
+        ipc_protocol::PromptPreparationStage::RestoringAstroSsdPromptCache,
+    );
     assert!(cache_restore_origin > earlier_request_origin);
 
     // Negative: repeated progress ticks in the same stage preserve its origin.
@@ -274,11 +275,12 @@ fn should_isolate_preparation_and_prefill_phase_clocks_from_prior_request_stages
         .preparation_stage_started_at(ipc_protocol::PromptPreparationStage::EncodingImages);
     assert!(vision_origin >= cache_restore_origin);
 
-    let target_prefill_origin =
-        active_generation.prefill_phase_started_at(ipc_protocol::WorkerPromptProcessingPhase::Target);
+    let target_prefill_origin = active_generation
+        .prefill_phase_started_at(ipc_protocol::WorkerPromptProcessingPhase::Target);
     assert!(target_prefill_origin >= vision_origin);
     assert_eq!(
-        active_generation.prefill_phase_started_at(ipc_protocol::WorkerPromptProcessingPhase::Target),
+        active_generation
+            .prefill_phase_started_at(ipc_protocol::WorkerPromptProcessingPhase::Target),
         target_prefill_origin
     );
 }
