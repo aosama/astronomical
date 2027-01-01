@@ -11,27 +11,21 @@ use engine_core::astro_decoder_state_cache::{
     GatedDeltaRecurrentState,
 };
 use mlx_bridge::MlxArray;
-use model_primitives::PerformanceAttribution;
 use model_primitives::fused_norm_rope_gate::FusedQkvGateLayout;
 use runtime_integration::MlxRuntime;
 
-use crate::decoder_state::AstroSsdPromptCacheBoundaryCheckpointCollector;
 use crate::execution_error::{TextExecutionError, invalid_request_decoder_state};
-use crate::layers::TreeLayerRows;
 use crate::layers::full_attention_layer::{
-    FullAttentionGeometry, apply_qk_norm_rope_composed, try_fused_qkv_norm_rope_gate,
+    FullAttentionGeometry, apply_qk_norm_rope_with_frequencies, try_fused_qkv_norm_rope_gate,
 };
 use crate::layers::hybrid_model::{
-    GdnLayerParameters, HybridKernelState, HybridLayerConfig, HybridLinearProjections,
-    compute_hybrid_gdn_gated_output, forward_hybrid_decoder_layer_with, forward_hybrid_mlp_with,
-    run_hybrid_full_attention_sdpa, run_hybrid_linear_attention_core,
-    run_hybrid_tree_full_attention_sdpa, slice_last_axis, split_interleaved_query_and_gate,
+    HybridKernelState, HybridLayerConfig, HybridLinearProjections, compute_hybrid_gdn_gated_output,
+    forward_hybrid_mlp_with, slice_last_axis, split_interleaved_query_and_gate,
 };
 use crate::layers::hybrid_weights::{
-    HybridAttentionWeights, HybridDecoderLayerWeights, HybridFullAttentionWeights,
-    HybridFusedFullQkv, HybridLinearAttentionWeights, HybridMlpWeights, HybridProjectionHandle,
+    HybridAttentionWeights, HybridFullAttentionWeights, HybridFusedFullQkv,
+    HybridLinearAttentionWeights, HybridMlpWeights, HybridProjectionHandle,
 };
-use crate::speculative::hybrid_tree::{HybridTreeInputs, run_hybrid_tree_linear_attention_core};
 
 /// Row-offset descriptor for a fused Gated DeltaNet input projection.
 pub trait HybridLinearLayout: Copy {
@@ -87,7 +81,7 @@ type PairedState<'layer, 'state, P, LL, FL> = (
     )>,
 );
 
-fn pair_state<'layer, 'state, P, LL, FL>(
+pub(super) fn pair_state<'layer, 'state, P, LL, FL>(
     weights: &'layer HybridAttentionWeights<P, LL, FL>,
     state: &'state mut AstroDecoderStateCacheState,
     layer_index: usize,
@@ -195,7 +189,7 @@ pub fn project_hybrid_linear_inputs<M: HybridProjectionModel + ?Sized>(
     })
 }
 
-fn finish_gdn_projection<M: HybridProjectionModel + ?Sized>(
+pub fn finish_gdn_projection<M: HybridProjectionModel + ?Sized>(
     model: &M,
     recurrent_output: &MlxArray,
     projected: &HybridLinearProjections,
@@ -216,7 +210,8 @@ fn finish_gdn_projection<M: HybridProjectionModel + ?Sized>(
 }
 
 /// Projects full-attention QKV (with fused QK-norm/RoPE/gate fast path when
-/// supported) for either interleaved or de-interleaved layouts.
+/// supported and no custom RoPE frequencies are supplied) for either
+/// interleaved or de-interleaved layouts.
 pub fn project_and_rotate_hybrid_full_qkv<M: HybridProjectionModel + ?Sized>(
     model: &M,
     norm_input: &MlxArray,
@@ -224,6 +219,28 @@ pub fn project_and_rotate_hybrid_full_qkv<M: HybridProjectionModel + ?Sized>(
     token_count: i32,
     rope_offset_tokens: i32,
     token_position_offsets: Option<&MlxArray>,
+) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
+    project_and_rotate_hybrid_full_qkv_with_frequencies(
+        model,
+        norm_input,
+        full,
+        token_count,
+        rope_offset_tokens,
+        token_position_offsets,
+        None,
+    )
+}
+
+/// Variant of [`project_and_rotate_hybrid_full_qkv`] supporting optional
+/// target-only `linear` / `YaRN` RoPE frequency denominators.
+pub fn project_and_rotate_hybrid_full_qkv_with_frequencies<M: HybridProjectionModel + ?Sized>(
+    model: &M,
+    norm_input: &MlxArray,
+    full: &HybridFullAttentionWeights<M::Projection, M::FullLayout>,
+    token_count: i32,
+    rope_offset_tokens: i32,
+    token_position_offsets: Option<&MlxArray>,
+    custom_rope_frequencies: Option<&MlxArray>,
 ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
     let runtime = model.runtime();
     let geometry = HybridKernelState::full_attention_geometry(model.hybrid_config());
@@ -233,21 +250,23 @@ pub fn project_and_rotate_hybrid_full_qkv<M: HybridProjectionModel + ?Sized>(
             FusedQkvGateLayout::Interleaved,
             FusedQkvGateLayout::DeinterleavedAtOffset,
         );
-        if let Some(output) = try_fused_qkv_norm_rope_gate(
-            runtime,
-            model
-                .hybrid_kernels()
-                .fused_norm_rope_and_gate_kernels
-                .as_ref(),
-            &combined,
-            gate_layout,
-            geometry,
-            &full.query_normalization_weight,
-            &full.key_normalization_weight,
-            token_position_offsets,
-            rope_offset_tokens,
-            token_count,
-        )? && let Some(output_gate) = output.output_gate
+        if custom_rope_frequencies.is_none()
+            && let Some(output) = try_fused_qkv_norm_rope_gate(
+                runtime,
+                model
+                    .hybrid_kernels()
+                    .fused_norm_rope_and_gate_kernels
+                    .as_ref(),
+                &combined,
+                gate_layout,
+                geometry,
+                &full.query_normalization_weight,
+                &full.key_normalization_weight,
+                token_position_offsets,
+                rope_offset_tokens,
+                token_count,
+            )?
+            && let Some(output_gate) = output.output_gate
         {
             return Ok((
                 output.rotated_queries,
@@ -264,6 +283,8 @@ pub fn project_and_rotate_hybrid_full_qkv<M: HybridProjectionModel + ?Sized>(
             geometry,
             token_count,
             rope_offset_tokens,
+            token_position_offsets,
+            custom_rope_frequencies,
         );
     }
     let mut outputs = model
@@ -288,6 +309,8 @@ pub fn project_and_rotate_hybrid_full_qkv<M: HybridProjectionModel + ?Sized>(
         geometry,
         token_count,
         rope_offset_tokens,
+        token_position_offsets,
+        custom_rope_frequencies,
     )
 }
 
@@ -300,6 +323,8 @@ fn split_fused_qkv_composed<P, L: HybridFullQkvLayout>(
     geometry: FullAttentionGeometry,
     token_count: i32,
     rope_offset_tokens: i32,
+    token_position_offsets: Option<&MlxArray>,
+    custom_rope_frequencies: Option<&MlxArray>,
 ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
     let layout = fused.layout;
     let q_raw = slice_last_axis(runtime, combined, 0, layout.query_width())?;
@@ -342,6 +367,8 @@ fn split_fused_qkv_composed<P, L: HybridFullQkvLayout>(
         geometry,
         token_count,
         rope_offset_tokens,
+        token_position_offsets,
+        custom_rope_frequencies,
         output_gate,
     )
 }
@@ -356,6 +383,8 @@ fn rotate_interleaved_qkv<P, L>(
     geometry: FullAttentionGeometry,
     token_count: i32,
     rope_offset_tokens: i32,
+    token_position_offsets: Option<&MlxArray>,
+    custom_rope_frequencies: Option<&MlxArray>,
 ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
     let (queries, output_gate) = split_interleaved_query_and_gate(
         runtime,
@@ -373,6 +402,8 @@ fn rotate_interleaved_qkv<P, L>(
         geometry,
         token_count,
         rope_offset_tokens,
+        token_position_offsets,
+        custom_rope_frequencies,
         output_gate,
     )
 }
@@ -387,6 +418,8 @@ fn finish_qk_norm_rope<P, L>(
     geometry: FullAttentionGeometry,
     token_count: i32,
     rope_offset_tokens: i32,
+    token_position_offsets: Option<&MlxArray>,
+    custom_rope_frequencies: Option<&MlxArray>,
     output_gate: MlxArray,
 ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
     let keys = runtime.reshape(
@@ -397,16 +430,49 @@ fn finish_qk_norm_rope<P, L>(
         raw_v,
         &[-1, token_count, geometry.kv_head_count, geometry.head_dim],
     )?;
-    let (rq, rk, tv) = apply_qk_norm_rope_composed(
-        runtime,
-        &queries,
-        &keys,
-        &values,
-        &full.query_normalization_weight,
-        &full.key_normalization_weight,
-        geometry,
-        rope_offset_tokens,
-    )?;
+    let (rq, rk, tv) =
+        if let (Some(offsets), Some(freqs)) = (token_position_offsets, custom_rope_frequencies) {
+            let norm_q = runtime.rms_norm(
+                &queries,
+                &full.query_normalization_weight,
+                geometry.rms_norm_epsilon,
+            )?;
+            let norm_k = runtime.rms_norm(
+                &keys,
+                &full.key_normalization_weight,
+                geometry.rms_norm_epsilon,
+            )?;
+            let head_q = runtime.transpose_axes(&norm_q, &[0, 2, 1, 3])?;
+            let head_k = runtime.transpose_axes(&norm_k, &[0, 2, 1, 3])?;
+            let head_v = runtime.transpose_axes(&values, &[0, 2, 1, 3])?;
+            let rq = runtime.rope_with_custom_frequencies_at_positions(
+                &head_q,
+                offsets,
+                geometry.rotary_dim,
+                freqs,
+                1.0,
+            )?;
+            let rk = runtime.rope_with_custom_frequencies_at_positions(
+                &head_k,
+                offsets,
+                geometry.rotary_dim,
+                freqs,
+                1.0,
+            )?;
+            (rq, rk, head_v)
+        } else {
+            apply_qk_norm_rope_with_frequencies(
+                runtime,
+                &queries,
+                &keys,
+                &values,
+                &full.query_normalization_weight,
+                &full.key_normalization_weight,
+                geometry,
+                rope_offset_tokens,
+                custom_rope_frequencies,
+            )?
+        };
     Ok((rq, rk, tv, output_gate))
 }
 
@@ -444,173 +510,7 @@ pub fn forward_hybrid_mlp<M: HybridProjectionModel + ?Sized>(
     )
 }
 
-/// Runs one complete 1-lane hybrid decoder layer.
-#[allow(clippy::too_many_arguments)]
-pub fn forward_hybrid_decoder_layer<M: HybridProjectionModel + ?Sized>(
-    model: &M,
-    hidden_states: &MlxArray,
-    token_count: i32,
-    rope_offset_tokens: i32,
-    layer_index: usize,
-    layer: &HybridDecoderLayerWeights<M::Projection, M::LinearLayout, M::FullLayout>,
-    layer_state: &mut AstroDecoderStateCacheState,
-    boundary_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
-    attribution: &mut PerformanceAttribution,
-    mismatch_message: &'static str,
-) -> Result<MlxArray, TextExecutionError> {
-    let eps = model.hybrid_config().rms_norm_epsilon;
-    let (hidden, ()) = forward_hybrid_decoder_layer_with(
-        model.runtime(),
-        hidden_states,
-        &layer.input_normalization_weight,
-        &layer.post_attention_normalization_weight,
-        eps,
-        |norm_input| {
-            let (linear_pair, full_pair) = pair_state(
-                &layer.attention_weights,
-                layer_state,
-                layer_index,
-                mismatch_message,
-            )?;
-            let attn_out = if let Some((linear, convolution, recurrent)) = linear_pair {
-                let projected =
-                    project_hybrid_linear_inputs(model, norm_input, linear, token_count)?;
-                let rec_out = run_hybrid_linear_attention_core(
-                    model.runtime(),
-                    model.hybrid_kernels(),
-                    model.hybrid_config(),
-                    &projected,
-                    GdnLayerParameters {
-                        convolution_weight: &linear.convolution_weight,
-                        decay_rate_logarithm: &linear.decay_rate_logarithm,
-                        decay_interval_bias: &linear.decay_interval_bias,
-                    },
-                    token_count,
-                    layer_index,
-                    convolution,
-                    recurrent,
-                    boundary_collector,
-                    attribution,
-                )?;
-                finish_gdn_projection(model, &rec_out, &projected, linear, token_count)?
-            } else if let Some((full, attention)) = full_pair {
-                let (rq, rk, tv, gate) = project_and_rotate_hybrid_full_qkv(
-                    model,
-                    norm_input,
-                    full,
-                    token_count,
-                    rope_offset_tokens,
-                    None,
-                )?;
-                let gated = run_hybrid_full_attention_sdpa(
-                    model.runtime(),
-                    model.hybrid_kernels(),
-                    model.hybrid_config(),
-                    &rq,
-                    &rk,
-                    &tv,
-                    &gate,
-                    attention,
-                )?;
-                model.project_single(&gated, &full.output_projection)?
-            } else {
-                unreachable!("pair_state always yields linear or full");
-            };
-            Ok((attn_out, ()))
-        },
-        |norm_attn| forward_hybrid_mlp(model, norm_attn, &layer.mlp_weights),
-    )?;
-    Ok(hidden)
-}
-
-/// Runs one complete 1-lane hybrid draft-tree decoder layer.
-#[allow(clippy::too_many_arguments)]
-pub fn forward_hybrid_tree_decoder_layer<M: HybridProjectionModel + ?Sized>(
-    model: &M,
-    hidden_states: &MlxArray,
-    inputs: &HybridTreeInputs,
-    context_offset: i32,
-    layer_index: usize,
-    layer: &HybridDecoderLayerWeights<M::Projection, M::LinearLayout, M::FullLayout>,
-    layer_state: &mut AstroDecoderStateCacheState,
-    mismatch_message: &'static str,
-) -> Result<(MlxArray, TreeLayerRows), TextExecutionError> {
-    let eps = model.hybrid_config().rms_norm_epsilon;
-    forward_hybrid_decoder_layer_with(
-        model.runtime(),
-        hidden_states,
-        &layer.input_normalization_weight,
-        &layer.post_attention_normalization_weight,
-        eps,
-        |norm_input| {
-            let (linear_pair, full_pair) = pair_state(
-                &layer.attention_weights,
-                layer_state,
-                layer_index,
-                mismatch_message,
-            )?;
-            if let Some((linear, convolution, recurrent)) = linear_pair {
-                let projected =
-                    project_hybrid_linear_inputs(model, norm_input, linear, inputs.row_count)?;
-                let (rec_out, keys, decays, deltas) = run_hybrid_tree_linear_attention_core(
-                    model.runtime(),
-                    model.hybrid_kernels(),
-                    model.hybrid_config(),
-                    inputs,
-                    &projected,
-                    GdnLayerParameters {
-                        convolution_weight: &linear.convolution_weight,
-                        decay_rate_logarithm: &linear.decay_rate_logarithm,
-                        decay_interval_bias: &linear.decay_interval_bias,
-                    },
-                    convolution,
-                    recurrent,
-                )?;
-                let out =
-                    finish_gdn_projection(model, &rec_out, &projected, linear, inputs.row_count)?;
-                Ok((
-                    out,
-                    TreeLayerRows::LinearAttention {
-                        mixed_queries_keys_values: projected.mixed_qkv,
-                        keys,
-                        decays,
-                        deltas,
-                    },
-                ))
-            } else if let Some((full, attention)) = full_pair {
-                let (rq, rk, tv, gate) = project_and_rotate_hybrid_full_qkv(
-                    model,
-                    norm_input,
-                    full,
-                    inputs.row_count,
-                    0,
-                    Some(&inputs.positions),
-                )?;
-                let gated = run_hybrid_tree_full_attention_sdpa(
-                    model.runtime(),
-                    model.hybrid_kernels(),
-                    model.hybrid_config(),
-                    &inputs.tree_rows,
-                    &inputs.row_chains,
-                    context_offset,
-                    &rq,
-                    &rk,
-                    &tv,
-                    &gate,
-                    attention,
-                )?;
-                let out = model.project_single(&gated, &full.output_projection)?;
-                Ok((
-                    out,
-                    TreeLayerRows::FullAttention {
-                        rotated_keys: rk,
-                        transposed_values: tv,
-                    },
-                ))
-            } else {
-                unreachable!("pair_state always yields linear or full");
-            }
-        },
-        |norm_attn| forward_hybrid_mlp(model, norm_attn, &layer.mlp_weights),
-    )
-}
+pub use super::hybrid_layer_dispatch::{
+    HybridLayerRef, forward_hybrid_decoder_layer, forward_hybrid_decoder_layer_custom,
+    forward_hybrid_tree_decoder_layer, forward_hybrid_tree_decoder_layer_custom,
+};

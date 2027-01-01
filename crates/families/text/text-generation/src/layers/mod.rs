@@ -16,11 +16,15 @@ pub mod hybrid_forward;
 #[cfg(feature = "direct-mlx")]
 pub mod hybrid_kernels;
 #[cfg(feature = "direct-mlx")]
+pub mod hybrid_layer_dispatch;
+#[cfg(feature = "direct-mlx")]
 pub mod hybrid_model;
 #[cfg(feature = "direct-mlx")]
 pub mod hybrid_runtime_macros;
 #[cfg(feature = "direct-mlx")]
 pub mod hybrid_weights;
+#[cfg(feature = "direct-mlx")]
+pub mod native_fusion;
 #[cfg(feature = "direct-mlx")]
 pub mod tree_layer_rows;
 

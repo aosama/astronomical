@@ -26,6 +26,7 @@ pub mod modernbert;
 pub mod phonon;
 pub mod prism_ternary;
 pub mod qwen35;
+pub mod qwen35_moe;
 pub mod qwen_image_21;
 mod registered_model_families;
 pub mod whisper;
@@ -74,8 +75,12 @@ pub use qwen_image_21::{
 };
 pub use qwen35::{
     MINIMUM_SERVABLE_CONTEXT_WINDOW_TOKENS, QWEN3_5_FAMILY_DESCRIPTION, QWEN3_5_MODEL_FAMILY,
-    QWEN3_5_MOE_FAMILY_DESCRIPTION, QWEN3_5_MOE_MODEL_FAMILY, context_window_tokens,
-    discover_qwen3_5_model, discover_qwen3_5_moe_model, required_shard_file_names,
+    QWEN4_HYBRID_TRANSITIONAL_FAMILY_DESCRIPTION, QWEN4_HYBRID_TRANSITIONAL_MODEL_FAMILY,
+    context_window_tokens, discover_qwen3_5_model, discover_qwen4_hybrid_transitional_model,
+    required_shard_file_names,
+};
+pub use qwen35_moe::{
+    QWEN3_5_MOE_FAMILY_DESCRIPTION, QWEN3_5_MOE_MODEL_FAMILY, discover_qwen3_5_moe_model,
 };
 pub use whisper::{
     WHISPER_CONFIGURATION_FILE_NAME, WHISPER_FAMILY_DESCRIPTION,

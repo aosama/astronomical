@@ -4,13 +4,6 @@
 //! - Runtime methods, projection dispatch, and layer math are generated from
 //!   `text_generation::impl_hybrid_model_runtime_and_layers!`.
 
-text_generation::impl_hybrid_attention_layouts!(
-    linear = NativeLinearAttentionLayout,
-    full = NativeFullAttentionQkvLayout,
-    full_gate_offset = |_layout| None,
-    full_gate_width = 0
-);
-
 use super::model::{DenseLayerWeightGuard, Qwen35DenseModel};
 use crate::weights::{
     DenseDecoderLayerWeights, DenseFullAttentionWeights, DenseLinearAttentionWeights,

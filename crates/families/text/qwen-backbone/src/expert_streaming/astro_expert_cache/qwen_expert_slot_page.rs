@@ -3,7 +3,7 @@
 //! expert's row written into a slot of each projection's arrays, refusing
 //! a row of another encoding or bit width.
 
-use engine_core::expert_paging::{ExpertSlotPage, PreparedExpertPageViews, write_row_into_slot};
+use engine_core::expert_paging::PreparedExpertPageViews;
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -35,84 +35,40 @@ impl PreparedExpertPageViews for QwenPreparedSingleExpertViews {
     }
 }
 
-/// Qwen's page of affine expert projections, as the `astro_expert_cache`
-/// table holds it. Each operation is the one the table performed on this
-/// type directly before the table spoke to pages through the trait.
-impl ExpertSlotPage for Qwen3_5PagedExpertWeights {
-    fn append_page_arrays<'page>(&'page self, arrays: &mut Vec<&'page MlxArray>) {
-        self.append_array_references(arrays);
-    }
-
-    fn prepare_derived_views(
-        &self,
-        runtime: &MlxRuntime,
-    ) -> Result<Option<Box<dyn PreparedExpertPageViews>>, MlxRuntimeError> {
-        if self.single_expert_views.get().is_some() {
-            return Ok(None);
-        }
+engine_core::impl_triple_expert_slot_page!(
+    page = Qwen3_5PagedExpertWeights,
+    prepared = QwenPreparedSingleExpertViews,
+    prepare_views = |this, runtime| {
         match prepare_single_expert_view_slices(
             runtime,
-            &self.gate_projection,
-            &self.up_projection,
-            &self.down_projection,
+            &this.gate_projection,
+            &this.up_projection,
+            &this.down_projection,
         )? {
             Some(pending_views) => Ok(Some(Box::new(QwenPreparedSingleExpertViews {
-                page: self.retained_page()?,
+                page: this.retained_page()?,
                 pending_views,
             }))),
             None => {
-                let _ = self.single_expert_views.set(None);
+                let _ = this.single_expert_views.set(None);
                 Ok(None)
             }
         }
-    }
-
-    fn with_page_arrays(&self, arrays: Vec<MlxArray>) -> Result<Self, MlxRuntimeError> {
-        let mut arrays = arrays.into_iter();
-        let page = Qwen3_5PagedExpertWeights {
-            gate_projection: projection_over(&self.gate_projection, &mut arrays)?,
-            up_projection: projection_over(&self.up_projection, &mut arrays)?,
-            down_projection: projection_over(&self.down_projection, &mut arrays)?,
-            single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
-        };
-        match arrays.next() {
-            None => Ok(page),
-            Some(_) => Err(wrong_array_count()),
-        }
-    }
-
-    fn retained_page(&self) -> Result<Self, MlxRuntimeError> {
-        Ok(Qwen3_5PagedExpertWeights {
-            gate_projection: self.gate_projection.retained_reference()?,
-            up_projection: self.up_projection.retained_reference()?,
-            down_projection: self.down_projection.retained_reference()?,
-            single_expert_views: std::rc::Rc::clone(&self.single_expert_views),
-        })
-    }
-
-    fn write_expert_into_slot(
-        &mut self,
-        runtime: &MlxRuntime,
-        source: &Self,
-        source_expert_row: usize,
-        slot: usize,
-    ) -> Result<(), MlxRuntimeError> {
-        write_expert_into_slot(runtime, self, source, source_expert_row, slot)
-    }
-
-    fn can_be_filled_from_storage(&self) -> bool {
-        ExpertSlotStorageFiller::can_fill(self)
-    }
-
-    fn gather_slots(&self, runtime: &MlxRuntime, slots: &[usize]) -> Result<Self, MlxRuntimeError> {
-        self.select_experts(runtime, slots).map_err(|paging_error| {
+    },
+    rebuild_proj = projection_over,
+    retain_proj = Qwen3_5AffineWeights::retained_reference,
+    write_slot = write_expert_into_slot,
+    can_fill = |this| ExpertSlotStorageFiller::can_fill(this),
+    gather = |this, runtime, slots| {
+        this.select_experts(runtime, slots).map_err(|paging_error| {
             MlxRuntimeError::RuntimeOperation {
                 operation: "gather a table's expert slots",
                 description: paging_error.to_string(),
             }
         })
-    }
-}
+    },
+    wrong_count = wrong_array_count
+);
 
 fn wrong_array_count() -> MlxRuntimeError {
     MlxRuntimeError::RuntimeOperation {
@@ -127,19 +83,19 @@ fn projection_over(
     projection: &Qwen3_5AffineWeights,
     arrays: &mut impl Iterator<Item = MlxArray>,
 ) -> Result<Qwen3_5AffineWeights, MlxRuntimeError> {
-    let mut next_array = || arrays.next().ok_or_else(wrong_array_count);
+    let mut take = || arrays.next().ok_or_else(wrong_array_count);
     Ok(match projection {
-        Qwen3_5AffineWeights::Unquantized { .. } => Qwen3_5AffineWeights::Unquantized {
-            weight: next_array()?,
-        },
+        Qwen3_5AffineWeights::Unquantized { .. } => {
+            Qwen3_5AffineWeights::Unquantized { weight: take()? }
+        }
         Qwen3_5AffineWeights::Quantized {
             quantization_bits,
             quantization_group_size,
             ..
         } => Qwen3_5AffineWeights::Quantized {
-            packed_weight: next_array()?,
-            quantization_scales: next_array()?,
-            quantization_biases: next_array()?,
+            packed_weight: take()?,
+            quantization_scales: take()?,
+            quantization_biases: take()?,
             quantization_bits: *quantization_bits,
             quantization_group_size: *quantization_group_size,
         },
@@ -198,55 +154,12 @@ fn write_projection_into_slot(
     source_row: i32,
     slot: i32,
 ) -> Result<Qwen3_5AffineWeights, MlxRuntimeError> {
-    match (destination, source) {
-        (
-            Qwen3_5AffineWeights::Unquantized {
-                weight: dest_weight,
-            },
-            Qwen3_5AffineWeights::Unquantized {
-                weight: source_weight,
-            },
-        ) => {
-            let updated =
-                write_row_into_slot(runtime, dest_weight, source_weight, source_row, slot)?;
-            Ok(Qwen3_5AffineWeights::Unquantized { weight: updated })
-        }
-        (
-            Qwen3_5AffineWeights::Quantized {
-                packed_weight: dest_packed,
-                quantization_scales: dest_scales,
-                quantization_biases: dest_biases,
-                quantization_bits,
-                quantization_group_size,
-            },
-            Qwen3_5AffineWeights::Quantized {
-                packed_weight: source_packed,
-                quantization_scales: source_scales,
-                quantization_biases: source_biases,
-                quantization_bits: source_quantization_bits,
-                quantization_group_size: source_quantization_group_size,
-            },
-        ) if quantization_bits == source_quantization_bits
-            && quantization_group_size == source_quantization_group_size =>
-        {
-            let packed =
-                write_row_into_slot(runtime, dest_packed, source_packed, source_row, slot)?;
-            let scales =
-                write_row_into_slot(runtime, dest_scales, source_scales, source_row, slot)?;
-            let biases =
-                write_row_into_slot(runtime, dest_biases, source_biases, source_row, slot)?;
-            Ok(Qwen3_5AffineWeights::Quantized {
-                packed_weight: packed,
-                quantization_scales: scales,
-                quantization_biases: biases,
-                quantization_bits: *quantization_bits,
-                quantization_group_size: *quantization_group_size,
-            })
-        }
-        _ => Err(MlxRuntimeError::RuntimeOperation {
-            operation: "write expert into slot",
-            description: "streamed and slot table projections have mismatched quantization"
-                .to_owned(),
-        }),
-    }
+    engine_core::write_affine_slot_projection!(
+        Qwen3_5AffineWeights,
+        runtime,
+        destination,
+        source,
+        source_row,
+        slot
+    )
 }

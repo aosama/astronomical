@@ -24,8 +24,6 @@ pub use draft_heads::coarse_draft_lm_head;
 #[cfg(feature = "direct-mlx")]
 pub use draft_heads::draft_vocabulary;
 #[cfg(feature = "direct-mlx")]
-pub use draft_heads::moe_mtp_head_weights;
-#[cfg(feature = "direct-mlx")]
 pub use draft_heads::mtp_head_kind;
 #[cfg(feature = "direct-mlx")]
 pub use draft_heads::mtp_head_layer_weights;

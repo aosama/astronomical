@@ -7,6 +7,7 @@ pub mod request_output;
 mod sampler_config;
 #[cfg(feature = "direct-mlx")]
 pub mod shadow_codec;
+mod startup_shell;
 
 mod chat_images;
 mod context_token_validation;
@@ -37,6 +38,7 @@ pub use processor::{
 pub use prompt::{Qwen3_5PromptError, Qwen3_5PromptRenderer, Qwen3_5RenderedPrompt};
 pub use request_output::{Qwen3_5RequestOutput, Qwen3_5RequestOutputError};
 pub use sampler_config::{Qwen3_5SamplerConfig, discover_sampler_config};
+pub use startup_shell::build_qwen_generation_processor;
 pub use token_decoder::Qwen3_5TokenDecoder;
 pub use token_ids::{Qwen3_5TokenIds, discover_token_ids};
 pub use tokenizer::Qwen3_5Tokenizer;

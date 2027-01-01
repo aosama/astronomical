@@ -64,7 +64,7 @@ fn assert_standalone_dflash2_package(
     vision_tower_path: &str,
 ) {
     let package_entry = shipped_entry(download_catalog, package_huggingface_id);
-    assert_eq!(package_entry.family().as_str(), "qwen3_5");
+    assert_eq!(package_entry.family().as_str(), "qwen3_5_moe");
     assert_eq!(package_entry.revision(), pinned_revision);
     assert!(!package_entry.experimental());
     assert!(package_entry.capabilities().supports_vision);

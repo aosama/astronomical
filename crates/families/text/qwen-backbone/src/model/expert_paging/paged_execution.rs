@@ -9,7 +9,6 @@ use engine_core::expert_paging::QuantizedExpertPageManifest;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
-use crate::model::astro_expert_cache_plus_streamed_page_route;
 use crate::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
 use crate::model::paged_execution_guards::{
     QuantizedProjectionSlices, StreamedProjectionInputs,
@@ -294,14 +293,13 @@ impl Qwen3_5Model {
                 sorted_unique_expert_ids,
                 page_manifest,
                 ..
-            } => Ok(
-                astro_expert_cache_plus_streamed_page_route::qwen3_5_moe_remap_expert_page_slots(
-                    &self.runtime,
-                    selected_indices,
-                    sorted_unique_expert_ids,
-                    page_manifest,
-                )?,
-            ),
+            } => Ok(engine_core::expert_paging::remap_expert_page_slots(
+                &self.runtime,
+                selected_indices,
+                sorted_unique_expert_ids,
+                page_manifest,
+                "remap Qwen3.5-MoE expert page slots",
+            )?),
         }
     }
 

@@ -12,8 +12,7 @@ use model_serving::qwen3_5_core::draft_tree_decode::draft_round_target::{
 };
 use model_serving::speculative_decoding::tree_rows::TreeRows;
 use model_serving::{
-    DraftTreeTarget, PerformanceAttribution, Qwen3_5ArtifactValidator, Qwen3_5TextModel,
-    RequestDecoderStateStack,
+    PerformanceAttribution, Qwen3_5ArtifactValidator, Qwen3_5TextModel, RequestDecoderStateStack,
 };
 use runtime_integration::MlxRuntime;
 use serial_test::serial;
@@ -27,7 +26,6 @@ use super::synthetic_four_family_fixtures::{
 
 const DENSE_LOGIT_TOLERANCE: f32 = 0.25;
 const PRISM_LOGIT_TOLERANCE: f32 = 0.35;
-const MOE_LOGIT_TOLERANCE: f32 = 0.50;
 const QWEN4_LOGIT_TOLERANCE: f32 = 0.50;
 
 pub(super) fn chain_tokens(tree: &TreeRows, row_index: usize) -> Vec<u32> {
@@ -127,54 +125,6 @@ fn assert_rewound_state_matches_direct_chain(
     assert!(
         rewind_diff <= tolerance,
         "{family_label} tree rewind: diff {rewind_diff:.5} exceeds {tolerance}"
-    );
-}
-
-fn assert_single_stream_tree_verify_and_rewind(
-    model: &mut Qwen3_5TextModel,
-    prompt_tokens: &[u32],
-    anchor_token_id: u32,
-    tolerance: f32,
-    family_label: &str,
-) {
-    model
-        .enable_draft_tree_verification()
-        .expect("draft-tree verification should enable");
-    let tree = build_sixteen_row_branching_tree(anchor_token_id);
-    let anchor_position = prompt_tokens.len() as u32;
-    let mut tree_state = prefilled_state(model, prompt_tokens);
-    let verification = model
-        .verify_draft_tree_resolving_expert_routes(
-            &tree,
-            anchor_position,
-            &mut tree_state,
-            &[],
-            &mut PerformanceAttribution::disabled(),
-        )
-        .expect("16-row draft-tree verify should succeed");
-    assert_sampled_tree_rows_match_direct(
-        model,
-        prompt_tokens,
-        &tree,
-        &verification.per_row_logits,
-        &[0, 2, 5, 11, 13, 15],
-        tolerance,
-        family_label,
-    );
-    let kept_rows = [0, 3, 8, 13];
-    let probe_token = fixture_token_ids(1, 2_048)[0];
-    model
-        .commit_draft_tree(&mut tree_state, verification, &kept_rows)
-        .expect("16-row draft-tree commit/rewind should succeed");
-    assert_rewound_state_matches_direct_chain(
-        model,
-        prompt_tokens,
-        &tree,
-        &kept_rows,
-        probe_token,
-        &mut tree_state,
-        tolerance,
-        family_label,
     );
 }
 
@@ -509,6 +459,63 @@ mod isolated {
         );
     }
 
+    impl IsolatedHybridParityTarget for qwen35_moe::forward::Qwen35MoeModel {
+        fn runtime_ref(&self) -> &MlxRuntime {
+            &self.runtime
+        }
+        fn new_state(&self) -> RequestDecoderStateStack {
+            self.empty_decoder_state(256)
+                .expect("qwen35-moe decoder state allocates")
+        }
+        fn forward(
+            &self,
+            tokens: &[u32],
+            offset: u32,
+            state: &mut RequestDecoderStateStack,
+        ) -> MlxArray {
+            self.forward_chunk(tokens, offset, state)
+                .expect("qwen35-moe forward chunk succeeds")
+        }
+        fn prefill_with_checkpoint(
+            &self,
+            tokens: &[u32],
+            boundary: usize,
+            state: &mut RequestDecoderStateStack,
+        ) -> HybridPrefillChunkOutcome {
+            self.prefill_chunk_with_boundary_checkpoints(
+                tokens,
+                0,
+                state,
+                vec![boundary],
+                boundary,
+                &mut PerformanceAttribution::disabled(),
+            )
+            .expect("qwen35-moe boundary checkpoint prefill succeeds")
+        }
+        fn enable_tree(&mut self) {
+            self.enable_draft_tree_verification()
+                .expect("qwen35-moe draft-tree verification enables");
+        }
+        fn verify_tree(
+            &self,
+            tree: &TreeRows,
+            anchor: u32,
+            state: &mut RequestDecoderStateStack,
+        ) -> HybridDraftTreeVerification {
+            self.verify_draft_tree(tree, anchor, state, &[])
+                .expect("qwen35-moe 16-row tree verify succeeds")
+        }
+        fn commit_tree(
+            &self,
+            state: &mut RequestDecoderStateStack,
+            verification: HybridDraftTreeVerification,
+            kept_rows: &[usize],
+        ) {
+            self.commit_draft_tree(state, verification, kept_rows)
+                .expect("qwen35-moe tree commit/rewind succeeds");
+        }
+    }
+
     #[test]
     #[serial]
     fn should_preserve_prism_ternary_prefill_decode_and_tree_verify_parity() {
@@ -539,59 +546,6 @@ mod isolated {
             SyntheticFamily::PrismTernary.label(),
         );
     }
-}
-
-#[test]
-#[serial]
-fn should_preserve_sparse_qwen35_moe_resident_and_paged_parity() {
-    let runtime = initialize_harness_runtime();
-    let fixture = build_synthetic_fixture(
-        &runtime,
-        SyntheticFamily::SparseQwen35Moe,
-        COMPACT_PREFILL_TOKENS,
-    );
-    let mut resident_model = load_model_from_fixture(runtime, &fixture, true);
-    let mut resident_state = empty_decoder_state(&resident_model);
-    let resident_logits = resident_model
-        .forward_chunk(&fixture.prompt_tokens, 0, &mut resident_state)
-        .expect("resident sparse MoE prefill should succeed");
-    assert_logits_finite(
-        resident_model.runtime(),
-        &resident_logits,
-        "qwen3_5_moe resident",
-    );
-
-    let paged_model = load_model_from_fixture(initialize_harness_runtime(), &fixture, false);
-    assert!(
-        paged_model.expert_pager.is_some(),
-        "sparse MoE fixture should attach an expert pager"
-    );
-    if let Some(expert_pager) = paged_model.expert_pager.as_ref() {
-        for layer_index in 0..expert_pager.layer_count() {
-            paged_model.remove_retained_expert_layer(layer_index);
-        }
-    }
-    assert!(
-        !paged_model.all_streamable_weights_are_resident(),
-        "paged astro_expert_cache path must not report all experts resident"
-    );
-    let mut paged_state = empty_decoder_state(&paged_model);
-    let paged_logits = paged_model
-        .forward_chunk(&fixture.prompt_tokens, 0, &mut paged_state)
-        .expect("paged astro_expert_cache MoE prefill should succeed");
-    let parity_diff =
-        largest_logit_difference(paged_model.runtime(), &resident_logits, &paged_logits);
-    assert!(
-        parity_diff <= MOE_LOGIT_TOLERANCE,
-        "qwen3_5_moe resident vs paged diff {parity_diff:.5} exceeds {MOE_LOGIT_TOLERANCE}"
-    );
-    assert_single_stream_tree_verify_and_rewind(
-        &mut resident_model,
-        &fixture.prompt_tokens,
-        fixture.anchor_token_id,
-        MOE_LOGIT_TOLERANCE,
-        SyntheticFamily::SparseQwen35Moe.label(),
-    );
 }
 
 #[test]

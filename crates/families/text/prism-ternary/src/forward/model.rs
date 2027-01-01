@@ -15,7 +15,6 @@ use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 use text_generation::layers::hybrid_model::HybridKernelState;
 
-use super::layer_forward::hybrid_config_from_prism;
 use super::shared_projection::SharedRotatedProjectionSource;
 use crate::artifact::ValidatedPrismTernaryArtifact;
 use crate::rotation::signed_rotation_kernel::SignedRotationKernels;
@@ -80,13 +79,13 @@ impl PrismTernaryModel {
         let signed_rotation_kernels = bound
             .folded_rotations
             .signed_rotation_kernel(&runtime, performance_attribution);
-        let kernels = HybridKernelState::initialize(
-            &runtime,
-            hybrid_config_from_prism(&bound.config),
-            MlxDtype::Float16,
-            performance_attribution,
-        )?;
-        let max_context_tokens = bound.config.maximum_position_count();
+        let (kernels, max_context_tokens) =
+            qwen_format::decoder::hybrid_binding::initialize_qwen_hybrid_kernels(
+                &runtime,
+                &bound.config,
+                MlxDtype::Float16,
+                performance_attribution,
+            )?;
         Ok(Self {
             runtime,
             config: bound.config,

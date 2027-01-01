@@ -371,6 +371,37 @@ pub fn prepare_hybrid_draft_tree_kernels(
 #[macro_export]
 macro_rules! impl_hybrid_draft_tree_and_round {
     ($model_ty:ty, $verification_alias:ident, $rows_alias:ident, $tree_mismatch_msg:literal) => {
+        $crate::impl_hybrid_draft_tree_and_round!(
+            $model_ty,
+            $verification_alias,
+            $rows_alias,
+            $tree_mismatch_msg,
+            forward_layer = |this, hidden, inputs, context_offset, layer_index, layer_state| {
+                let guard = this.layer_weights(layer_index)?;
+                $crate::layers::hybrid_forward::forward_hybrid_tree_decoder_layer(
+                    this,
+                    hidden,
+                    inputs,
+                    context_offset,
+                    layer_index,
+                    guard.layer(),
+                    layer_state,
+                    $tree_mismatch_msg,
+                )
+            },
+            expert_count = |_this| 0,
+            convert_projections = |this| this.convert_projections_to_register_order()
+        );
+    };
+    (
+        $model_ty:ty,
+        $verification_alias:ident,
+        $rows_alias:ident,
+        $tree_mismatch_msg:literal,
+        forward_layer = |$fwd_self:ident, $fwd_hidden:ident, $fwd_inputs:ident, $fwd_ctx:ident, $fwd_layer:ident, $fwd_state:ident| $fwd_body:expr,
+        expert_count = |$exp_self:ident| $exp_body:expr,
+        convert_projections = |$conv_self:ident| $conv_body:expr
+    ) => {
         pub type $verification_alias =
             $crate::speculative::hybrid_tree::HybridDraftTreeVerification;
         pub use $crate::layers::TreeLayerRows as $rows_alias;
@@ -382,26 +413,17 @@ macro_rules! impl_hybrid_draft_tree_and_round {
 
             fn forward_hybrid_tree_layer(
                 &self,
-                hidden: &mlx_bridge::MlxArray,
-                inputs: &$crate::speculative::hybrid_tree::HybridTreeInputs,
-                context_offset: i32,
-                layer_index: usize,
-                layer_state: &mut engine_core::astro_decoder_state_cache::AstroDecoderStateCacheState,
+                $fwd_hidden: &mlx_bridge::MlxArray,
+                $fwd_inputs: &$crate::speculative::hybrid_tree::HybridTreeInputs,
+                $fwd_ctx: i32,
+                $fwd_layer: usize,
+                $fwd_state: &mut engine_core::astro_decoder_state_cache::AstroDecoderStateCacheState,
             ) -> Result<
                 (mlx_bridge::MlxArray, $rows_alias),
                 $crate::execution_error::TextExecutionError,
             > {
-                let guard = self.layer_weights(layer_index)?;
-                $crate::layers::hybrid_forward::forward_hybrid_tree_decoder_layer(
-                    self,
-                    hidden,
-                    inputs,
-                    context_offset,
-                    layer_index,
-                    guard.layer(),
-                    layer_state,
-                    $tree_mismatch_msg,
-                )
+                let $fwd_self = self;
+                $fwd_body
             }
         }
 
@@ -481,10 +503,16 @@ macro_rules! impl_hybrid_draft_tree_and_round {
                 &self,
                 drafter_block_size: u32,
             ) -> $crate::speculative::draft_tree_size::DraftTreeTargetShape {
-                $crate::speculative::hybrid_tree::build_hybrid_target_tree_shape(
+                let $exp_self = self;
+                let mut shape = $crate::speculative::hybrid_tree::build_hybrid_target_tree_shape(
                     self.hybrid_layer_config(),
                     drafter_block_size,
-                )
+                );
+                let experts = $exp_body;
+                if experts > 0 {
+                    shape.expert_count = experts;
+                }
+                shape
             }
 
             fn verify_tree_pass(
@@ -527,8 +555,8 @@ macro_rules! impl_hybrid_draft_tree_and_round {
                     return Ok(None);
                 };
                 if has_matrix_units {
-                    let converted_projection_count =
-                        self.convert_projections_to_register_order()?;
+                    let $conv_self = &mut *self;
+                    let converted_projection_count = $conv_body?;
                     self.enable_draft_tree_verification()?;
                     self.enable_row_exact_tree_attention()?;
                     Ok(Some(

@@ -15,7 +15,11 @@ text_generation::define_hybrid_shortlist_target!(
             .model
             .weights
             .output_head
-            .dequantized_rows(&this.model.runtime, signed_ids)
+            .dequantized_rows(
+                &this.model.runtime,
+                signed_ids,
+                "restore MLX affine layout from a register-ordered dense projection",
+            )
         else {
             return Ok(None);
         };

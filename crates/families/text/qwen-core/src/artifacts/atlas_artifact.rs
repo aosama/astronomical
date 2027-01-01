@@ -15,7 +15,7 @@ use std::path::Path;
 use super::artifact::derive_revision_from_config_bytes;
 use super::artifact_helpers::{
     artifact_model_id, captured_required_file_bytes, parsed_index_source,
-    push_optional_generation_config, required_file, shard_index_from_synthesized_document,
+    push_optional_generation_config, required_file,
 };
 use super::optiq_metadata_validation::{
     register_optional_optiq_metadata, validate_optional_optiq_metadata,
@@ -51,10 +51,16 @@ impl Qwen3_5ArtifactValidator {
         let expert_atlas = review_atlas_manifest(model_directory)?;
         let (resident_header, vision_header) =
             parse_atlas_bundle_headers(model_directory, &vision_config)?;
-        let shard_index = synthesize_atlas_shard_index(
+        let shard_index = qwen_format::artifacts::sharded_validation::synthesize_atlas_shard_index::<
+            Qwen3_5ArtifactValidationError,
+        >(
             model_directory,
-            &resident_header,
-            vision_header.as_ref(),
+            qwen_format::artifacts::sharded_validation::AtlasBundleFiles::new(
+                RESIDENT_BUNDLE_FILE_NAME,
+                VISION_BUNDLE_FILE_NAME,
+                &resident_header,
+                vision_header.as_ref(),
+            ),
             &mut config,
         )?;
         let source_validation = validate_atlas_sources(
@@ -198,67 +204,6 @@ fn parse_atlas_bundle_headers(
         None
     };
     Ok((resident_header, vision_header))
-}
-
-/// Synthesizes the standard shard-index document from the bundle headers and
-/// the reviewed tensor profiles: sparse expert names map to the resident
-/// bundle as a placeholder that is never opened (MoE weight binding excludes
-/// sparse tensors and the expert plans come from the Atlas manifest), the vision bundle maps
-/// its own tensors, and the resolved canonical names feed back into the
-/// config before the index is parsed.
-fn synthesize_atlas_shard_index(
-    model_directory: &Path,
-    resident_header: &SafetensorsHeader,
-    vision_header: Option<&SafetensorsHeader>,
-    config: &mut Qwen3_5Config,
-) -> Result<Qwen3_5ShardIndex, Qwen3_5ArtifactValidationError> {
-    let mut weight_map = serde_json::Map::new();
-    for tensor_entry in &resident_header.tensor_entries {
-        weight_map.insert(
-            tensor_entry.tensor_name.clone(),
-            serde_json::Value::String(RESIDENT_BUNDLE_FILE_NAME.to_owned()),
-        );
-    }
-    for tensor_profile in tensor_spec::qwen3_5_language_tensor_profiles(config)? {
-        if tensor_profile.name.contains(".mlp.switch_mlp.") {
-            weight_map
-                .entry(tensor_profile.name.clone())
-                .or_insert_with(|| serde_json::Value::String(RESIDENT_BUNDLE_FILE_NAME.to_owned()));
-        }
-    }
-    if let Some(vision_header) = vision_header {
-        for tensor_entry in &vision_header.tensor_entries {
-            weight_map.insert(
-                tensor_entry.tensor_name.clone(),
-                serde_json::Value::String(VISION_BUNDLE_FILE_NAME.to_owned()),
-            );
-        }
-    }
-    let mut total_index_payload_bytes = 0_u64;
-    for bundle_file_name in [RESIDENT_BUNDLE_FILE_NAME, VISION_BUNDLE_FILE_NAME] {
-        if model_directory.join(bundle_file_name).is_file() {
-            let bundle_byte_count = std::fs::metadata(model_directory.join(bundle_file_name))
-                .map_err(|source| ArtifactValidationError::AtlasDeclaredFileMissing {
-                    file_name: bundle_file_name.to_owned(),
-                    source,
-                })
-                .map_err(Qwen3_5ArtifactValidationError::from)?
-                .len();
-            total_index_payload_bytes = total_index_payload_bytes
-                .checked_add(bundle_byte_count)
-                .ok_or(ArtifactValidationError::TensorPayloadSizeOverflow)?;
-        }
-    }
-    let index_document = serde_json::json!({
-        "metadata": { "total_size": total_index_payload_bytes },
-        "weight_map": serde_json::Value::Object(weight_map),
-    });
-    let index_bytes = serde_json::to_vec(&index_document)
-        .map_err(|source| ArtifactValidationError::InvalidAtlasManifest {
-            description: source.to_string(),
-        })
-        .map_err(Qwen3_5ArtifactValidationError::from)?;
-    shard_index_from_synthesized_document(&index_bytes, config)
 }
 
 /// The inventory-and-sources outcome one Atlas model carries into its

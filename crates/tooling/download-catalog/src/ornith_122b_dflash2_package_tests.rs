@@ -17,7 +17,7 @@ fn should_offer_the_drafting_package_as_a_standalone_ornith_122b_entry() {
     let package_entry = shipped_entry(&download_catalog, PACKAGE_HUGGINGFACE_ID);
 
     assert!(package_entry.build().is_none());
-    assert_eq!(package_entry.family().as_str(), "qwen3_5");
+    assert_eq!(package_entry.family().as_str(), "qwen3_5_moe");
     assert_eq!(package_entry.revision().len(), 40);
     assert!(!package_entry.experimental() && !package_entry.get_started());
 }

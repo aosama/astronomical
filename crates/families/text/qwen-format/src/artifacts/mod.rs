@@ -3,10 +3,13 @@ mod artifact_traits;
 pub mod dense_tensor_spec;
 #[cfg(feature = "direct-mlx")]
 mod dtype_validation;
+pub mod moe_mtp_head_tensor_spec;
+pub mod quantized_expert_layer_plan;
 pub mod qwen4_exp_tensor_spec;
 mod shard_index;
 #[cfg(any(test, feature = "test-support"))]
 pub mod shard_index_test_support;
+pub mod sharded_validation;
 pub mod tensor_spec;
 pub mod validated_core;
 pub mod validated_sources;
@@ -21,6 +24,11 @@ pub use artifact_traits::QwenFormatArtifact;
 pub use artifact_traits::QwenVisionSidecarArtifact;
 #[cfg(feature = "direct-mlx")]
 pub use dtype_validation::bound_dtype_matches_profile;
+pub use quantized_expert_layer_plan::{
+    build_quantized_expert_layer_plan, build_quantized_expert_layer_plan_with_stored_names,
+    build_quantized_expert_layer_plan_with_stored_names_and_safetensors_header_cache,
+    build_quantized_expert_layer_plans,
+};
 pub use shard_index::{MAXIMUM_INDEX_BYTES, Qwen3_5ArtifactError, Qwen3_5ShardIndex};
 pub use tensor_spec::qwen3_5_language_tensor_profiles;
 #[cfg(feature = "direct-mlx")]

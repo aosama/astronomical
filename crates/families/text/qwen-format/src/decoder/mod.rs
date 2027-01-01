@@ -4,6 +4,8 @@ pub mod astro_decoder_state_cache_dtype_flow;
 mod astro_decoder_state_cache_dtype_flow_tests;
 pub mod astro_decoder_state_cache_layout;
 #[cfg(feature = "direct-mlx")]
+pub mod hybrid_binding;
+#[cfg(feature = "direct-mlx")]
 pub mod hybrid_layout_derivation;
 pub use astro_decoder_state_cache_layout::{
     Qwen3_5AstroDecoderStateCacheLayerDtypes, qwen3_5_astro_decoder_state_cache_layout,

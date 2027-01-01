@@ -123,25 +123,7 @@ macro_rules! impl_hybrid_model_runtime_and_layers {
         pub(crate) fn $config_fn(
             config: &qwen_format::configuration::Qwen3_5Config,
         ) -> $crate::layers::hybrid_model::HybridLayerConfig {
-            let head_dim = config.head_dimension() as i32;
-            $crate::layers::hybrid_model::HybridLayerConfig {
-                layer_count: config.layer_count() as usize,
-                hidden_size: config.hidden_size() as usize,
-                vocabulary_size: config.vocabulary_size() as usize,
-                linear_key_head_count: config.linear_key_head_count() as i32,
-                linear_value_head_count: config.linear_value_head_count() as i32,
-                linear_head_dim: config.linear_key_head_dimension() as i32,
-                linear_value_dim: config.linear_value_dimension() as i32,
-                linear_conv_kernel_dim: config.linear_convolution_kernel_dimension() as i32,
-                query_head_count: config.query_head_count() as i32,
-                kv_head_count: config.key_value_head_count() as i32,
-                head_dim,
-                rotary_dim: config.rotary_dimension() as i32,
-                rms_norm_epsilon: f32::from_bits(config.rms_norm_epsilon_bits()),
-                rope_base: f32::from_bits(config.rope_theta_bits()),
-                attention_logit_scale: 1.0 / (head_dim as f32).sqrt(),
-                max_context_tokens: config.maximum_position_count(),
-            }
+            qwen_format::decoder::hybrid_binding::qwen_hybrid_layer_config(config)
         }
 
         impl $crate::layers::hybrid_forward::HybridProjectionModel for $model_ty {

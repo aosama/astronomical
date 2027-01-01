@@ -298,44 +298,63 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         // pin its sources for the table's lifetime: adoption gets the same
         // graph hygiene as every write path.
         materialize_and_detach_table_weights(runtime, &weights)?;
-        // The residency plan validates payload as per-expert bytes times
-        // occupancy, so the accounting must use exactly that product even
-        // if the streamed page's raw byte count carries extra alignment.
+        let (expert_id_by_slot, slot_by_expert_id) = seat_experts_one_per_slot(expert_ids);
+        let decode_policy_by_slot = vec![DecodeExpertSlotState::default(); routed_expert_count];
         let payload_bytes = per_expert_payload_bytes
             .saturating_mul(u64::try_from(routed_expert_count).unwrap_or(0));
+        self.install_first_slot_table(
+            layer_index,
+            weights,
+            expert_id_by_slot,
+            slot_by_expert_id,
+            decode_policy_by_slot,
+            routed_expert_count,
+            per_expert_payload_bytes,
+            payload_bytes,
+            warm_slot_count,
+        );
+        Ok(routed_expert_count)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn install_first_slot_table(
+        &mut self,
+        layer_index: usize,
+        weights: Page,
+        expert_id_by_slot: Vec<Option<usize>>,
+        slot_by_expert_id: HashMap<usize, usize>,
+        decode_policy_by_slot: Vec<DecodeExpertSlotState>,
+        occupied_slot_count: usize,
+        per_expert_payload_bytes: u64,
+        payload_bytes: u64,
+        warm_slot_count: usize,
+    ) -> bool {
         let full_padded_payload_bytes = weights.resident_payload_byte_count();
-        self.resident_payload_bytes = self
-            .resident_payload_bytes
-            .saturating_add(full_padded_payload_bytes);
-        let mut slot_by_expert_id = HashMap::with_capacity(routed_expert_count);
-        let mut expert_id_by_slot = Vec::with_capacity(routed_expert_count);
-        for (slot, expert_id) in expert_ids.iter().enumerate() {
-            expert_id_by_slot.push(Some(*expert_id));
-            slot_by_expert_id.insert(*expert_id, slot);
-        }
         let table = ExpertSlotTable {
             weights,
             expert_id_by_slot,
             slot_by_expert_id,
-            read_count_by_slot: vec![0; routed_expert_count],
-            decode_policy_by_slot: vec![DecodeExpertSlotState::default(); routed_expert_count],
-            occupied_slot_count: routed_expert_count,
+            read_count_by_slot: vec![0; occupied_slot_count],
+            decode_policy_by_slot,
+            occupied_slot_count,
             per_expert_payload_bytes,
             payload_bytes,
             full_padded_payload_bytes,
             decode_step_row_count: 1,
         };
-        if let Some(slot) = self.tables_by_layer.get_mut(layer_index) {
-            *slot = Some(table);
-        }
-        // Warm-insert evidence counts only hot-expert warming (a nonzero
-        // warm capacity); complete-layer adoption is whole-layer keeping.
+        let Some(table_slot) = self.tables_by_layer.get_mut(layer_index) else {
+            return false;
+        };
+        *table_slot = Some(table);
+        self.resident_payload_bytes = self
+            .resident_payload_bytes
+            .saturating_add(full_padded_payload_bytes);
         if warm_slot_count > 0 {
             self.warm_expert_insert_count = self
                 .warm_expert_insert_count
-                .saturating_add(u64::try_from(routed_expert_count).unwrap_or(u64::MAX));
+                .saturating_add(u64::try_from(occupied_slot_count).unwrap_or(u64::MAX));
         }
-        Ok(routed_expert_count)
+        true
     }
 
     fn insert_first_candidate_decode_table(
@@ -385,30 +404,18 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
             admitted_expert_ids,
             decode_step_epoch,
         );
-        let table = ExpertSlotTable {
-            weights: table_weights,
+        if !self.install_first_slot_table(
+            layer_index,
+            table_weights,
             expert_id_by_slot,
             slot_by_expert_id,
-            read_count_by_slot: vec![0; admitted_expert_count],
             decode_policy_by_slot,
-            occupied_slot_count: admitted_expert_count,
+            admitted_expert_count,
             per_expert_payload_bytes,
-            payload_bytes: occupied_payload_bytes,
-            full_padded_payload_bytes,
-            decode_step_row_count: 1,
-        };
-        if let Some(table_slot) = self.tables_by_layer.get_mut(layer_index) {
-            *table_slot = Some(table);
-        } else {
+            occupied_payload_bytes,
+            warm_slot_count,
+        ) {
             return Ok(0);
-        }
-        self.resident_payload_bytes = self
-            .resident_payload_bytes
-            .saturating_add(full_padded_payload_bytes);
-        if warm_slot_count > 0 {
-            self.warm_expert_insert_count = self
-                .warm_expert_insert_count
-                .saturating_add(u64::try_from(admitted_expert_count).unwrap_or(u64::MAX));
         }
         Ok(admitted_expert_count)
     }

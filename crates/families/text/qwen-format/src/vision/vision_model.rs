@@ -451,13 +451,13 @@ impl Qwen3_5VisionModel {
     }
 }
 
-fn usize_to_i32(dimension_size: usize) -> Result<i32, TextExecutionError> {
+pub(super) fn usize_to_i32(dimension_size: usize) -> Result<i32, TextExecutionError> {
     i32::try_from(dimension_size).map_err(|_conversion_error| TextExecutionError::InvalidInput {
         description: "vision dimension exceeds the MLX integer range",
     })
 }
 
-fn u32_to_i32(dimension_size: u32) -> Result<i32, TextExecutionError> {
+pub(super) fn u32_to_i32(dimension_size: u32) -> Result<i32, TextExecutionError> {
     i32::try_from(dimension_size).map_err(|_conversion_error| TextExecutionError::InvalidInput {
         description: "vision dimension exceeds the MLX integer range",
     })

@@ -17,7 +17,6 @@ use runtime_integration::MlxRuntimeError;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::model::Qwen3_5Model;
-use crate::model::qwen3_5_mtp_head::{MtpHeadFeedForward, MtpHeadInputs};
 use crate::qwen3_5_core::configuration::Qwen4ArchitectureVariant;
 use crate::qwen3_5_core::model_math::mtp_head_kind::{
     MtpHead, MtpHeadKind, resolved_mtp_draft_token_count,
@@ -215,15 +214,12 @@ impl Qwen3_5Model {
         if self.optional_accelerators.draft_runtime.is_some() {
             return self.resident_model_with_drafting_fits_under_memory_ceiling();
         }
-        match self.hosted_mtp_head_kind() {
+        matches!(
+            self.hosted_mtp_head_kind(),
             Some(MtpHeadKind::Qwen4Moe {
                 experts_fit_resident: true,
-            }) => true,
-            Some(MtpHeadKind::Qwen35Moe) => self
-                .mtp_head()
-                .is_some_and(|head| self.routed_experts_fit_under_memory_ceiling(head)),
-            _ => false,
-        }
+            })
+        )
     }
 
     fn resident_model_with_drafting_fits_under_memory_ceiling(&self) -> bool {
@@ -369,19 +365,6 @@ impl Qwen3_5Model {
                     performance_attribution,
                 )
             }
-            MtpHead::Qwen35Moe(moe_head) => self.forward_qwen3_5_mtp_head(
-                &moe_head.layer,
-                MtpHeadFeedForward::WholeExperts {
-                    feed_forward: &moe_head.feed_forward,
-                    experts: &moe_head.experts,
-                },
-                MtpHeadInputs {
-                    token_indices,
-                    preceding_hidden_states: preceding_states,
-                },
-                head_state,
-                performance_attribution,
-            ),
         }
     }
 
@@ -397,7 +380,6 @@ impl Qwen3_5Model {
     ) -> Result<MlxArray, TextExecutionError> {
         match head {
             MtpHead::FlashNext(_) => Ok(target_rows.retain()?),
-            MtpHead::Qwen35Moe(_) => self.final_normalized_states(target_rows),
         }
     }
 }
@@ -435,8 +417,7 @@ pub fn mtp_adaptive_depth_bounds_for_head_kind(
         | MtpHeadKind::Qwen4Moe {
             experts_fit_resident: false,
         } => MAXIMUM_STREAMED_MOE_ADAPTIVE_MTP_DRAFT_DEPTH,
-        MtpHeadKind::Qwen35Moe
-        | MtpHeadKind::Qwen4Moe {
+        MtpHeadKind::Qwen4Moe {
             experts_fit_resident: true,
         }
         | MtpHeadKind::DenseQwen3_5 => MAXIMUM_ADAPTIVE_MTP_DRAFT_DEPTH,
@@ -523,7 +504,7 @@ mod mtp_head_tests {
     fn should_disable_adaptive_mtp_bounds_when_no_head_or_explicit_zero() {
         assert_eq!(mtp_adaptive_depth_bounds_for_head_kind(None, None), None);
         assert_eq!(
-            mtp_adaptive_depth_bounds_for_head_kind(Some(0), Some(MtpHeadKind::Qwen35Moe)),
+            mtp_adaptive_depth_bounds_for_head_kind(Some(0), Some(MtpHeadKind::FlashNext)),
             None
         );
         assert_eq!(
@@ -534,10 +515,6 @@ mod mtp_head_tests {
 
     #[test]
     fn should_cap_streamed_moe_adaptive_search_while_keeping_resident_models_unbounded() {
-        assert_eq!(
-            mtp_adaptive_depth_bounds_for_head_kind(None, Some(MtpHeadKind::Qwen35Moe)),
-            Some((2, MAXIMUM_ADAPTIVE_MTP_DRAFT_DEPTH, false))
-        );
         assert_eq!(
             mtp_adaptive_depth_bounds_for_head_kind(
                 None,

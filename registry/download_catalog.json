@@ -103,7 +103,7 @@
         {
             "huggingface_id": "mlx-community/Qwen3.6-35B-A3B-OptiQ-4bit",
             "revision": "70a3aa32c7feef511182bf16aa332f37e8d82014",
-            "family": "qwen3_5",
+            "family": "qwen3_5_moe",
             "approximate_size_bytes": 24693956069,
             "approximate_memory_bytes": 25769803680,
             "role": "chat",
@@ -155,7 +155,7 @@
         {
             "huggingface_id": "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-6bit-vision-DFLASH2",
             "revision": "0af05d417d9e886cf7ae5b85cc0f2417ff994f50",
-            "family": "qwen3_5",
+            "family": "qwen3_5_moe",
             "approximate_size_bytes": 30134581820,
             "approximate_memory_bytes": 31462544230,
             "minimum_memory_bytes": 3670688512,
@@ -172,7 +172,7 @@
         {
             "huggingface_id": "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-8bit-vision-astro-atlas-streaming",
             "revision": "c6be440baef6467e8779eb6c3be542885033f733",
-            "family": "qwen3_5",
+            "family": "qwen3_5_moe",
             "approximate_size_bytes": 37741506585,
             "approximate_memory_bytes": 39069869406,
             "minimum_memory_bytes": 4484842240,
@@ -189,7 +189,7 @@
         {
             "huggingface_id": "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-8bit-vision-DFLASH2",
             "revision": "73cb28bdf5ad151ddddefdfd5e4635117e1fbef7",
-            "family": "qwen3_5",
+            "family": "qwen3_5_moe",
             "approximate_size_bytes": 38794182535,
             "approximate_memory_bytes": 40122545356,
             "minimum_memory_bytes": 4484842240,
@@ -276,7 +276,7 @@
                 "ahmedihamdy/Ornith-1.5-35B-A3B-OptiQ-DFLASH2-4bit"
             ],
             "revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-            "family": "qwen3_5",
+            "family": "qwen3_5_moe",
             "approximate_size_bytes": 24618514377,
             "approximate_memory_bytes": 25748620290,
             "minimum_memory_bytes": 4451287808,
@@ -294,7 +294,7 @@
         {
             "huggingface_id": "ahmedihamdy/Tiel-Coder-35B-A3B-oQ6e-vision-MTP",
             "revision": "c64fd93600e41ca8ae27655d72f6a53c2846fde6",
-            "family": "qwen3_5",
+            "family": "qwen3_5_moe",
             "approximate_size_bytes": 30411740213,
             "approximate_memory_bytes": 31591019168,
             "minimum_memory_bytes": 5068627840,
@@ -311,7 +311,7 @@
         {
             "huggingface_id": "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-MLX-oQ6e",
             "revision": "c8aa304217c71f0bf1e4d78ee69973213939a38b",
-            "family": "qwen3_5",
+            "family": "qwen3_5_moe",
             "approximate_size_bytes": 29711134168,
             "approximate_memory_bytes": 30888289806,
             "minimum_memory_bytes": 4292952832,
@@ -612,7 +612,7 @@
         {
             "huggingface_id": "ahmedihamdy/Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
             "revision": "ee9fdbeafa8c3fb7c3e7f9717deda9f3d04303c6",
-            "family": "qwen3_5",
+            "family": "qwen3_5_moe",
             "approximate_size_bytes": 41351913316,
             "approximate_memory_bytes": 42474900658,
             "minimum_memory_bytes": 5964771764,

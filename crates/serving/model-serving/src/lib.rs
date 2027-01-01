@@ -64,6 +64,7 @@ pub use ::text_generation::*;
     any(
         feature = "family-qwen35",
         feature = "family-qwen35-dense",
+        feature = "family-qwen35-moe",
         feature = "family-prism-ternary",
         feature = "family-inkling2",
         feature = "family-bonsai-ane"
@@ -80,11 +81,14 @@ pub use chat_family::PrismTernaryChatFamily;
 pub use chat_family::Qwen3_5ChatFamily;
 #[cfg(all(feature = "direct-mlx", feature = "family-qwen35-dense"))]
 pub use chat_family::Qwen35DenseChatFamily;
+#[cfg(all(feature = "direct-mlx", feature = "family-qwen35-moe"))]
+pub use chat_family::Qwen35MoeChatFamily;
 #[cfg(all(
     feature = "direct-mlx",
     any(
         feature = "family-qwen35",
         feature = "family-qwen35-dense",
+        feature = "family-qwen35-moe",
         feature = "family-prism-ternary",
         feature = "family-inkling2",
         feature = "family-bonsai-ane"
@@ -96,6 +100,7 @@ pub use chat_family::{ChatFamilyConstruction, ChatRuntimeParts};
     any(
         feature = "family-qwen35",
         feature = "family-qwen35-dense",
+        feature = "family-qwen35-moe",
         feature = "family-prism-ternary",
         feature = "family-inkling2",
         feature = "family-bonsai-ane"
@@ -107,6 +112,7 @@ mod chat_generation_processor;
     any(
         feature = "family-qwen35",
         feature = "family-qwen35-dense",
+        feature = "family-qwen35-moe",
         feature = "family-prism-ternary",
         feature = "family-inkling2",
         feature = "family-bonsai-ane"

@@ -9,7 +9,9 @@ use crate::{
     provenance_or_config_revision,
 };
 
-use crate::families::qwen35::{QWEN3_5_MODEL_FAMILY, QWEN3_5_MOE_MODEL_FAMILY, qwen3_5};
+use crate::families::qwen35::{
+    QWEN3_5_MODEL_FAMILY, QWEN4_HYBRID_TRANSITIONAL_MODEL_FAMILY, qwen3_5,
+};
 
 /// How discovery recognizes and reads a native dense Qwen 3.5 folder.
 pub const QWEN3_5_FAMILY_DESCRIPTION: ModelFamilyDescription =
@@ -20,13 +22,15 @@ pub const QWEN3_5_FAMILY_DESCRIPTION: ModelFamilyDescription =
         discover_qwen3_5_model,
     );
 
-/// Transitional discovery description for Qwen 3.5 MoE and Qwen4 folders.
-pub const QWEN3_5_MOE_FAMILY_DESCRIPTION: ModelFamilyDescription =
+/// Transitional discovery description for Qwen4 checkpoints (`qwen4_exp` and
+/// `qwen4_moe`) routed to the legacy `qwen35` crate until Phase 11 extracts
+/// `qwen4-hybrid`.
+pub const QWEN4_HYBRID_TRANSITIONAL_FAMILY_DESCRIPTION: ModelFamilyDescription =
     ModelFamilyDescription::recognized_by_model_type(
-        QWEN3_5_MOE_MODEL_FAMILY,
+        QWEN4_HYBRID_TRANSITIONAL_MODEL_FAMILY,
         ModelKind::Chat,
-        qwen3_5::recognizes_moe_model_type,
-        discover_qwen3_5_moe_model,
+        qwen3_5::recognizes_qwen4_model_type,
+        discover_qwen4_hybrid_transitional_model,
     );
 
 /// Projects a native dense Qwen3.5 chat directory into the neutral discovery contract.
@@ -34,15 +38,19 @@ pub fn discover_qwen3_5_model(model_directory: &Path, model_id: &str) -> Option<
     discover_qwen3_5_family_model(model_directory, model_id, QWEN3_5_MODEL_FAMILY)
 }
 
-/// Projects a Qwen3.5 MoE or Qwen4 chat directory into the neutral discovery contract.
-pub fn discover_qwen3_5_moe_model(
+/// Projects a Qwen4 chat directory into the neutral discovery contract.
+pub fn discover_qwen4_hybrid_transitional_model(
     model_directory: &Path,
     model_id: &str,
 ) -> Option<DiscoveredModel> {
-    discover_qwen3_5_family_model(model_directory, model_id, QWEN3_5_MOE_MODEL_FAMILY)
+    discover_qwen3_5_family_model(
+        model_directory,
+        model_id,
+        QWEN4_HYBRID_TRANSITIONAL_MODEL_FAMILY,
+    )
 }
 
-fn discover_qwen3_5_family_model(
+pub(crate) fn discover_qwen3_5_family_model(
     model_directory: &Path,
     model_id: &str,
     model_family: crate::ModelFamily,

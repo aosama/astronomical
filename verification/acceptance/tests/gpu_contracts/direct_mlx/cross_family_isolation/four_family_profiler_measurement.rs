@@ -513,6 +513,163 @@ fn profile_dense_qwen35(report_directory: &Path) {
     );
 }
 
+struct MoePrefillJob<'model> {
+    job_name: String,
+    model: &'model qwen35_moe::forward::Qwen35MoeModel,
+    prompt_tokens: &'model [u32],
+    decoder_state: &'model mut RequestDecoderStateStack,
+}
+
+impl MeasuredJob for MoePrefillJob<'_> {
+    fn name(&self) -> &str {
+        &self.job_name
+    }
+
+    fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
+        let checkpoint = self
+            .decoder_state
+            .checkpoint()
+            .map_err(|error| error.to_string())?;
+        let logits = self
+            .model
+            .forward_chunk_lazy(
+                self.prompt_tokens,
+                0,
+                self.decoder_state,
+                None,
+                &mut PerformanceAttribution::disabled(),
+            )
+            .map_err(|error| error.to_string())?;
+        self.decoder_state
+            .restore_checkpoint(checkpoint)
+            .map_err(|error| error.to_string())?;
+        Ok(vec![logits])
+    }
+}
+
+struct MoeVerify16Job<'model> {
+    job_name: String,
+    model: &'model qwen35_moe::forward::Qwen35MoeModel,
+    tree_rows: &'model TreeRows,
+    anchor_position: u32,
+    decoder_state: &'model mut RequestDecoderStateStack,
+}
+
+impl MeasuredJob for MoeVerify16Job<'_> {
+    fn name(&self) -> &str {
+        &self.job_name
+    }
+
+    fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
+        let checkpoint = self
+            .decoder_state
+            .checkpoint()
+            .map_err(|error| error.to_string())?;
+        let (per_row_logits, taps) = self
+            .model
+            .verify_draft_tree_for_measurement(
+                self.tree_rows,
+                self.anchor_position,
+                self.decoder_state,
+                &[],
+            )
+            .map_err(|error| error.to_string())?;
+        self.decoder_state
+            .restore_checkpoint(checkpoint)
+            .map_err(|error| error.to_string())?;
+        let mut outputs = vec![per_row_logits];
+        outputs.extend(taps);
+        Ok(outputs)
+    }
+}
+
+fn profile_qwen35_moe(report_directory: &Path) {
+    use qwen35_moe::Qwen35MoeArtifactValidator;
+    use qwen35_moe::forward::Qwen35MoeModel;
+
+    let family = SyntheticFamily::SparseQwen35Moe;
+    let runtime = initialize_harness_runtime();
+    let fixture = build_synthetic_fixture(&runtime, family, COMPACT_PREFILL_TOKENS);
+    let mut artifact = Qwen35MoeArtifactValidator::new()
+        .validate(&fixture.model_directory, 64)
+        .expect("qwen35-moe validates synthetic fixture");
+    let mut model = Qwen35MoeModel::load_from_artifact(
+        runtime,
+        &mut artifact,
+        &fixture.model_directory,
+        false,
+        256,
+        true,
+        &mut PerformanceAttribution::disabled(),
+    )
+    .expect("qwen35-moe loads synthetic fixture");
+    model
+        .enable_draft_tree_verification()
+        .expect("qwen35-moe draft-tree verification enables");
+    let tree_rows = build_sixteen_row_branching_tree(fixture.anchor_token_id);
+
+    let mut warmup_state = model.empty_decoder_state(256).expect("warmup state");
+    let _ = model
+        .forward_chunk(&fixture.prompt_tokens, 0, &mut warmup_state)
+        .expect("qwen35-moe prefill warmup");
+    let _ = model
+        .verify_draft_tree_for_measurement(
+            &tree_rows,
+            fixture.prompt_tokens.len() as u32,
+            &mut warmup_state,
+            &[],
+        )
+        .expect("qwen35-moe verify16 warmup");
+
+    let mut prefill_state = model.empty_decoder_state(256).expect("prefill state");
+    let prefill_summary = measure_job(
+        &mut MoePrefillJob {
+            job_name: format!("{}_prefill", family.label()),
+            model: &model,
+            prompt_tokens: &fixture.prompt_tokens,
+            decoder_state: &mut prefill_state,
+        },
+        ReportLocation {
+            title: "Four-family isolation prefill baseline",
+            directory: report_directory,
+            file_base: &format!("{}_prefill", family.label()),
+        },
+    )
+    .expect("qwen35-moe prefill profile succeeds");
+    eprintln!(
+        "[four-family-isolation-profile] family={} phase=prefill launches={} gpu_ms={:.3}",
+        family.label(),
+        prefill_summary.executed_node_count,
+        prefill_summary.gpu_execution_microseconds / 1_000.0
+    );
+
+    let mut verify_base_state = model.empty_decoder_state(256).expect("verify base state");
+    let _ = model
+        .forward_chunk(&fixture.prompt_tokens, 0, &mut verify_base_state)
+        .expect("qwen35-moe verify base prefill");
+    let verify_summary = measure_job(
+        &mut MoeVerify16Job {
+            job_name: format!("{}_verify16", family.label()),
+            model: &model,
+            tree_rows: &tree_rows,
+            anchor_position: fixture.prompt_tokens.len() as u32,
+            decoder_state: &mut verify_base_state,
+        },
+        ReportLocation {
+            title: "Four-family isolation verify16 baseline",
+            directory: report_directory,
+            file_base: &format!("{}_verify16", family.label()),
+        },
+    )
+    .expect("qwen35-moe verify16 profile succeeds");
+    eprintln!(
+        "[four-family-isolation-profile] family={} phase=verify16 launches={} gpu_ms={:.3}",
+        family.label(),
+        verify_summary.executed_node_count,
+        verify_summary.gpu_execution_microseconds / 1_000.0
+    );
+}
+
 #[test]
 #[ignore = "profiles all four synthetic architectures; run via cargo measure four-family-isolation-profile"]
 #[serial]
@@ -523,7 +680,8 @@ fn should_profile_four_family_isolation_baselines() {
         match family {
             SyntheticFamily::DenseQwen35 => profile_dense_qwen35(&report_directory),
             SyntheticFamily::PrismTernary => profile_prism_ternary(&report_directory),
-            SyntheticFamily::SparseQwen35Moe | SyntheticFamily::Qwen4HybridFourLane => {
+            SyntheticFamily::SparseQwen35Moe => profile_qwen35_moe(&report_directory),
+            SyntheticFamily::Qwen4HybridFourLane => {
                 profile_single_family(family, &report_directory);
             }
         }

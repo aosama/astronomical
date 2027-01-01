@@ -1,4 +1,5 @@
 mod four_family_parity_contracts;
 mod four_family_profiler_measurement;
+mod qwen35_moe_parity;
 mod synthetic_four_family_fixtures;
 mod synthetic_prism_fixture;
