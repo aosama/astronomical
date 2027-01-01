@@ -42,6 +42,7 @@ use lane_inputs::{
     any_swift_node_input, is_catalog_only_change, is_opencode_plugin_only_change,
     is_release_speed_record_only_change, is_skill_only_change,
 };
+pub(crate) use lockfile_closure::lockfile_change_reaches;
 use verified_tree_reuse::{
     VerifiedTreeReuse, publish_verified_tree_reuse, verdict_after_reuse, verified_tree_reuse_for,
 };
@@ -300,6 +301,8 @@ fn rust_test_selection_for_event(
     event: CiEvent,
     verdict: &ChangeScopeVerdict,
     changed_paths: &[String],
+    base_lockfile_text: Option<&str>,
+    head_lockfile_text: Option<&str>,
 ) -> RustTestSelection {
     if event != CiEvent::PullRequest || !verdict.macos_verification_required {
         return every_rust_test("not a pull request the macOS lanes verify");
@@ -308,6 +311,8 @@ fn rust_test_selection_for_event(
         repository_root,
         changed_paths,
         verdict.native_inputs_changed,
+        base_lockfile_text,
+        head_lockfile_text,
     )
 }
 
@@ -335,8 +340,23 @@ fn resolve_verdict_from_history(
         file_text_at(repository_root, &base_sha, CARGO_CONFIG_PATH),
         file_text_at(repository_root, &head_sha, CARGO_CONFIG_PATH),
     );
-    let rust_test_selection =
-        rust_test_selection_for_event(repository_root, event, &verdict, &selection_paths);
+    let (base_lockfile_text, head_lockfile_text) =
+        if selection_paths.iter().any(|path| path == CARGO_LOCK_PATH) {
+            (
+                file_text_at(repository_root, &base_sha, CARGO_LOCK_PATH),
+                file_text_at(repository_root, &head_sha, CARGO_LOCK_PATH),
+            )
+        } else {
+            (None, None)
+        };
+    let rust_test_selection = rust_test_selection_for_event(
+        repository_root,
+        event,
+        &verdict,
+        &selection_paths,
+        base_lockfile_text.as_deref(),
+        head_lockfile_text.as_deref(),
+    );
     let tree_reuse =
         verified_tree_reuse_for(repository_root, event, &verdict, &changed_paths, &head_sha);
     let verdict = verdict_after_reuse(verdict, tree_reuse);

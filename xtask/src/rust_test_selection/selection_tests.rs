@@ -23,6 +23,14 @@ fn lane_packages() -> BTreeSet<String> {
 }
 
 fn select(changed: &[&str]) -> RustTestSelection {
+    select_with_lockfiles(changed, None, None)
+}
+
+fn select_with_lockfiles(
+    changed: &[&str],
+    base_lockfile_text: Option<&str>,
+    head_lockfile_text: Option<&str>,
+) -> RustTestSelection {
     let changed_paths: Vec<String> = changed.iter().map(|path| (*path).to_owned()).collect();
     select_rust_tests(
         &changed_paths,
@@ -30,6 +38,8 @@ fn select(changed: &[&str]) -> RustTestSelection {
         &readers(),
         &lane_packages(),
         false,
+        base_lockfile_text,
+        head_lockfile_text,
     )
 }
 
@@ -78,7 +88,8 @@ fn should_leave_out_a_package_the_lanes_do_not_test() {
 fn should_select_everything_for_a_manifest_a_workspace_setting_or_an_unplaced_path() {
     for changed_path in [
         "Cargo.lock",
-        "crates/core/Cargo.toml",
+        "Cargo.toml",
+        "crates/removed/Cargo.toml",
         ".cargo/config.toml",
         "rust-toolchain.toml",
         "third-party/pins/mlx.cmake",
@@ -93,6 +104,150 @@ fn should_select_everything_for_a_manifest_a_workspace_setting_or_an_unplaced_pa
 }
 
 #[test]
+fn should_select_an_edited_member_manifest_and_its_dependents() {
+    assert_eq!(
+        select(&["crates/engine/Cargo.toml"]),
+        RustTestSelection::Packages(names(&["daemon", "e2e", "engine"]))
+    );
+    assert_eq!(
+        select(&["tools/tool/Cargo.toml"]),
+        RustTestSelection::Packages(BTreeSet::new())
+    );
+}
+
+#[test]
+fn should_select_only_packages_a_lockfile_change_reaches_and_their_dependents() {
+    let base_lockfile = r#"
+[[package]]
+name = "dep-shared"
+version = "1.0.0"
+
+[[package]]
+name = "dep-tool"
+version = "1.0.0"
+
+[[package]]
+name = "core"
+version = "0.1.0"
+
+[[package]]
+name = "engine"
+version = "0.1.0"
+dependencies = [
+ "core",
+ "dep-shared",
+]
+
+[[package]]
+name = "daemon"
+version = "0.1.0"
+dependencies = [
+ "engine",
+]
+
+[[package]]
+name = "e2e"
+version = "0.1.0"
+dependencies = [
+ "daemon",
+]
+
+[[package]]
+name = "tool"
+version = "0.1.0"
+dependencies = [
+ "dep-tool",
+]
+"#;
+    let engine_bumped_lockfile = base_lockfile.replace(
+        "name = \"dep-shared\"\nversion = \"1.0.0\"",
+        "name = \"dep-shared\"\nversion = \"1.1.0\"",
+    );
+    assert_eq!(
+        select_with_lockfiles(
+            &["Cargo.lock"],
+            Some(base_lockfile),
+            Some(&engine_bumped_lockfile),
+        ),
+        RustTestSelection::Packages(names(&["daemon", "e2e", "engine"]))
+    );
+
+    let tool_bumped_lockfile = base_lockfile.replace(
+        "name = \"dep-tool\"\nversion = \"1.0.0\"",
+        "name = \"dep-tool\"\nversion = \"1.1.0\"",
+    );
+    assert_eq!(
+        select_with_lockfiles(
+            &["Cargo.lock"],
+            Some(base_lockfile),
+            Some(&tool_bumped_lockfile),
+        ),
+        RustTestSelection::Packages(BTreeSet::new())
+    );
+}
+
+#[test]
+fn should_select_nothing_when_a_lockfile_change_reaches_no_workspace_package() {
+    let base_lockfile = r#"
+[[package]]
+name = "core"
+version = "0.1.0"
+
+[[package]]
+name = "engine"
+version = "0.1.0"
+
+[[package]]
+name = "daemon"
+version = "0.1.0"
+
+[[package]]
+name = "e2e"
+version = "0.1.0"
+
+[[package]]
+name = "tool"
+version = "0.1.0"
+
+[[package]]
+name = "unrelated-crate"
+version = "1.0.0"
+"#;
+    let head_lockfile = base_lockfile.replace("version = \"1.0.0\"", "version = \"1.0.1\"");
+    assert_eq!(
+        select_with_lockfiles(&["Cargo.lock"], Some(base_lockfile), Some(&head_lockfile)),
+        RustTestSelection::Packages(BTreeSet::new())
+    );
+}
+
+#[test]
+fn should_fail_safe_to_all_when_lockfile_is_unreadable_or_missing_a_package() {
+    let incomplete_lockfile = r#"
+[[package]]
+name = "core"
+version = "0.1.0"
+"#;
+    assert!(matches!(
+        select_with_lockfiles(&["Cargo.lock"], None, Some(incomplete_lockfile)),
+        RustTestSelection::All { .. }
+    ));
+    assert!(matches!(
+        select_with_lockfiles(&["Cargo.lock"], Some(incomplete_lockfile), None),
+        RustTestSelection::All { .. }
+    ));
+    // A package present in the workspace graph but absent from the lockfile
+    // counts as reached, so it safely selects that package and its dependents.
+    assert_eq!(
+        select_with_lockfiles(
+            &["Cargo.lock"],
+            Some(incomplete_lockfile),
+            Some(incomplete_lockfile),
+        ),
+        RustTestSelection::Packages(names(&["daemon", "e2e", "engine"]))
+    );
+}
+
+#[test]
 fn should_select_everything_when_native_inputs_changed() {
     let changed_paths = vec!["crates/core/src/lib.rs".to_owned()];
     assert!(matches!(
@@ -101,7 +256,9 @@ fn should_select_everything_when_native_inputs_changed() {
             &fictional_graph(),
             &readers(),
             &lane_packages(),
-            true
+            true,
+            None,
+            None,
         ),
         RustTestSelection::All { .. }
     ));
@@ -151,6 +308,8 @@ fn should_select_a_package_that_starts_reading_the_release_speed_ledgers() {
             &readers_with_ledger,
             &lane_packages(),
             false,
+            None,
+            None,
         ),
         RustTestSelection::Packages(names(&["daemon", "e2e", "engine"]))
     );
