@@ -6,7 +6,8 @@ use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::model::attention::attention_in_engine::{
-    AneOverlapTileRequest, FullAttentionInRequest, PreparedLinearOutputGateTiles,
+    AneOverlapTileRequest, FullAttentionInRequest, PrePreparedAneInputTiles,
+    PreparedLinearOutputGateTiles,
 };
 use crate::qwen3_5_core::model::base::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model::gated_delta_layers::gated_delta::ProjectedLinearAttentionInputs;
@@ -78,6 +79,7 @@ pub(in crate::qwen3_5_core::model) struct LinearAttentionProjectionInputs<'a> {
     pub(in crate::qwen3_5_core::model) weights: &'a Qwen3_5LinearAttentionWeights,
     pub(in crate::qwen3_5_core::model) token_count: i32,
     pub(in crate::qwen3_5_core::model) decoder_layer_index: usize,
+    pub(in crate::qwen3_5_core::model) pre_prepared_ane_tiles: Option<&'a PrePreparedAneInputTiles>,
 }
 
 /// GPU-projected `[qkv; b; a]` outputs when `in_proj_z` is running on ANE.
@@ -107,10 +109,11 @@ impl Qwen3_5ModelBase {
         inputs: LinearAttentionProjectionInputs<'_>,
         performance_attribution: &mut crate::qwen3_5_core::performance_attribution::PerformanceAttribution,
     ) -> Result<LinearAttentionFrontHalf, TextExecutionError> {
-        if let Some(async_gate) = self.try_prepare_async_output_gate(
+        if let Some(async_gate) = self.try_prepare_async_output_gate_with_tiles(
             inputs.hidden_states,
             inputs.token_count,
             inputs.decoder_layer_index,
+            inputs.pre_prepared_ane_tiles,
         )? {
             let gpu_inputs =
                 self.project_linear_qkv_and_rates_only(inputs.hidden_states, inputs.weights)?;
@@ -239,6 +242,21 @@ impl Qwen3_5ModelBase {
         token_count: i32,
         decoder_layer_index: usize,
     ) -> Result<Option<PendingAneOverlapPlan>, TextExecutionError> {
+        self.try_prepare_async_output_gate_with_tiles(
+            hidden_states,
+            token_count,
+            decoder_layer_index,
+            None,
+        )
+    }
+
+    pub fn try_prepare_async_output_gate_with_tiles(
+        &self,
+        hidden_states: &MlxArray,
+        token_count: i32,
+        decoder_layer_index: usize,
+        pre_prepared_tiles: Option<&PrePreparedAneInputTiles>,
+    ) -> Result<Option<PendingAneOverlapPlan>, TextExecutionError> {
         let Some(engine) = self.optional_accelerators.attention_in_engine.as_deref() else {
             return Ok(None);
         };
@@ -261,6 +279,7 @@ impl Qwen3_5ModelBase {
                 layer_index: decoder_layer_index,
                 hidden_states: &ane_input,
                 tile_count,
+                pre_prepared_tiles,
             }),
         )
     }
@@ -592,55 +611,9 @@ impl Qwen3_5ModelBase {
     }
 }
 
-/// Computes `(tile_count, offloaded_tokens, leading_prefix_tensor)` for one
-/// `[1, tokens, channels]` activation given an ANE `tile_token_count`.
-pub fn slice_ane_tiled_prefix(
-    runtime: &runtime_integration::MlxRuntime,
-    hidden_states: &MlxArray,
-    tile_token_count: usize,
-) -> Result<Option<(usize, i32, MlxArray)>, TextExecutionError> {
-    let shape = hidden_states.shape();
-    let tile_width = i32::try_from(tile_token_count).unwrap_or(0);
-    if shape.len() != 3 || shape[0] != 1 || tile_width <= 0 || shape[1] < tile_width {
-        return Ok(None);
-    }
-    let tile_count = (shape[1] / tile_width) as usize;
-    let offloaded_tokens = (tile_count as i32) * tile_width;
-    let ane_input = slice_leading_tokens(runtime, hidden_states, offloaded_tokens)?;
-    Ok(Some((tile_count, offloaded_tokens, ane_input)))
-}
-
-pub(crate) fn slice_leading_tokens(
-    runtime: &runtime_integration::MlxRuntime,
-    hidden_states: &MlxArray,
-    leading_tokens: i32,
-) -> Result<MlxArray, TextExecutionError> {
-    let shape = hidden_states.shape();
-    if leading_tokens == shape[1] {
-        return Ok(hidden_states.retain()?);
-    }
-    Ok(runtime.slice(
-        hidden_states,
-        &[0, 0, 0],
-        &[shape[0], leading_tokens, shape[2]],
-        &[1, 1, 1],
-    )?)
-}
-
-pub fn slice_trailing_tokens(
-    runtime: &runtime_integration::MlxRuntime,
-    hidden_states: &MlxArray,
-    start_token: i32,
-    total_tokens: i32,
-) -> Result<MlxArray, TextExecutionError> {
-    let shape = hidden_states.shape();
-    Ok(runtime.slice(
-        hidden_states,
-        &[0, start_token, 0],
-        &[shape[0], total_tokens, shape[2]],
-        &[1, 1, 1],
-    )?)
-}
+pub use crate::qwen3_5_core::model::attention::attention_in_engine::{
+    slice_ane_tiled_prefix, slice_trailing_tokens,
+};
 
 /// Shared `CB2` flush + ANE output-gate dispatch/join + trailing-token GPU
 /// fallback used by both GDN `in_proj_z` (#3662) and full-attention `q_gate`

@@ -590,6 +590,7 @@ impl Qwen3_5Model {
             hidden_states,
             mixture_of_experts_weights,
             should_use_compiled_elementwise_graphs,
+            None,
             performance_attribution,
         )?;
         Ok(Some(layer_output))

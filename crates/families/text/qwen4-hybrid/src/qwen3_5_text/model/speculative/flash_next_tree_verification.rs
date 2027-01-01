@@ -522,6 +522,7 @@ impl Qwen3_5TextModel {
                 &decoder_weights.input_normalization_weight,
                 &flash_next.lane_connections.attention,
                 architecture,
+                None,
             )?;
             return Ok((read, None));
         };

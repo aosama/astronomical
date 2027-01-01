@@ -34,6 +34,8 @@ fn should_cleanup_sibling_ephemeral_directory_when_concurrent_compile_fails() {
         Ok(CompiledSlicePackage {
             compiled_path: first_dir.join("shared_expert.mlmodelc"),
             ephemeral_directory: Some(first_dir.clone()),
+            portable_package: None,
+            was_cached_before_load: false,
         }),
         Err("simulated second package failure".to_owned()),
     );

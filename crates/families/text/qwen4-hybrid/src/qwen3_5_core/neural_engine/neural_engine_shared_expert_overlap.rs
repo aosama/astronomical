@@ -23,7 +23,7 @@ use super::neural_engine_mixer_out_offload::{
 };
 use crate::qwen3_5_core::model::attention::mixer_out_engine::{
     AneOverlapTileRequest, AnePrefillEngineTelemetry, PendingAneOverlapOutput,
-    PreparedAneOverlapTiles,
+    PrePreparedAneInputTiles, PreparedAneOverlapTiles,
 };
 use crate::qwen3_5_core::model::attention::shared_expert_engine::{
     PreparedSharedExpertTiles, SharedExpertOverlapEngine, SharedExpertOverlapTelemetry,
@@ -173,29 +173,54 @@ impl AsyncOverlapCore {
         self.is_paused.store(is_paused, Ordering::Relaxed);
     }
 
+    pub(crate) fn is_pre_scaled_w8a8(&self) -> bool {
+        self.is_pre_scaled_w8a8
+    }
+
     pub(crate) fn has_failed(&self) -> bool {
         self.counters.has_failed.load(Ordering::Relaxed)
     }
 
     /// Formats `hidden_states` into channel-major fp16 tiles (+ optional
     /// `PreScaledW8A8` per-token peaks) and flushes `CB1` via `async_eval`
-    /// before the caller enqueues concurrent GPU work (`CB2`).
+    /// before the caller enqueues concurrent GPU work (`CB2`). When
+    /// `pre_prepared_tiles` already matches this engine's tile width and
+    /// scaling mode (#3688), skips the standalone Metal transpose dispatch.
     pub(crate) fn prepare_and_flush_cb1(
         &self,
         runtime: &MlxRuntime,
         slot_index: usize,
         hidden_states: &MlxArray,
         tile_count: usize,
+        pre_prepared_tiles: Option<&PrePreparedAneInputTiles>,
     ) -> Result<PreparedAsyncOverlap, String> {
         let handoff_started = Instant::now();
-        let (prepared_tiles, token_peaks) = prepare_channel_major_tiles_and_peaks(
-            runtime,
-            self.output_transpose_kernels.as_deref(),
-            hidden_states,
-            self.shape.token_count,
-            false,
-            self.is_pre_scaled_w8a8,
-        )?;
+        let (prepared_tiles, token_peaks) = if let Some(pre) = pre_prepared_tiles
+            && pre.tile_count == tile_count
+            && pre.tile_token_count == self.shape.token_count
+            && pre.compute_unit_scale == self.is_pre_scaled_w8a8
+            && pre.token_peaks.is_some() == self.is_pre_scaled_w8a8
+        {
+            let retained_tiles = pre
+                .channel_major_fp16
+                .retain()
+                .map_err(|error| error.to_string())?;
+            let retained_peaks = pre
+                .token_peaks
+                .as_ref()
+                .map(|peaks| peaks.retain().map_err(|error| error.to_string()))
+                .transpose()?;
+            (retained_tiles, retained_peaks)
+        } else {
+            prepare_channel_major_tiles_and_peaks(
+                runtime,
+                self.output_transpose_kernels.as_deref(),
+                hidden_states,
+                self.shape.token_count,
+                false,
+                self.is_pre_scaled_w8a8,
+            )?
+        };
         match token_peaks.as_ref() {
             Some(peaks) => runtime
                 .async_eval_arrays(&[&prepared_tiles, peaks])
@@ -521,6 +546,7 @@ impl SharedExpertOverlapEngine for NeuralEngineSharedExpertOverlap {
             request.layer_index,
             request.hidden_states,
             request.tile_count,
+            request.pre_prepared_tiles,
         )?))
     }
 }

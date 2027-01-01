@@ -76,6 +76,9 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         block_input: &MlxArray,
         attention_weights: &crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights,
         indexer: Option<&crate::qwen4_exp::state::layer_weights::SparseAttentionIndexerWeights>,
+        pre_prepared_ane_tiles: Option<
+            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+        >,
     ) -> Result<super::sparse_attention_ane_in::SparseProjectedQkv, TextExecutionError> {
         if let Some(ane_projected) = self.try_project_full_attention_in_on_ane(
             layer_index,
@@ -89,6 +92,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             layer_index,
             block_input,
             attention_weights,
+            pre_prepared_ane_tiles,
         )? {
             return Ok(async_gate_projected);
         }

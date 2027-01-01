@@ -67,6 +67,32 @@ impl Qwen3_5Model {
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        self.forward_qwen3_5_moe_with_ane_tiles(
+            hidden_states,
+            mixture_of_experts_weights,
+            expert_pager,
+            layer_index,
+            should_use_compiled_elementwise_graphs,
+            paged_execution_mode,
+            None,
+            performance_attribution,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_qwen3_5_moe_with_ane_tiles(
+        &self,
+        hidden_states: &MlxArray,
+        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
+        expert_pager: &Qwen3_5ExpertPager,
+        layer_index: usize,
+        should_use_compiled_elementwise_graphs: bool,
+        paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
+        pre_prepared_ane_tiles: Option<
+            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+        >,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
         let token_count = paged_token_count(&hidden_states.shape())?;
         let should_use_loaded_model_mode = matches!(
             paged_execution_mode,
@@ -92,6 +118,7 @@ impl Qwen3_5Model {
             should_use_loaded_model_mode,
             should_use_compiled_elementwise_graphs,
             paged_execution_mode,
+            pre_prepared_ane_tiles,
             performance_attribution,
         )
     }
@@ -107,6 +134,9 @@ impl Qwen3_5Model {
         should_use_loaded_model_mode: bool,
         should_use_compiled_elementwise_graphs: bool,
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
+        pre_prepared_ane_tiles: Option<
+            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+        >,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let (selected_indices, selected_scores) = performance_attribution.measure_operation(
@@ -125,6 +155,7 @@ impl Qwen3_5Model {
             mixture_of_experts_weights,
             hidden_states,
             should_use_compiled_elementwise_graphs,
+            pre_prepared_ane_tiles,
         };
         self.retain_decode_route_if_observed(
             should_use_loaded_model_mode,

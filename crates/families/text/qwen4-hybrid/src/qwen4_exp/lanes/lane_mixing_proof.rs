@@ -209,40 +209,162 @@ fn auxiliary_kernels_match_composed(
     operand_spread: f32,
     rms_norm_epsilon: f32,
 ) -> Result<bool, TextExecutionError> {
-    if !grouped_rms_norm_matches_composed(runtime, kernels, lanes, hidden_width, rms_norm_epsilon)?
-        || !hc_prefill_write_norm_matches_composed(
-            runtime,
-            kernels,
-            lanes,
-            hidden_width,
-            operand_spread,
-            rms_norm_epsilon,
-        )?
-    {
-        return Ok(false);
-    }
-    if !precise_sigmoid_gate_matches_composed(runtime, kernels, lanes, raw_lane_weights)? {
-        return Ok(false);
-    }
-    if !dilated_depthwise_conv1d_silu_matches_composed(
-        runtime,
-        kernels,
-        hidden_width,
-        operand_spread,
-    )? {
-        return Ok(false);
-    }
-    if !ngram_lane_gate_matches_composed(
+    let norms_match =
+        grouped_rms_norm_matches_composed(runtime, kernels, lanes, hidden_width, rms_norm_epsilon)?
+            && hc_prefill_write_norm_matches_composed(
+                runtime,
+                kernels,
+                lanes,
+                hidden_width,
+                operand_spread,
+                rms_norm_epsilon,
+            )?;
+    let gates_and_conv_match =
+        precise_sigmoid_gate_matches_composed(runtime, kernels, lanes, raw_lane_weights)?
+            && dilated_depthwise_conv1d_silu_matches_composed(
+                runtime,
+                kernels,
+                hidden_width,
+                operand_spread,
+            )?;
+    let sparse_and_tiles_match = sparse_and_ane_tile_kernels_match_composed(
         runtime,
         kernels,
         lanes.shape()[1],
         hidden_width,
         operand_spread,
-    )? {
-        return Ok(false);
+    )?;
+    Ok(norms_match && gates_and_conv_match && sparse_and_tiles_match)
+}
+
+fn sparse_and_ane_tile_kernels_match_composed(
+    runtime: &MlxRuntime,
+    kernels: &LaneMixingKernels,
+    row_count: i32,
+    hidden_width: i32,
+    operand_spread: f32,
+) -> Result<bool, TextExecutionError> {
+    Ok(
+        ngram_lane_gate_matches_composed(
+            runtime,
+            kernels,
+            row_count,
+            hidden_width,
+            operand_spread,
+        )? && indexer_block_scores_match_composed(runtime, kernels)?
+            && sparse_attention_mask_matches_composed(runtime, kernels)?
+            && read_lanes_with_ane_tiles_matches_composed(
+                runtime,
+                kernels,
+                hidden_width,
+                operand_spread,
+            )?,
+    )
+}
+
+fn read_lanes_with_ane_tiles_matches_composed(
+    runtime: &MlxRuntime,
+    kernels: &LaneMixingKernels,
+    hidden_width: i32,
+    operand_spread: f32,
+) -> Result<bool, TextExecutionError> {
+    if hidden_width <= 0 || hidden_width % 32 != 0 {
+        return Ok(true);
     }
-    Ok(indexer_block_scores_match_composed(runtime, kernels)?
-        && sparse_attention_mask_matches_composed(runtime, kernels)?)
+    let lane_count = 4_i32;
+    let tile_width = 64_usize;
+    // 75 rows = 1 full 64-token ANE tile + 11 uneven trailing tail rows.
+    let row_count = 75_i32;
+    let raw_weights = proof_bf16_normal(
+        runtime,
+        &[1, row_count, lane_count * hidden_width],
+        operand_spread,
+        3_688,
+    )?;
+    let normalized = proof_bf16_normal(
+        runtime,
+        &[1, row_count, lane_count * hidden_width],
+        operand_spread,
+        3_689,
+    )?;
+    let expected_block_input =
+        composed_lane_read(runtime, &raw_weights, &normalized, lane_count, hidden_width)?;
+    let leading_expected = runtime.slice(
+        &expected_block_input,
+        &[0, 0, 0],
+        &[1, tile_width as i32, hidden_width],
+        &[1, 1, 1],
+    )?;
+    let transpose_kernels =
+        crate::qwen3_5_core::model_math::mixer_out_channel_major_kernels::MixerOutChannelMajorKernels::declare(runtime)?;
+    for compute_unit_scale in [false, true] {
+        let mode_matches = ane_tile_emission_mode_matches_composed(
+            runtime,
+            kernels,
+            &transpose_kernels,
+            (&raw_weights, &normalized),
+            (&expected_block_input, &leading_expected),
+            (lane_count, hidden_width, tile_width, compute_unit_scale),
+        )?;
+        if !mode_matches {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn ane_tile_emission_mode_matches_composed(
+    runtime: &MlxRuntime,
+    kernels: &LaneMixingKernels,
+    transpose_kernels: &crate::qwen3_5_core::model_math::mixer_out_channel_major_kernels::MixerOutChannelMajorKernels,
+    (raw_weights, normalized): (&MlxArray, &MlxArray),
+    (expected_block_input, leading_expected): (&MlxArray, &MlxArray),
+    (lane_count, hidden_width, tile_width, compute_unit_scale): (i32, i32, usize, bool),
+) -> Result<bool, TextExecutionError> {
+    let Some((fused_block_input, pre_tiles)) = kernels.read_lanes_with_ane_tiles(
+        runtime,
+        raw_weights,
+        normalized,
+        lane_count,
+        hidden_width,
+        crate::qwen3_5_core::model::attention::mixer_out_engine::AneTileEmissionSpec {
+            tile_token_count: tile_width,
+            compute_unit_scale,
+        },
+    )?
+    else {
+        return Ok(false);
+    };
+    let Some((expected_tiles, expected_peaks)) = transpose_kernels
+        .try_token_major_to_channel_major_fp16(
+            runtime,
+            leading_expected,
+            tile_width as i32,
+            compute_unit_scale,
+        )?
+    else {
+        return Ok(false);
+    };
+    let arrays_match = have_the_same_bits(runtime, &fused_block_input, expected_block_input)?
+        && have_the_same_bits(runtime, &pre_tiles.channel_major_fp16, &expected_tiles)?;
+    let peaks_match = optional_arrays_have_same_bits(
+        runtime,
+        pre_tiles.token_peaks.as_ref(),
+        expected_peaks.as_ref(),
+    )?;
+    Ok(arrays_match && peaks_match)
+}
+
+fn optional_arrays_have_same_bits(
+    runtime: &MlxRuntime,
+    left: Option<&MlxArray>,
+    right: Option<&MlxArray>,
+) -> Result<bool, TextExecutionError> {
+    match (left, right) {
+        (Some(lhs), Some(rhs)) => have_the_same_bits(runtime, lhs, rhs),
+        (None, None) => Ok(true),
+        _ => Ok(false),
+    }
 }
 
 fn proof_bf16_normal(

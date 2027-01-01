@@ -12,6 +12,7 @@ use neural_engine::decoder_run::mixer_out_runner::MixerOutRunner;
 use neural_engine::decoder_run::parallel_layer_loading::DEFAULT_PARALLEL_LAYER_LOAD_CONCURRENCY;
 use neural_engine::documents::mixer_out::MixerOutShape;
 
+use super::ane_sidecar_program_cache::load_compiled_sidecar_with_retry;
 use super::neural_engine_attention_in_offload::{
     NeuralEngineAttentionInOffload, NeuralEngineAttnGateOverlap,
 };
@@ -68,6 +69,8 @@ impl<'a> SliceLoadProgress<'a> {
 pub(super) struct CompiledSlicePackage {
     pub(super) compiled_path: PathBuf,
     pub(super) ephemeral_directory: Option<PathBuf>,
+    pub(super) portable_package: Option<PathBuf>,
+    pub(super) was_cached_before_load: bool,
 }
 
 impl CompiledSlicePackage {
@@ -294,7 +297,7 @@ fn resolve_slice_package(
     compiled_dir_name: &str,
     cache_directory: Option<&Path>,
 ) -> Result<CompiledSlicePackage, String> {
-    let (compiled_path, ephemeral_directory) = resolve_or_compile_sidecar_package(
+    let resolved = resolve_or_compile_sidecar_package(
         sidecar,
         ANE_DUAL_PREFILL_CACHE_PREFIX,
         slice_digest,
@@ -304,8 +307,10 @@ fn resolve_slice_package(
         cache_directory,
     )?;
     Ok(CompiledSlicePackage {
-        compiled_path,
-        ephemeral_directory,
+        compiled_path: resolved.compiled_path,
+        ephemeral_directory: resolved.ephemeral_directory,
+        portable_package: resolved.portable_package,
+        was_cached_before_load: resolved.was_cached_before_load,
     })
 }
 
@@ -403,8 +408,8 @@ fn compile_and_warm_slice_pair<
 where
     FirstCompileFn: FnOnce() -> Result<CompiledSlicePackage, String> + Send,
     SecondCompileFn: FnOnce() -> Result<CompiledSlicePackage, String>,
-    FirstWarmFn: FnOnce(PathBuf) -> Result<FirstRunner, String>,
-    SecondWarmFn: FnOnce(PathBuf) -> Result<SecondRunner, String>,
+    FirstWarmFn: FnMut(PathBuf) -> Result<FirstRunner, String>,
+    SecondWarmFn: FnMut(PathBuf) -> Result<SecondRunner, String>,
 {
     let (first_outcome, second_outcome) = std::thread::scope(|scope| {
         let first_handle = scope.spawn(first_compile);
@@ -416,7 +421,14 @@ where
     });
     let (first_package, second_package) =
         unwrap_compiled_pair_or_cleanup_ephemeral(first_outcome, second_outcome)?;
-    let first_warmed = match warm_first(first_package.compiled_path.clone()) {
+    let mut warm_first = warm_first;
+    let mut warm_second = warm_second;
+    let first_warmed = match load_compiled_sidecar_with_retry(
+        &first_package.compiled_path,
+        first_package.portable_package.as_deref(),
+        first_package.was_cached_before_load,
+        |path| warm_first(path.to_path_buf()),
+    ) {
         Ok(runner) => WarmedSliceRunner {
             runner,
             ephemeral_directory: first_package.ephemeral_directory,
@@ -427,7 +439,12 @@ where
             return Err(error);
         }
     };
-    let second_warmed = match warm_second(second_package.compiled_path.clone()) {
+    let second_warmed = match load_compiled_sidecar_with_retry(
+        &second_package.compiled_path,
+        second_package.portable_package.as_deref(),
+        second_package.was_cached_before_load,
+        |path| warm_second(path.to_path_buf()),
+    ) {
         Ok(runner) => WarmedSliceRunner {
             runner,
             ephemeral_directory: second_package.ephemeral_directory,
@@ -445,16 +462,23 @@ where
 
 fn warm_single_slice_or_cleanup<Runner, WarmFn>(
     package: CompiledSlicePackage,
-    warm_runner: WarmFn,
+    mut warm_runner: WarmFn,
 ) -> Result<WarmedSliceRunner<Runner>, String>
 where
-    WarmFn: FnOnce(PathBuf) -> Result<Runner, String>,
+    WarmFn: FnMut(PathBuf) -> Result<Runner, String>,
 {
     let CompiledSlicePackage {
         compiled_path,
         ephemeral_directory,
+        portable_package,
+        was_cached_before_load,
     } = package;
-    match warm_runner(compiled_path) {
+    match load_compiled_sidecar_with_retry(
+        &compiled_path,
+        portable_package.as_deref(),
+        was_cached_before_load,
+        |path| warm_runner(path.to_path_buf()),
+    ) {
         Ok(runner) => Ok(WarmedSliceRunner {
             runner,
             ephemeral_directory,

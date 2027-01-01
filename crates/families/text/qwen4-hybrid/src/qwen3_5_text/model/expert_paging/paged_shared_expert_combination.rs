@@ -29,7 +29,9 @@ struct SharedExpertOutputs {
     gate_logits: MlxArray,
 }
 
-use crate::qwen3_5_core::model::attention::shared_expert_engine::AneOverlapTileRequest;
+use crate::qwen3_5_core::model::attention::shared_expert_engine::{
+    AneOverlapTileRequest, PrePreparedAneInputTiles,
+};
 use crate::qwen3_5_core::model::gated_delta_layers::gated_delta_ane_prefill::PendingAneOverlapPlan;
 
 impl Qwen3_5Model {
@@ -39,6 +41,7 @@ impl Qwen3_5Model {
         &self,
         layer_index: usize,
         hidden_states: &MlxArray,
+        pre_prepared_tiles: Option<&PrePreparedAneInputTiles>,
     ) -> Result<Option<PendingAneOverlapPlan>, TextExecutionError> {
         let Some(engine) = self
             .optional_accelerators
@@ -72,6 +75,7 @@ impl Qwen3_5Model {
                 layer_index,
                 hidden_states: &ane_input,
                 tile_count,
+                pre_prepared_tiles,
             }),
         )
     }

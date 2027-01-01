@@ -26,22 +26,10 @@ use super::super::request_state::IndexerLayerState;
 use super::sparse_attention::{
     IndexerQueries, SparseAttentionIndexerForwardOptions, SubBlockIndexerKeys,
 };
+pub use super::sparse_attention_tree_geometry::TreeSparseAttentionRows;
 use super::sparse_attention_tree_geometry::{
     TreeSparseBlockGeometry, build_tree_sparse_block_geometry,
 };
-
-/// Per-layer sparse-attention tensors retained between tree verification and commit.
-pub struct TreeSparseAttentionRows {
-    /// Storage-encoded rotated keys (`[1, kv_heads, rows, head_dim]` in plain
-    /// KV mode, or quantized storage representation when KV quantization is enabled).
-    pub rotated_keys: MlxArray,
-    /// Storage-encoded transposed values (`[1, kv_heads, rows, head_dim]` in
-    /// plain KV mode, or quantized storage representation when KV quantization is enabled).
-    pub transposed_values: MlxArray,
-    /// `[1, rows, indexer_head_dim]` raw unrotated indexer keys for commit folding.
-    pub raw_indexer_keys: MlxArray,
-    pub layer_index: usize,
-}
 
 impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
     /// Runs one Flash-Next QSA full-attention layer over `tree_rows` without
@@ -60,8 +48,13 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         indexer_state: Option<&IndexerLayerState>,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<(MlxArray, TreeSparseAttentionRows), TextExecutionError> {
-        let projected =
-            self.project_fused_qkv_and_indexer(None, block_input, full_weights, Some(indexer))?;
+        let projected = self.project_fused_qkv_and_indexer(
+            None,
+            block_input,
+            full_weights,
+            Some(indexer),
+            None,
+        )?;
         let inputs = self.rotated_attention_inputs_with_optional_combined(
             block_input,
             projected.precomputed_qkv(),

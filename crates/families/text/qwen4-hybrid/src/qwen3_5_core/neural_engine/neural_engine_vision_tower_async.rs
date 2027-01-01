@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use engine_core::inference_engine::LoadProgressReporter;
@@ -13,12 +13,16 @@ use mlx_bridge::{MlxArray, MlxDtype};
 use neural_engine::decoder_run::async_vision_encoder_runner::{
     AsyncVisionEncoderRunner, PendingAsyncVisionEncode,
 };
+use neural_engine_runtime::host_description::current_host_environment;
 use runtime_integration::{MlxRuntime, array_from_raw_bytes};
 use text_generation::execution_error::TextExecutionError;
 
+use super::ane_sidecar_program_cache::{sanitize_host_key, sidecar_program_cache_entry_directory};
 use super::vision_in_flight_guard::VisionInFlightPauseGuard;
 use crate::qwen3_5_core::artifacts::{QwenAneVisionWeightEncoding, ValidatedQwenAneVisionSidecar};
 use crate::qwen3_5_core::vision::PendingSingleImageEncode;
+
+pub(super) const ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX: &str = "qwen-ane-vision";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct AneVisionTelemetryCounters {
@@ -252,4 +256,29 @@ fn fp16_bits_as_little_endian_bytes(fp16_bits: &[u16]) -> Vec<u8> {
         bytes.extend_from_slice(&half_bits.to_le_bytes());
     }
     bytes
+}
+
+pub(super) fn resolve_compiled_vision_program_cache_path(
+    astro_neural_engine_program_cache_directory: Option<&Path>,
+    manifest_sha256: &str,
+    state: &mut LazyAneVisionState,
+) -> Result<PathBuf, TextExecutionError> {
+    if let Some(astro_neural_engine_program_cache_root) =
+        astro_neural_engine_program_cache_directory
+    {
+        return Ok(sidecar_program_cache_entry_directory(
+            astro_neural_engine_program_cache_root,
+            ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX,
+            manifest_sha256,
+        )
+        .join("vision_tower.mlmodelc"));
+    }
+    let short_digest = manifest_sha256.get(..16).unwrap_or(manifest_sha256);
+    let host_suffix = sanitize_host_key(current_host_environment().unwrap_or("unknown-host"));
+    let ephemeral_root = std::env::temp_dir().join(format!(
+        "{ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX}-{short_digest}-{host_suffix}-pid-{}",
+        std::process::id()
+    ));
+    state.ephemeral_compile_directory = Some(ephemeral_root.clone());
+    Ok(ephemeral_root.join("vision_tower.mlmodelc"))
 }

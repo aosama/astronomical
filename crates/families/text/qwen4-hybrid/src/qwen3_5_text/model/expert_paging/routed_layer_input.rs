@@ -4,6 +4,7 @@
 
 use mlx_bridge::MlxArray;
 
+use crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles;
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5ExpertPager;
 use crate::qwen3_5_text::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
 
@@ -20,4 +21,6 @@ pub(in crate::qwen3_5_text::model) struct RoutedLayerInput<'forward> {
         &'forward Qwen3_5MoEFeedForwardWeights,
     pub(in crate::qwen3_5_text::model) hidden_states: &'forward MlxArray,
     pub(in crate::qwen3_5_text::model) should_use_compiled_elementwise_graphs: bool,
+    pub(in crate::qwen3_5_text::model) pre_prepared_ane_tiles:
+        Option<&'forward PrePreparedAneInputTiles>,
 }

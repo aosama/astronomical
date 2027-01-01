@@ -28,22 +28,17 @@
 //! them against the composed steps on this GPU (`enable_fused_lane_mixing`).
 //! The Metal sources live under `metal/astro_family_qwen4_hybrid_*.metal`.
 
-use mlx_bridge::{
-    MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument,
-};
-use model_primitives::metal_kernel_declaration::{declare_metal_kernel, float_define};
-use model_primitives::metal_kernel_template::{
-    dtype as dtype_template_argument, integer as integer_template_argument,
-};
+use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput};
+use model_primitives::metal_kernel_template::integer as integer_template_argument;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
-use crate::metal_kernels::{
-    ASTRO_FAMILY_QWEN4_HYBRID_DILATED_DEPTHWISE_CONV1D_SILU,
-    ASTRO_FAMILY_QWEN4_HYBRID_GROUPED_RMS_NORM, ASTRO_FAMILY_QWEN4_HYBRID_HC_PREFILL_WRITE_NORM,
-    ASTRO_FAMILY_QWEN4_HYBRID_INDEXER_BLOCK_SCORES, ASTRO_FAMILY_QWEN4_HYBRID_LANE_MIXING_GATE,
-    ASTRO_FAMILY_QWEN4_HYBRID_LANE_MIXING_READ, ASTRO_FAMILY_QWEN4_HYBRID_LANE_MIXING_WRITE_BACK,
-    ASTRO_FAMILY_QWEN4_HYBRID_PRECISE_SIGMOID_GATE,
-    ASTRO_FAMILY_QWEN4_HYBRID_SPARSE_ATTENTION_MASK,
+use super::lane_mixing_kernels_helpers::{
+    bfloat16_template_argument, declare_auxiliary_qwen4_kernels, declare_core_lane_kernels,
+    grouped_rms_norm_threadgroup_size, lane_mixing_error, only_output, rank_three,
+    sparse_mask_bitset_words, validated_write_norm_geometry,
+};
+use crate::qwen3_5_core::model::attention::mixer_out_engine::{
+    AneTileEmissionSpec, PrePreparedAneInputTiles,
 };
 
 /// Threads a threadgroup: one SIMD group's worth for tiny gate kernels, or up
@@ -51,7 +46,6 @@ use crate::metal_kernels::{
 const THREADS_A_GROUP: i32 = 32;
 const WIDE_THREADS_A_GROUP: i32 = 256;
 const SPARSE_MASK_THREADS_A_GROUP: i32 = 256;
-const MAX_SPARSE_MASK_BITSET_WORDS: i32 = 512;
 
 /// What a gate kernel computes from `x / lanes`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +61,7 @@ enum GateKind {
 pub struct LaneMixingKernels {
     gate: MlxMetalKernel,
     read_lanes: MlxMetalKernel,
+    read_lanes_ane_tiles: MlxMetalKernel,
     write_back: MlxMetalKernel,
     hc_prefill_write_norm: MlxMetalKernel,
     grouped_rms_norm: MlxMetalKernel,
@@ -89,7 +84,8 @@ impl LaneMixingKernels {
         if lane_count <= 0 || lane_count.count_ones() != 1 {
             return Ok(None);
         }
-        let (gate, read_lanes, write_back) = declare_core_lane_kernels(lane_count)?;
+        let (gate, read_lanes, read_lanes_ane_tiles, write_back) =
+            declare_core_lane_kernels(lane_count)?;
         let [
             grouped_rms_norm,
             hc_prefill_write_norm,
@@ -101,6 +97,7 @@ impl LaneMixingKernels {
         Ok(Some(Self {
             gate,
             read_lanes,
+            read_lanes_ane_tiles,
             write_back,
             hc_prefill_write_norm,
             grouped_rms_norm,
@@ -193,6 +190,94 @@ impl LaneMixingKernels {
             ],
         )?;
         only_output(outputs)
+    }
+
+    /// Fused `lane_mixing_read` + channel-major FP16 ANE tile emitter (and
+    /// optional `PreScaledW8A8` per-token peaks) in one launch (#3688).
+    /// Returns `Ok(None)` when geometry falls outside the 32-aligned prefill
+    /// tile contract so callers fall back seamlessly to [`Self::read_lanes`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_lanes_with_ane_tiles(
+        &self,
+        runtime: &MlxRuntime,
+        raw_weights: &MlxArray,
+        normalized: &MlxArray,
+        lane_count: i32,
+        hidden_width: i32,
+        ane_spec: AneTileEmissionSpec,
+    ) -> Result<Option<(MlxArray, PrePreparedAneInputTiles)>, MlxRuntimeError> {
+        let [_, row_count, lanes_width] = rank_three(&raw_weights.shape())?;
+        let Ok(tile_width) = i32::try_from(ane_spec.tile_token_count) else {
+            return Ok(None);
+        };
+        if normalized.shape() != raw_weights.shape()
+            || lane_count * hidden_width != lanes_width
+            || hidden_width <= 0
+            || hidden_width % 32 != 0
+            || tile_width <= 0
+            || tile_width % 32 != 0
+            || row_count < tile_width
+        {
+            return Ok(None);
+        }
+        let tile_count = (row_count / tile_width) as usize;
+        let tile_count_i32 = tile_count as i32;
+        let token_blocks = (row_count + 31) / 32;
+        let (grid, peaks_shape, compute_unit_scale_int) = if ane_spec.compute_unit_scale {
+            (
+                [WIDE_THREADS_A_GROUP, token_blocks, 1],
+                vec![tile_count_i32, tile_width],
+                1,
+            )
+        } else {
+            (
+                [WIDE_THREADS_A_GROUP, token_blocks, hidden_width / 32],
+                vec![1],
+                0,
+            )
+        };
+        let outputs = runtime.apply_metal_kernel(
+            &self.read_lanes_ane_tiles,
+            &[raw_weights, normalized],
+            &[
+                MlxMetalKernelOutput::new(vec![1, row_count, hidden_width], MlxDtype::BFloat16),
+                MlxMetalKernelOutput::new(
+                    vec![tile_count_i32, hidden_width, tile_width],
+                    MlxDtype::Float16,
+                ),
+                MlxMetalKernelOutput::new(peaks_shape, MlxDtype::Float32),
+            ],
+            grid,
+            [WIDE_THREADS_A_GROUP, 1, 1],
+            &[
+                bfloat16_template_argument(),
+                integer_template_argument("H", hidden_width),
+                integer_template_argument("L", lane_count),
+                integer_template_argument("TILE_WIDTH", tile_width),
+                integer_template_argument("COMPUTE_UNIT_SCALE", compute_unit_scale_int),
+            ],
+        )?;
+        let mut output_iter = outputs.into_iter();
+        let block_input = output_iter
+            .next()
+            .ok_or_else(|| lane_mixing_error("read_lanes_ane_tiles returned no block_input"))?;
+        let channel_major_fp16 = output_iter.next().ok_or_else(|| {
+            lane_mixing_error("read_lanes_ane_tiles returned no channel_major_fp16")
+        })?;
+        let token_peaks_raw = output_iter
+            .next()
+            .ok_or_else(|| lane_mixing_error("read_lanes_ane_tiles returned no token_peaks"))?;
+        let token_peaks = ane_spec.compute_unit_scale.then_some(token_peaks_raw);
+        Ok(Some((
+            block_input,
+            PrePreparedAneInputTiles {
+                channel_major_fp16,
+                token_peaks,
+                tile_count,
+                tile_token_count: ane_spec.tile_token_count,
+                compute_unit_scale: ane_spec.compute_unit_scale,
+            },
+        )))
     }
 
     /// Single-pass float32 grouped RMS norm over every `group_width` features
@@ -530,157 +615,4 @@ pub fn are_all_bfloat16(operands: &[&MlxArray]) -> bool {
         are_bfloat16 &= operand.dtype() == MlxDtype::BFloat16;
     }
     are_bfloat16
-}
-
-fn rank_three(shape: &[i32]) -> Result<[i32; 3], MlxRuntimeError> {
-    match shape {
-        [1, row_count, width] if *row_count > 0 && *width > 0 => Ok([1, *row_count, *width]),
-        _ => Err(lane_mixing_error(
-            "a lane-mixing kernel takes [1, rows, width] operands",
-        )),
-    }
-}
-
-fn only_output(mut outputs: Vec<MlxArray>) -> Result<MlxArray, MlxRuntimeError> {
-    outputs
-        .pop()
-        .ok_or_else(|| lane_mixing_error("a lane-mixing kernel returned no output"))
-}
-
-fn bfloat16_template_argument() -> MlxMetalKernelTemplateArgument {
-    dtype_template_argument("T", MlxDtype::BFloat16)
-}
-
-fn declare_core_lane_kernels(
-    lane_count: i32,
-) -> Result<(MlxMetalKernel, MlxMetalKernel, MlxMetalKernel), MlxRuntimeError> {
-    Ok((
-        declare_metal_kernel(
-            &ASTRO_FAMILY_QWEN4_HYBRID_LANE_MIXING_GATE,
-            &[float_define("INVERSE_LANE_COUNT", 1.0 / lane_count as f32)],
-        )?,
-        declare_metal_kernel(&ASTRO_FAMILY_QWEN4_HYBRID_LANE_MIXING_READ, &[])?,
-        declare_metal_kernel(&ASTRO_FAMILY_QWEN4_HYBRID_LANE_MIXING_WRITE_BACK, &[])?,
-    ))
-}
-
-fn declare_auxiliary_qwen4_kernels(
-    rms_norm_epsilon: f32,
-) -> Result<[MlxMetalKernel; 6], MlxRuntimeError> {
-    let epsilon_define = [float_define("EPSILON", rms_norm_epsilon)];
-    Ok([
-        declare_metal_kernel(&ASTRO_FAMILY_QWEN4_HYBRID_GROUPED_RMS_NORM, &epsilon_define)?,
-        declare_metal_kernel(
-            &ASTRO_FAMILY_QWEN4_HYBRID_HC_PREFILL_WRITE_NORM,
-            &epsilon_define,
-        )?,
-        declare_metal_kernel(&ASTRO_FAMILY_QWEN4_HYBRID_PRECISE_SIGMOID_GATE, &[])?,
-        declare_metal_kernel(
-            &ASTRO_FAMILY_QWEN4_HYBRID_DILATED_DEPTHWISE_CONV1D_SILU,
-            &[],
-        )?,
-        declare_metal_kernel(&ASTRO_FAMILY_QWEN4_HYBRID_INDEXER_BLOCK_SCORES, &[])?,
-        declare_metal_kernel(&ASTRO_FAMILY_QWEN4_HYBRID_SPARSE_ATTENTION_MASK, &[])?,
-    ])
-}
-
-/// Uses a single 32-lane simdgroup (zero barriers) for narrow vectorized widths
-/// (`<= 256`, e.g., Q/K norms of 128 or 256 where each lane holds 1-2 `vec4`s)
-/// and 256 threads for wide residual lanes (`2048`/`2560`).
-fn grouped_rms_norm_threadgroup_size(group_width: i32) -> i32 {
-    if group_width > 256 {
-        256
-    } else if group_width % 4 == 0 {
-        32
-    } else if group_width >= 128 {
-        128
-    } else {
-        32
-    }
-}
-
-fn validated_write_norm_geometry(
-    lanes: &MlxArray,
-    block_output: &MlxArray,
-    lane_weights: &MlxArray,
-    norm_scale: &MlxArray,
-    epsilon: f32,
-    expected_epsilon_bits: u32,
-) -> Option<(i32, i32, i32, Vec<i32>)> {
-    if !are_all_bfloat16(&[lanes, block_output, lane_weights])
-        || norm_scale.dtype() != MlxDtype::Float32
-        || epsilon.to_bits() != expected_epsilon_bits
-    {
-        return None;
-    }
-    let lanes_shape = lanes.shape();
-    let block_shape = block_output.shape();
-    let weights_shape = lane_weights.shape();
-    let scale_shape = norm_scale.shape();
-    let ([1, row_count, lanes_width], [1, block_rows, hidden_width], [1, weight_rows, lane_count]) = (
-        lanes_shape.as_slice(),
-        block_shape.as_slice(),
-        weights_shape.as_slice(),
-    ) else {
-        return None;
-    };
-    let valid = *row_count > 0
-        && *block_rows == *row_count
-        && *weight_rows == *row_count
-        && *hidden_width > 0
-        && *lane_count > 0
-        && lane_count.checked_mul(*hidden_width) == Some(*lanes_width)
-        && scale_shape.as_slice() == [*lanes_width];
-    valid.then_some((*row_count, *hidden_width, *lane_count, lanes_shape))
-}
-
-fn sparse_mask_bitset_words(key_count: i32, compress_ratio: i32) -> Option<i32> {
-    if key_count <= 0 || compress_ratio <= 0 {
-        return None;
-    }
-    let total_blocks = key_count / compress_ratio;
-    let words_needed = (total_blocks + 31) / 32;
-    if words_needed <= 64 {
-        Some(64)
-    } else if words_needed <= 256 {
-        Some(256)
-    } else if words_needed <= MAX_SPARSE_MASK_BITSET_WORDS {
-        Some(MAX_SPARSE_MASK_BITSET_WORDS)
-    } else {
-        None
-    }
-}
-
-fn lane_mixing_error(description: &'static str) -> MlxRuntimeError {
-    MlxRuntimeError::RuntimeOperation {
-        operation: "apply a fused lane-mixing kernel",
-        description: description.to_owned(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{grouped_rms_norm_threadgroup_size, sparse_mask_bitset_words};
-
-    #[test]
-    fn should_select_smallest_bitset_tier_and_reject_out_of_range_context() {
-        assert_eq!(sparse_mask_bitset_words(4_096, 4), Some(64));
-        assert_eq!(sparse_mask_bitset_words(8_192, 4), Some(64));
-        assert_eq!(sparse_mask_bitset_words(8_196, 4), Some(256));
-        assert_eq!(sparse_mask_bitset_words(32_768, 4), Some(256));
-        assert_eq!(sparse_mask_bitset_words(65_536, 4), Some(512));
-        assert_eq!(sparse_mask_bitset_words(65_540, 4), None);
-        assert_eq!(sparse_mask_bitset_words(0, 4), None);
-        assert_eq!(sparse_mask_bitset_words(4_096, 0), None);
-    }
-
-    #[test]
-    fn should_choose_zero_barrier_simdgroup_for_narrow_vectorized_rms_norm_widths() {
-        assert_eq!(grouped_rms_norm_threadgroup_size(128), 32);
-        assert_eq!(grouped_rms_norm_threadgroup_size(256), 32);
-        assert_eq!(grouped_rms_norm_threadgroup_size(5), 32);
-        assert_eq!(grouped_rms_norm_threadgroup_size(129), 128);
-        assert_eq!(grouped_rms_norm_threadgroup_size(2_048), 256);
-        assert_eq!(grouped_rms_norm_threadgroup_size(2_560), 256);
-    }
 }

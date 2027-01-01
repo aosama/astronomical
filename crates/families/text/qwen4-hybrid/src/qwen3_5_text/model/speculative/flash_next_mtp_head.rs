@@ -266,6 +266,7 @@ impl Qwen3_5Model {
                 block_input: last_attention_output,
                 lanes: last_lanes,
                 write_back_weights: last_write_back_weights,
+                pre_prepared_ane_tiles: None,
             },
         ))
     }

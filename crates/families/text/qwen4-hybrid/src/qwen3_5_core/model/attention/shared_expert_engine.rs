@@ -17,7 +17,8 @@
 
 use super::mixer_out_engine::AnePrefillEngineTelemetry;
 pub use super::mixer_out_engine::{
-    AneOverlapTileRequest, PendingAneOverlapOutput as PendingSharedExpertOutput,
+    AneOverlapTileRequest, AneTileEmissionSpec,
+    PendingAneOverlapOutput as PendingSharedExpertOutput, PrePreparedAneInputTiles,
     PreparedAneOverlapTiles as PreparedSharedExpertTiles,
 };
 
@@ -33,6 +34,15 @@ pub trait SharedExpertOverlapEngine: std::fmt::Debug {
     /// Whether `token_count` has at least one full ANE tile and overlap is
     /// active, unpaused, and healthy.
     fn handles(&self, token_count: i32) -> bool;
+
+    /// Returns tile emission geometry when the caller can fuse channel-major
+    /// FP16 tile generation into `lane_mixing_read` (#3688).
+    fn ane_tile_emission_spec(&self, token_count: i32) -> Option<AneTileEmissionSpec> {
+        self.handles(token_count).then(|| AneTileEmissionSpec {
+            tile_token_count: self.tile_token_count(),
+            compute_unit_scale: false,
+        })
+    }
 
     /// Whether errors abort the forward pass (hardware parity contracts) or
     /// fall back gracefully to the GPU shared expert (live serving).

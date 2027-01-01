@@ -11,11 +11,12 @@
 
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::MlxRuntime;
+use text_generation::execution_error::TextExecutionError;
 
 use super::mixer_out_engine::AnePrefillEngineTelemetry;
 pub use super::mixer_out_engine::{
-    AneOverlapTileRequest, PendingAneOverlapOutput as PendingLinearOutputGate,
-    PreparedAneOverlapTiles as PreparedLinearOutputGateTiles,
+    AneOverlapTileRequest, AneTileEmissionSpec, PendingAneOverlapOutput as PendingLinearOutputGate,
+    PrePreparedAneInputTiles, PreparedAneOverlapTiles as PreparedLinearOutputGateTiles,
 };
 
 /// Live session telemetry for ANE `Attention-IN` or async `in_proj_z` execution.
@@ -66,6 +67,18 @@ pub trait AttentionInEngine: std::fmt::Debug {
         false
     }
 
+    /// Returns tile emission geometry when the caller can fuse channel-major
+    /// FP16 tile generation (and optional `PreScaledW8A8` peak extraction) into
+    /// `lane_mixing_read` (#3688).
+    fn async_linear_gate_tile_emission_spec(
+        &self,
+        layer_index: usize,
+        token_count: i32,
+    ) -> Option<AneTileEmissionSpec> {
+        let _ = (layer_index, token_count);
+        None
+    }
+
     /// Prepares channel-major fp16 tiles (and optional `PreScaledW8A8` peaks)
     /// for `request.hidden_states` and flushes them in `CB1`.
     fn prepare_linear_gate_cb1(
@@ -91,4 +104,54 @@ pub trait AttentionInEngine: std::fmt::Debug {
 
     /// Snapshot of cumulative invocations and timings since model load.
     fn telemetry_snapshot(&self) -> AttentionInTelemetry;
+}
+
+/// Computes `(tile_count, offloaded_tokens, leading_prefix_tensor)` for one
+/// `[1, tokens, channels]` activation given an ANE `tile_token_count`.
+pub fn slice_ane_tiled_prefix(
+    runtime: &MlxRuntime,
+    hidden_states: &MlxArray,
+    tile_token_count: usize,
+) -> Result<Option<(usize, i32, MlxArray)>, TextExecutionError> {
+    let shape = hidden_states.shape();
+    let tile_width = i32::try_from(tile_token_count).unwrap_or(0);
+    if shape.len() != 3 || shape[0] != 1 || tile_width <= 0 || shape[1] < tile_width {
+        return Ok(None);
+    }
+    let tile_count = (shape[1] / tile_width) as usize;
+    let offloaded_tokens = (tile_count as i32) * tile_width;
+    let ane_input = slice_leading_tokens(runtime, hidden_states, offloaded_tokens)?;
+    Ok(Some((tile_count, offloaded_tokens, ane_input)))
+}
+
+pub(crate) fn slice_leading_tokens(
+    runtime: &MlxRuntime,
+    hidden_states: &MlxArray,
+    leading_tokens: i32,
+) -> Result<MlxArray, TextExecutionError> {
+    let shape = hidden_states.shape();
+    if leading_tokens == shape[1] {
+        return Ok(hidden_states.retain()?);
+    }
+    Ok(runtime.slice(
+        hidden_states,
+        &[0, 0, 0],
+        &[shape[0], leading_tokens, shape[2]],
+        &[1, 1, 1],
+    )?)
+}
+
+pub fn slice_trailing_tokens(
+    runtime: &MlxRuntime,
+    hidden_states: &MlxArray,
+    start_token: i32,
+    total_tokens: i32,
+) -> Result<MlxArray, TextExecutionError> {
+    let shape = hidden_states.shape();
+    Ok(runtime.slice(
+        hidden_states,
+        &[0, start_token, 0],
+        &[shape[0], total_tokens, shape[2]],
+        &[1, 1, 1],
+    )?)
 }
