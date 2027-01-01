@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use engine_core::{AstroSsdPromptCacheDiskStoreConfig, DynInferenceEngine};
-use ipc_protocol::WorkerDecodeAstroExpertCachePolicy;
+use ipc_protocol::{WorkerChunkingConfiguration, WorkerDecodeAstroExpertCachePolicy};
 
 use crate::TextInferenceRequest;
 
@@ -40,4 +40,20 @@ pub struct ChatFamilySettings {
     /// Optional explicit upper bound (`1..=8`) on concurrent serving slots;
     /// `None` lets `MemoryLedger` govern admission automatically (#3093).
     pub requested_parallel_slots: Option<u8>,
+}
+
+/// Parameters resolved by the worker before launching any isolated chat family
+/// engine (`inkling2`, `prism-ternary`, and upcoming Stage C families).
+pub struct TextChatStartCommon {
+    pub model_directory: PathBuf,
+    pub model_id: String,
+    pub active_memory_limit_bytes: usize,
+    pub mlx_buffer_cache_limit_bytes: usize,
+    pub maximum_context_tokens: u32,
+    pub maximum_output_tokens: u32,
+    pub chunking: WorkerChunkingConfiguration,
+    pub performance_attribution_enabled: bool,
+    /// Where requests are saved and restored, or `None` when the
+    /// `astro_ssd_prompt_cache` is turned off.
+    pub astro_ssd_prompt_cache: Option<AstroSsdPromptCacheDiskStoreConfig>,
 }

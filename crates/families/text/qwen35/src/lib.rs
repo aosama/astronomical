@@ -1,6 +1,6 @@
 //! The Qwen 3.5 model family (issue #2340): the shared core (configuration,
 //! tokenizer, decoder, model math, artifacts and vision), the streaming model
-//! that serves every text model, the Prism Hadamard ternary build,
+//! that serves every text model,
 //! speculative decoding, the custom kernel capability probes, and the
 //! owner-thread engine they run on. The `astro_ssd_prompt_cache` and expert
 //! paging they use live in the engine core.
@@ -13,10 +13,6 @@
 
 pub mod chat_family_construction;
 pub use qwen_model_core::kernel_capability;
-
-// The folded ternary pack format lives in `prism-hadamard` under
-// `crates/weight-formats/`; this alias preserves internal module paths.
-pub use ::prism_hadamard as prism_hadamard_qwen35;
 
 pub mod qwen3_5_core;
 

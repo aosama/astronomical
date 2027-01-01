@@ -15,10 +15,7 @@ use std::collections::HashMap;
 
 use mlx_bridge::MlxArray;
 
-use crate::{
-    AstroSsdPromptCacheBlockKey, AstroSsdPromptCacheDiskStore,
-    AstroSsdPromptCachePublicationOutcome, PerformanceOperation,
-};
+use crate::{AstroSsdPromptCacheBlockKey, AstroSsdPromptCacheDiskStore, PerformanceOperation};
 use engine_core::astro_ssd_prompt_cache::block_causal_input::AstroSsdPromptCacheBlockCausalInput;
 
 use super::block_capture::{PromptBlockPublicationFailure, publish_block_with_reclamation_retry};
@@ -203,12 +200,10 @@ fn publish_captured_tail_block<CaptureEngine: TextAstroSsdPromptCacheCapture>(
         tail_block_publication_inputs.is_pinned,
     ) {
         Ok(publication_outcome) => {
-            if publication_outcome == AstroSsdPromptCachePublicationOutcome::Published
-                && let Some(astro_ssd_prompt_cache_diagnostics) =
-                    active_request.astro_ssd_prompt_cache_diagnostics.as_mut()
-            {
-                astro_ssd_prompt_cache_diagnostics.record_published_block();
-            }
+            super::block_capture::record_published_block_diagnostic(
+                active_request,
+                publication_outcome,
+            );
         }
         Err(PromptBlockPublicationFailure::Reclamation(error)) => {
             tracing::warn!(

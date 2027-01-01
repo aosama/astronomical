@@ -86,12 +86,6 @@ pub struct Qwen3_5OptionalAccelerators {
     /// `declare_register_ordered_kernels` has declared them for a drafter,
     /// and every dense projection converted since multiplies through them.
     pub register_ordered_matmul_kernels: Option<crate::row_batched_matmul::RowBatchedMatmulKernels>,
-    /// The one-launch signed Hadamard rotation kernels (standalone and fused
-    /// with register-ordered group sums), for a folded pack's rotated modules,
-    /// once its probe on this GPU reproduced the composed rotation bit for
-    /// bit; `None` keeps the composed three-launch route.
-    pub signed_hadamard_rotation_kernel:
-        Option<crate::model_math::signed_rotation_kernel::SignedRotationKernels>,
     /// The gated-delta recurrence over a draft tree's rows; set by
     /// `enable_draft_tree_verification`.
     pub gated_delta_tree_kernel: Option<mlx_bridge::MlxMetalKernel>,

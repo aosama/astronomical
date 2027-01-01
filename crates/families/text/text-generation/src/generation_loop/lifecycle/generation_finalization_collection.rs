@@ -11,9 +11,7 @@ use crate::{
     GenerationFinalization, MlxMemoryTelemetry, PerformanceAttribution, PerformanceOperation,
 };
 
-use crate::generation_loop::generation_finalization_steps::{
-    MlxMemoryCounters, TextFinalizationHooks, between_request_mlx_memory_telemetry,
-};
+use crate::generation_loop::generation_finalization_steps::TextFinalizationHooks;
 use crate::model::text_model::TextModel;
 
 /// The finalized memory claim and the expert residency claim derived from
@@ -75,28 +73,10 @@ fn finalized_memory_claims_from_snapshot<Engine: TextFinalizationHooks>(
     mlx_memory_snapshot: &runtime_integration::MlxMemorySnapshot,
     release_peak_memory_bytes: Option<u64>,
 ) -> FinalizedMemoryClaims {
-    let memory_counter_results = (
-        u64::try_from(mlx_memory_snapshot.active_memory_bytes()),
-        u64::try_from(mlx_memory_snapshot.mlx_buffer_cache_bytes()),
-        u64::try_from(mlx_memory_snapshot.peak_memory_bytes()),
-    );
-    let (Ok(active_memory_bytes), Ok(mlx_buffer_cache_bytes), Ok(sampled_peak_memory_bytes)) =
-        memory_counter_results
-    else {
-        tracing::warn!(
-            ?memory_counter_results,
-            "could not publish finalized MLX memory because a runtime counter exceeds the u64 range"
-        );
+    let Ok(active_memory_bytes) = u64::try_from(mlx_memory_snapshot.active_memory_bytes()) else {
+        tracing::warn!("could not publish finalized MLX active memory above u64 range");
         return FinalizedMemoryClaims::UNAVAILABLE;
     };
-    // The MLX peak counter resets at MLX buffer-cache cleanups, so this
-    // post-cleanup sample can read a lower window peak than the synchronized
-    // release sample taken moments earlier. The finalized claim is a request
-    // maximum, so it must retain the higher of the two windows.
-    let peak_memory_bytes = release_peak_memory_bytes
-        .map_or(sampled_peak_memory_bytes, |release_peak_memory_bytes| {
-            release_peak_memory_bytes.max(sampled_peak_memory_bytes)
-        });
     let Some(model) = engine.execution_core().model.as_ref() else {
         return FinalizedMemoryClaims::UNAVAILABLE;
     };
@@ -107,15 +87,16 @@ fn finalized_memory_claims_from_snapshot<Engine: TextFinalizationHooks>(
         engine.retained_live_context_state_payload_bytes(),
         0,
     );
-    let mlx_memory_telemetry = between_request_mlx_memory_telemetry(
-        model,
-        MlxMemoryCounters {
-            active_memory_bytes,
-            mlx_buffer_cache_bytes,
-            peak_memory_bytes,
-        },
-        active_memory_breakdown,
-    );
+    let Ok(mlx_memory_telemetry) =
+        super::generation_finalization_steps::between_request_telemetry_with_peak(
+            model,
+            mlx_memory_snapshot,
+            active_memory_breakdown,
+            release_peak_memory_bytes,
+        )
+    else {
+        return FinalizedMemoryClaims::UNAVAILABLE;
+    };
     FinalizedMemoryClaims {
         mlx_memory_telemetry: Some(mlx_memory_telemetry),
         expert_residency_telemetry: Some(

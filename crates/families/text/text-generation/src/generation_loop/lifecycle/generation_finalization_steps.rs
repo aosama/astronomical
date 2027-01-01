@@ -83,18 +83,51 @@ pub fn idle_mlx_memory_telemetry_for_snapshot<Engine: TextFinalizationHooks>(
 ) -> Result<(ExpertResidencyTelemetry, MlxMemoryTelemetry), InferenceEngineError> {
     let active_memory_bytes = u64::try_from(mlx_memory_snapshot.active_memory_bytes())
         .map_err(mlx_active_memory_bytes_exceed_u64_range_error)?;
-    let mlx_buffer_cache_bytes = u64::try_from(mlx_memory_snapshot.mlx_buffer_cache_bytes())
-        .map_err(mlx_buffer_cache_bytes_exceed_u64_range_error)?;
-    let peak_memory_bytes = u64::try_from(mlx_memory_snapshot.peak_memory_bytes())
-        .map_err(mlx_peak_memory_bytes_exceed_u64_range_error)?;
     let active_memory_breakdown = model.finalized_active_memory_breakdown(
         active_memory_bytes,
         engine.retained_live_context_state_payload_bytes(),
         0,
     );
+    let mlx_memory_telemetry = between_request_telemetry_for_breakdown(
+        model,
+        mlx_memory_snapshot,
+        active_memory_breakdown,
+    )?;
     let expert_residency_telemetry =
         model.expert_residency_telemetry_for_breakdown(&active_memory_breakdown);
-    let mlx_memory_telemetry = between_request_mlx_memory_telemetry(
+    Ok((
+        expert_residency_telemetry,
+        mlx_memory_telemetry.with_expert_residency_telemetry(expert_residency_telemetry),
+    ))
+}
+
+/// Converts a snapshot into `MlxMemoryTelemetry` using the same breakdown.
+pub(crate) fn between_request_telemetry_for_breakdown<Model: TextModel>(
+    model: &Model,
+    mlx_memory_snapshot: &MlxMemorySnapshot,
+    active_memory_breakdown: memory_policy::telemetry::MlxActiveMemoryBreakdown,
+) -> Result<MlxMemoryTelemetry, InferenceEngineError> {
+    between_request_telemetry_with_peak(model, mlx_memory_snapshot, active_memory_breakdown, None)
+}
+
+/// Like [`between_request_telemetry_for_breakdown`], optionally preserving a
+/// higher peak sample from before a buffer-cache cleanup.
+pub(crate) fn between_request_telemetry_with_peak<Model: TextModel>(
+    model: &Model,
+    mlx_memory_snapshot: &MlxMemorySnapshot,
+    active_memory_breakdown: memory_policy::telemetry::MlxActiveMemoryBreakdown,
+    peak_memory_bytes_override: Option<u64>,
+) -> Result<MlxMemoryTelemetry, InferenceEngineError> {
+    let active_memory_bytes = u64::try_from(mlx_memory_snapshot.active_memory_bytes())
+        .map_err(mlx_active_memory_bytes_exceed_u64_range_error)?;
+    let mlx_buffer_cache_bytes = u64::try_from(mlx_memory_snapshot.mlx_buffer_cache_bytes())
+        .map_err(mlx_buffer_cache_bytes_exceed_u64_range_error)?;
+    let sampled_peak_memory_bytes = u64::try_from(mlx_memory_snapshot.peak_memory_bytes())
+        .map_err(mlx_peak_memory_bytes_exceed_u64_range_error)?;
+    let peak_memory_bytes = peak_memory_bytes_override.map_or(sampled_peak_memory_bytes, |peak| {
+        peak.max(sampled_peak_memory_bytes)
+    });
+    Ok(between_request_mlx_memory_telemetry(
         model,
         MlxMemoryCounters {
             active_memory_bytes,
@@ -102,9 +135,47 @@ pub fn idle_mlx_memory_telemetry_for_snapshot<Engine: TextFinalizationHooks>(
             peak_memory_bytes,
         },
         active_memory_breakdown,
+    ))
+}
+
+/// Builds live in-flight MLX telemetry (residency, utilization, ledger reading)
+/// from one atomic snapshot and its reconciled breakdown.
+pub(crate) fn in_flight_mlx_memory_telemetry<Model: TextModel>(
+    model: &Model,
+    mlx_memory_snapshot: &MlxMemorySnapshot,
+    active_memory_breakdown: memory_policy::telemetry::MlxActiveMemoryBreakdown,
+) -> Result<MlxMemoryTelemetry, InferenceEngineError> {
+    let active_memory_bytes = u64::try_from(mlx_memory_snapshot.active_memory_bytes())
+        .map_err(mlx_active_memory_bytes_exceed_u64_range_error)?;
+    Ok(between_request_telemetry_for_breakdown(
+        model,
+        mlx_memory_snapshot,
+        active_memory_breakdown,
+    )?
+    .with_expert_residency_telemetry(
+        model.expert_residency_telemetry_for_breakdown(&active_memory_breakdown),
     )
-    .with_expert_residency_telemetry(expert_residency_telemetry);
-    Ok((expert_residency_telemetry, mlx_memory_telemetry))
+    .with_memory_ceiling_utilization(
+        model
+            .memory_ceiling_utilization_for_breakdown(active_memory_bytes, active_memory_breakdown),
+    )
+    .with_memory_ledger_reading(model.latest_memory_ledger_reading()))
+}
+
+/// Appends one attribution report and logs a warning if writing fails.
+pub(crate) fn record_attribution_report(
+    performance_attribution_log: &mut model_primitives::PerformanceAttributionLog,
+    performance_attribution_report: &model_primitives::PerformanceAttributionReport,
+    context_label: &str,
+) {
+    if let Err(performance_attribution_write_error) =
+        performance_attribution_log.record(performance_attribution_report)
+    {
+        tracing::warn!(
+            error = %performance_attribution_write_error,
+            "failed to append {context_label} performance attribution"
+        );
+    }
 }
 
 /// One MLX memory reading in the u64 units telemetry reports.
@@ -252,16 +323,11 @@ pub fn record_generation_performance_attribution<Engine: TextFinalizationHooks>(
     else {
         return;
     };
-    if let Err(performance_attribution_write_error) = engine
-        .execution_core_mut()
-        .performance_attribution_log
-        .record(&performance_attribution_report)
-    {
-        tracing::warn!(
-            error = %performance_attribution_write_error,
-            "failed to append generation performance attribution"
-        );
-    }
+    record_attribution_report(
+        &mut engine.execution_core_mut().performance_attribution_log,
+        &performance_attribution_report,
+        "generation",
+    );
 }
 
 #[cfg(test)]

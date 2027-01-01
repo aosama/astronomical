@@ -14,6 +14,7 @@ pub const ORNITH_1_0_35B_OPTIQ_4BIT_REVISION: &str = "ce62c23d34b91d84f838e0b292
 
 pub mod artifacts;
 pub mod configuration;
+pub mod decoder;
 #[cfg(any(test, feature = "test-support"))]
 pub mod frozen_config_test_support;
 pub mod quantizations;

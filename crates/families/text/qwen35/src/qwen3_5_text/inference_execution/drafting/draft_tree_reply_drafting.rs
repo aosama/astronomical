@@ -45,11 +45,11 @@ use crate::qwen3_5_text::inference_execution::draft_round_payoff::{
 };
 use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineRequest;
 use crate::qwen3_5_text::inference_execution::mtp_reply_drafting::{
-    pending_token_array, queued_or_pending_token, record_drafted_round, request_can_draft,
-    target_token_choice_for,
+    pending_token_array, record_drafted_round, request_can_draft, target_token_choice_for,
 };
 use crate::qwen3_5_text::inference_execution::reply_drafting_record::{
-    clear_recovered_payoff_stop, record_terminal_skip_reason, record_unadmitted_step_reason,
+    clear_recovered_payoff_stop, pop_queued_or_pending_token, record_terminal_skip_reason,
+    record_unadmitted_step_reason, restore_unrun_token_to_pending,
 };
 
 /// The most rows of each tap kept from a prompt for the drafter. Taps are
@@ -493,7 +493,15 @@ impl Qwen3_5EngineState {
                         .leave_draft_tree_drafting(active_request)
                         .map(|()| None);
                 }
-                let Some(bonus_token_id) = next_token_to_run(active_request)? else {
+                let Some(bonus_token_id) = ({
+                    let mut drafting = active_request.engine_extension.draft_tree_drafting.take();
+                    let next = pop_queued_or_pending_token(
+                        active_request,
+                        drafting.as_mut().map(|d| &mut d.emission_queue),
+                    );
+                    active_request.engine_extension.draft_tree_drafting = drafting;
+                    next?
+                }) else {
                     return Ok(None);
                 };
                 self.run_draft_tree_round_step(active_request, bonus_token_id)
@@ -584,13 +592,11 @@ impl Qwen3_5EngineState {
         let Some(mut drafting) = active_request.engine_extension.draft_tree_drafting.take() else {
             return Ok(());
         };
-        if let Some(unrun_token_id) = drafting.emission_queue.pop_front() {
-            active_request.pending_generated_token = Some(pending_token_array(
-                self.core.loaded_model()?,
-                unrun_token_id,
-            )?);
-        }
-        Ok(())
+        restore_unrun_token_to_pending(
+            self.core.loaded_model()?,
+            active_request,
+            &mut drafting.emission_queue,
+        )
     }
 
     /// Runs one round from `bonus_token_id`, queues what it decided and
@@ -668,20 +674,6 @@ impl Qwen3_5EngineState {
             bonus_token_id,
         )
     }
-}
-
-/// The token the next round starts from: the queue's last, or the one the
-/// prompt's read or a plain step left pending; `None` before the reply's
-/// first token exists.
-fn next_token_to_run(
-    active_request: &mut Qwen3_5EngineRequest,
-) -> Result<Option<u32>, InferenceEngineError> {
-    let queued_token_id = active_request
-        .engine_extension
-        .draft_tree_drafting
-        .as_mut()
-        .and_then(|drafting| drafting.emission_queue.pop_front());
-    queued_or_pending_token(queued_token_id, active_request)
 }
 
 #[cfg(test)]

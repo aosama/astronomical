@@ -8,7 +8,7 @@
 //! published snapshot to the host, widened to Float32, which is exact for
 //! the bfloat16 and Float32 tensors the snapshots hold.
 
-use crate::qwen3_5_core::model::prefill_forward::Qwen3_5PrefillForward;
+use crate::qwen3_5_core::model::prefill_forward::{Qwen3_5PrefillForward, VisualPrefillChunk};
 use std::collections::BTreeMap;
 
 use mlx_bridge::{MlxArray, MlxDtype};
@@ -16,7 +16,7 @@ use runtime_integration::MlxRuntime;
 
 use crate::model::Qwen3_5Model;
 use crate::model::layer_major_prefill::{
-    LayerMajorCheckpointContract, LayerMajorPrefillRequest, LayerMajorSpan,
+    LayerMajorCheckpointContract, LayerMajorPrefillRequest, LayerMajorSpan, LayerMajorVisualInputs,
 };
 use crate::model::layer_major_span_plan::layer_major_span_plan;
 use crate::{PerformanceAttribution, RequestDecoderStateStack};
@@ -88,15 +88,46 @@ impl Qwen3_5Model {
                 Err(advance_error) => return Err(advance_error),
             }
         };
-        Ok((
-            self.host_snapshots_with_final_state(
-                layer_major_outcome.boundary_checkpoints,
-                group_token_ids.len(),
-                block_token_count,
-                request_decoder_state,
-            )?,
-            redone_span_count,
-        ))
+        let snapshots = self.finish_parity_snapshots(
+            layer_major_outcome,
+            group_token_ids.len(),
+            block_token_count,
+            request_decoder_state,
+        )?;
+        Ok((snapshots, redone_span_count))
+    }
+
+    pub(in crate::model) fn finish_parity_snapshots(
+        &self,
+        layer_major_outcome: crate::model::layer_major_prefill::LayerMajorPrefillOutcome,
+        token_count: usize,
+        block_token_count: usize,
+        request_decoder_state: &RequestDecoderStateStack,
+    ) -> Result<Vec<PublishedBoundarySnapshot>, TextExecutionError> {
+        self.host_snapshots_with_final_state(
+            layer_major_outcome.boundary_checkpoints,
+            token_count,
+            block_token_count,
+            request_decoder_state,
+        )
+    }
+
+    pub(in crate::model) fn record_span_boundaries(
+        &self,
+        span: &LayerMajorSpan,
+        span_checkpoints: Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
+        block_token_count: usize,
+        request_decoder_state: &RequestDecoderStateStack,
+        boundary_checkpoints: &mut Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
+    ) -> Result<(), TextExecutionError> {
+        push_span_checkpoints_and_final_boundary(
+            &self.runtime,
+            span,
+            span_checkpoints,
+            block_token_count,
+            request_decoder_state,
+            boundary_checkpoints,
+        )
     }
 
     /// Prefills the same planned spans one chunk at a time, as the engine
@@ -122,8 +153,7 @@ impl Qwen3_5Model {
                 block_token_count,
                 request_decoder_state,
             )?;
-            push_span_checkpoints_and_final_boundary(
-                &self.runtime,
+            self.record_span_boundaries(
                 span,
                 span_checkpoints,
                 block_token_count,
@@ -329,4 +359,160 @@ pub(in crate::model) fn push_final_state_boundary(
             })?,
     });
     Ok(())
+}
+
+/// What both paths published for one prompt with images (issue #2221).
+pub struct ImagePromptBoundaries {
+    pub chunk_path: Vec<PublishedBoundarySnapshot>,
+    pub layer_at_a_time: Vec<PublishedBoundarySnapshot>,
+    /// Image embedding rows each path consumed, chunk path first.
+    pub consumed_image_embedding_counts: (usize, usize),
+}
+
+impl Qwen3_5Model {
+    /// Prefills `token_ids` as chunks and one layer at a time, with image
+    /// embeddings in place of every token equal to `image_pad_token_id`.
+    #[doc(hidden)]
+    pub fn prefill_image_prompt_both_ways(
+        &self,
+        token_ids: &[u32],
+        chunk_token_count: usize,
+        block_token_count: usize,
+        image_pad_token_id: u32,
+        chunk_path_decoder_state: &mut RequestDecoderStateStack,
+        layer_at_a_time_decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<ImagePromptBoundaries, TextExecutionError> {
+        let (group_token_ids, spans) =
+            planned_spans(token_ids, chunk_token_count, block_token_count)?;
+        let image_pad_token_count = group_token_ids
+            .iter()
+            .filter(|token_id| **token_id == image_pad_token_id)
+            .count();
+        let image_embeddings = self.stand_in_image_embeddings(image_pad_token_count)?;
+        let image_inputs = LayerMajorVisualInputs {
+            visual_embeddings: &image_embeddings,
+            consumed_visual_embedding_count: 0,
+            image_pad_token_id,
+        };
+        let (chunk_path, chunk_path_consumed_count) = self.prefill_image_prompt_as_chunks(
+            group_token_ids,
+            &spans,
+            block_token_count,
+            image_inputs,
+            chunk_path_decoder_state,
+        )?;
+        let (layer_at_a_time, layer_at_a_time_consumed_count) = self
+            .prefill_image_prompt_one_layer_at_a_time(
+                group_token_ids,
+                &spans,
+                block_token_count,
+                image_inputs,
+                layer_at_a_time_decoder_state,
+            )?;
+        Ok(ImagePromptBoundaries {
+            chunk_path,
+            layer_at_a_time,
+            consumed_image_embedding_counts: (
+                chunk_path_consumed_count,
+                layer_at_a_time_consumed_count,
+            ),
+        })
+    }
+
+    fn stand_in_image_embeddings(&self, row_count: usize) -> Result<MlxArray, TextExecutionError> {
+        let signed_row_count =
+            i32::try_from(row_count).map_err(|_| TextExecutionError::InvalidInput {
+                description: "the image-pad token count exceeds the MLX int32 range",
+            })?;
+        let stand_in_token_ids: Vec<i32> = (0..signed_row_count).collect();
+        let token_indices = self
+            .runtime
+            .array_from_i32(&stand_in_token_ids, &[1, signed_row_count])?;
+        let stand_in_embeddings = self.context_free_token_meanings(&token_indices)?;
+        let embedding_width = self.config.hidden_size() as i32;
+        Ok(self
+            .runtime
+            .reshape(&stand_in_embeddings, &[signed_row_count, embedding_width])?)
+    }
+
+    fn prefill_image_prompt_as_chunks(
+        &self,
+        group_token_ids: &[u32],
+        spans: &[LayerMajorSpan],
+        block_token_count: usize,
+        image_inputs: LayerMajorVisualInputs<'_>,
+        request_decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<(Vec<PublishedBoundarySnapshot>, usize), TextExecutionError> {
+        let mut performance_attribution = PerformanceAttribution::disabled();
+        let mut consumed_image_embedding_count = 0_usize;
+        let mut boundary_checkpoints = Vec::new();
+        for span in spans {
+            let starting_position_tokens = span_starting_position_tokens(span)?;
+            let span_token_ids = &group_token_ids[span.start_token..span.end_token];
+            let visual_chunk = VisualPrefillChunk {
+                chunk_token_ids: span_token_ids,
+                starting_position_tokens,
+                visual_embeddings: image_inputs.visual_embeddings,
+                starting_visual_embedding_index: consumed_image_embedding_count,
+                image_pad_token_id: image_inputs.image_pad_token_id,
+            };
+            let span_checkpoints = if span.interior_boundary_tokens.is_empty() {
+                consumed_image_embedding_count += self
+                    .prefill_chunk_with_visual_embeddings_and_performance_attribution(
+                        visual_chunk,
+                        request_decoder_state,
+                        &mut performance_attribution,
+                    )?;
+                Vec::new()
+            } else {
+                let checkpoint_outcome = self
+                    .prefill_chunk_with_visual_embeddings_and_boundary_checkpoints_with_performance_attribution(
+                        visual_chunk,
+                        request_decoder_state,
+                        span.interior_boundary_tokens.clone(),
+                        block_token_count,
+                        &mut performance_attribution,
+                    )?;
+                consumed_image_embedding_count +=
+                    checkpoint_outcome.consumed_visual_embedding_count;
+                checkpoint_outcome.boundary_checkpoints
+            };
+            self.record_span_boundaries(
+                span,
+                span_checkpoints,
+                block_token_count,
+                request_decoder_state,
+                &mut boundary_checkpoints,
+            )?;
+        }
+        Ok((
+            self.host_snapshots(boundary_checkpoints)?,
+            consumed_image_embedding_count,
+        ))
+    }
+
+    fn prefill_image_prompt_one_layer_at_a_time(
+        &self,
+        group_token_ids: &[u32],
+        spans: &[LayerMajorSpan],
+        block_token_count: usize,
+        image_inputs: LayerMajorVisualInputs<'_>,
+        request_decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<(Vec<PublishedBoundarySnapshot>, usize), TextExecutionError> {
+        let layer_major_outcome = self.prefill_layer_major(
+            group_token_ids,
+            0,
+            self.parity_prefill_request(spans, block_token_count, Some(image_inputs)),
+            request_decoder_state,
+            &mut PerformanceAttribution::disabled(),
+        )?;
+        let consumed = layer_major_outcome.consumed_visual_embedding_count;
+        let snapshots = self.finish_parity_snapshots(
+            layer_major_outcome,
+            group_token_ids.len(),
+            block_token_count,
+            request_decoder_state,
+        )?;
+        Ok((snapshots, consumed))
+    }
 }

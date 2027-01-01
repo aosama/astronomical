@@ -27,7 +27,6 @@ direct-mlx = [
     "dep:neural-engine-runtime",
     "dep:runtime-integration",
     "dep:mlx-bridge",
-    "prism-hadamard/direct-mlx",
     "engine-core/direct-mlx",
     "model-primitives/direct-mlx",
     "artifact-validation/direct-mlx",
@@ -45,7 +44,6 @@ mlx-bridge = { workspace = true, optional = true }
 model-primitives = { path = "../../../engine/model-primitives" }
 neural-engine = { path = "../../../hardware/neural-engine", features = ["mlx-hand-off"], optional = true }
 neural-engine-runtime = { path = "../../../engine/neural-engine-runtime", optional = true }
-prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
 qwen-core = { path = "../qwen-core" }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 text-generation = { path = "../text-generation" }

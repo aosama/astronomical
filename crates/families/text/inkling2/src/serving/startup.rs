@@ -1,10 +1,8 @@
 //! Starting the family for the worker: the chat processor and the engine.
 
-use std::path::PathBuf;
-
-use engine_core::{AstroSsdPromptCacheDiskStoreConfig, InferenceEngineError};
-use ipc_protocol::WorkerChunkingConfiguration;
+use engine_core::InferenceEngineError;
 use model_primitives::{PerformanceAttribution, PerformanceAttributionLog};
+use text_generation::TextChatStartCommon;
 use text_generation::generation_loop::engine_construction::TextMlxEngineConstructors;
 use text_generation::generation_loop::execution_core::TextExecutionCoreSettings;
 use text_generation::generation_loop::prompt_processing_chunk_sizer::PromptProcessingChunkSizer;
@@ -23,19 +21,7 @@ use super::pack_artifact::ValidatedInkling2Artifact;
 const DEFAULT_PROMPT_CHUNK_TOKENS: u32 = 1_024;
 
 /// What the worker resolves before this family starts.
-pub struct Inkling2ChatStart {
-    pub model_directory: PathBuf,
-    pub model_id: String,
-    pub active_memory_limit_bytes: usize,
-    pub mlx_buffer_cache_limit_bytes: usize,
-    pub maximum_context_tokens: u32,
-    pub maximum_output_tokens: u32,
-    pub chunking: WorkerChunkingConfiguration,
-    pub performance_attribution_enabled: bool,
-    /// Where requests are saved and restored, or `None` when the
-    /// `astro_ssd_prompt_cache` is turned off.
-    pub astro_ssd_prompt_cache: Option<AstroSsdPromptCacheDiskStoreConfig>,
-}
+pub type Inkling2ChatStart = TextChatStartCommon;
 
 /// The family's processor and its engine, not yet loaded.
 pub struct Inkling2ChatStartup {

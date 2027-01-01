@@ -1,13 +1,18 @@
 //! Thin Qwen 3.5 / Qwen 4 adapter over
 //! `text_generation::speculative::reply_drafting_record`.
 
+use std::collections::VecDeque;
+
 use ipc_protocol::{DraftingSkipReason, RequestDraftingStatistics};
 use text_generation::speculative::reply_drafting_record::{
     ReplyDraftingContext, resolve_reply_skip_reason, statistics_without_undelivered_drafts,
 };
 
+use crate::InferenceEngineError;
 use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineRequest;
-use crate::qwen3_5_text::inference_execution::mtp_reply_drafting::request_can_draft;
+use crate::qwen3_5_text::inference_execution::mtp_reply_drafting::{
+    pending_token_array, queued_or_pending_token, request_can_draft,
+};
 use crate::qwen3_5_text::model::Qwen3_5Model;
 
 fn reply_drafting_context(
@@ -107,4 +112,27 @@ pub(in crate::qwen3_5_text::inference_execution) fn clear_recovered_payoff_stop(
     {
         active_request.engine_extension.drafting_skip_reason = None;
     }
+}
+
+/// Hands back an unrun queued bonus token as `pending_generated_token` when
+/// drafting yields control to plain decode.
+pub(in crate::qwen3_5_text::inference_execution) fn restore_unrun_token_to_pending(
+    model: &Qwen3_5Model,
+    active_request: &mut Qwen3_5EngineRequest,
+    emission_queue: &mut VecDeque<u32>,
+) -> Result<(), InferenceEngineError> {
+    if let Some(unrun_token_id) = emission_queue.pop_front() {
+        active_request.pending_generated_token = Some(pending_token_array(model, unrun_token_id)?);
+    }
+    Ok(())
+}
+
+/// Pops `emission_queue`'s front token when present, or falls back to the
+/// pending prefill/plain token on `active_request`.
+pub(in crate::qwen3_5_text::inference_execution) fn pop_queued_or_pending_token(
+    active_request: &mut Qwen3_5EngineRequest,
+    emission_queue: Option<&mut VecDeque<u32>>,
+) -> Result<Option<u32>, InferenceEngineError> {
+    let queued_token_id = emission_queue.and_then(VecDeque::pop_front);
+    queued_or_pending_token(queued_token_id, active_request)
 }

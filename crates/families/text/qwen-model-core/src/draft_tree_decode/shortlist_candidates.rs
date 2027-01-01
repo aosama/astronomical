@@ -1,7 +1,5 @@
 //! Qwen adapter implementing `text_generation::speculative::shortlist_candidates::DraftShortlistTarget`
-//! against `Qwen3_5ModelBase`, `DraftVocabulary`, and `HadamardRotation`.
-
-use std::rc::Rc;
+//! against `Qwen3_5ModelBase` and `DraftVocabulary`.
 
 use engine_core::speculative_decoding::dflash_drafter::{DynamicContextShortlist, SlotCandidates};
 use mlx_bridge::{MlxArray, MlxDtype};
@@ -15,7 +13,6 @@ use text_generation::speculative::shortlist_candidates::{
 
 use crate::model::Qwen3_5ModelBase;
 use crate::model_math::draft_vocabulary::DraftVocabulary;
-use crate::model_math::hadamard_rotation::HadamardRotation;
 
 struct QwenDraftShortlistTarget<'target> {
     model_base: &'target Qwen3_5ModelBase,
@@ -23,7 +20,7 @@ struct QwenDraftShortlistTarget<'target> {
 }
 
 impl DraftShortlistTarget for QwenDraftShortlistTarget<'_> {
-    type Rotation = Rc<HadamardRotation>;
+    type Rotation = ();
 
     fn runtime(&self) -> &MlxRuntime {
         self.model_base.runtime()
@@ -43,11 +40,10 @@ impl DraftShortlistTarget for QwenDraftShortlistTarget<'_> {
 
     fn apply_dynamic_rotation(
         &self,
-        rotation: &Self::Rotation,
+        _rotation: &Self::Rotation,
         hidden_rows: &MlxArray,
     ) -> Result<MlxArray, TextExecutionError> {
-        let rotated = self.model_base.rotate_activations(rotation, hidden_rows)?;
-        rotated.activations().retain().map_err(Into::into)
+        hidden_rows.retain().map_err(Into::into)
     }
 
     fn dequantized_transposed_head_rows(
@@ -60,19 +56,19 @@ impl DraftShortlistTarget for QwenDraftShortlistTarget<'_> {
             .model_base
             .weights
             .language_model_head_weights
-            .dequantized_rows_with_rotation(runtime, signed_ids)
+            .dequantized_rows(runtime, signed_ids)
         else {
             return Ok(None);
         };
         let dequantized = dequantized_outcome?;
-        let matched_rows = if dequantized.rows.dtype() == activation_dtype {
-            dequantized.rows
+        let matched_rows = if dequantized.dtype() == activation_dtype {
+            dequantized
         } else {
-            runtime.astype(&dequantized.rows, activation_dtype)?
+            runtime.astype(&dequantized, activation_dtype)?
         };
         Ok(Some(TransposedDynamicRows {
             rows_transposed: runtime.transpose_axes(&matched_rows, &[1, 0])?,
-            rotation: dequantized.rotation,
+            rotation: None,
         }))
     }
 }
@@ -92,11 +88,11 @@ pub(super) fn score_qwen_shortlist_candidates_if_serving(
     else {
         return Ok(None);
     };
-    let memo = device_memo_slot
-        .get_or_insert_with(|| Box::new(DynamicShortlistDeviceMemo::<Rc<HadamardRotation>>::new()));
+    let memo =
+        device_memo_slot.get_or_insert_with(|| Box::new(DynamicShortlistDeviceMemo::<()>::new()));
     let Some(typed_memo) = memo
         .as_any_mut()
-        .downcast_mut::<DynamicShortlistDeviceMemo<Rc<HadamardRotation>>>()
+        .downcast_mut::<DynamicShortlistDeviceMemo<()>>()
     else {
         return Ok(None);
     };

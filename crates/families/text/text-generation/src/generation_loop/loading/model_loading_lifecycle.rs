@@ -317,14 +317,9 @@ fn record_model_loading_performance_attribution<Engine: TextModelLoadingHooks>(
     else {
         return;
     };
-    if let Err(performance_attribution_write_error) = engine
-        .execution_core_mut()
-        .performance_attribution_log
-        .record(&performance_attribution_report)
-    {
-        tracing::warn!(
-            error = %performance_attribution_write_error,
-            "failed to append model-loading performance attribution"
-        );
-    }
+    crate::generation_loop::lifecycle::generation_finalization_steps::record_attribution_report(
+        &mut engine.execution_core_mut().performance_attribution_log,
+        &performance_attribution_report,
+        "model-loading",
+    );
 }

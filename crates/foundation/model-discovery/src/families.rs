@@ -24,6 +24,7 @@ pub mod kokoro;
 pub mod laya;
 pub mod modernbert;
 pub mod phonon;
+pub mod prism_ternary;
 pub mod qwen35;
 pub mod qwen_image_21;
 mod registered_model_families;
@@ -62,16 +63,18 @@ pub use phonon::{
     PHONON_VOICES_DIRECTORY_NAME, PHONON_WEIGHTS_FILE_NAME, discover_phonon_model,
     is_phonon_configuration, phonon_speech_capabilities,
 };
+pub use prism_ternary::{
+    PRISM_HADAMARD_QWEN35_FAMILY_DESCRIPTION, PRISM_HADAMARD_QWEN35_MODEL_FAMILY,
+    discover_prism_hadamard_qwen35_model,
+};
 pub use qwen_image_21::{
     QWEN_IMAGE_21_FAMILY_DESCRIPTION, QWEN_IMAGE_21_MODEL_FAMILY,
     QwenImage21DirectoryVerificationError, discover_qwen_image_21_model,
     verify_qwen_image_21_model_directory,
 };
 pub use qwen35::{
-    MINIMUM_SERVABLE_CONTEXT_WINDOW_TOKENS, PRISM_HADAMARD_QWEN35_FAMILY_DESCRIPTION,
-    PRISM_HADAMARD_QWEN35_MODEL_FAMILY, QWEN3_5_FAMILY_DESCRIPTION, QWEN3_5_MODEL_FAMILY,
-    context_window_tokens, discover_prism_hadamard_qwen35_model, discover_qwen3_5_model,
-    required_shard_file_names,
+    MINIMUM_SERVABLE_CONTEXT_WINDOW_TOKENS, QWEN3_5_FAMILY_DESCRIPTION, QWEN3_5_MODEL_FAMILY,
+    context_window_tokens, discover_qwen3_5_model, required_shard_file_names,
 };
 pub use whisper::{
     WHISPER_CONFIGURATION_FILE_NAME, WHISPER_FAMILY_DESCRIPTION,

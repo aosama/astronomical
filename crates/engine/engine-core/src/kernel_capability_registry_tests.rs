@@ -237,3 +237,22 @@ fn should_accept_exact_probe_outputs_and_reject_silent_zero_dispatches() {
         Err(KernelCapabilityError::OutputMismatch { .. })
     ));
 }
+
+#[cfg(feature = "direct-mlx")]
+#[test]
+fn should_probe_a_supplemental_family_once_even_after_earlier_worker_probing() {
+    const COUNTING_SUPPLEMENTAL_FAMILY: CustomMetalKernelFamily =
+        CustomMetalKernelFamily::new("counting-supplemental-family");
+    let (probe, invocations) = supported_probe_pair(COUNTING_SUPPLEMENTAL_FAMILY);
+    let mut performance_attribution = PerformanceAttribution::disabled();
+
+    assert!(is_family_custom_kernel_supported(
+        &probe,
+        &mut performance_attribution
+    ));
+    assert!(is_family_custom_kernel_supported(
+        &probe,
+        &mut performance_attribution
+    ));
+    assert_eq!(invocations.load(Ordering::SeqCst), 1);
+}

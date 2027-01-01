@@ -313,37 +313,237 @@ fn should_preserve_dense_qwen35_prefill_decode_and_tree_verify_parity() {
     );
 }
 
+fn assert_prism_boundary_restore_and_decode_parity(
+    model: &prism_ternary::forward::PrismTernaryModel,
+    prompt_tokens: &[u32],
+    next_decode_token: u32,
+    family_label: &str,
+) {
+    let boundary_position = 32_usize;
+    let mut full_state = model
+        .empty_decoder_state(256)
+        .expect("prism decoder state allocates");
+    let outcome = model
+        .prefill_chunk_with_boundary_checkpoints(
+            prompt_tokens,
+            0,
+            &mut full_state,
+            vec![boundary_position],
+            boundary_position,
+            &mut PerformanceAttribution::disabled(),
+        )
+        .expect("prism boundary checkpoint prefill should succeed");
+    assert_eq!(outcome.boundary_checkpoints.len(), 1);
+    let checkpoint = outcome
+        .boundary_checkpoints
+        .into_iter()
+        .next()
+        .expect("one boundary checkpoint should be returned");
+    let full_decode_logits = model
+        .forward_chunk(
+            &[next_decode_token],
+            prompt_tokens.len() as u32,
+            &mut full_state,
+        )
+        .expect("prism decode after full prefill should succeed");
+    assert_logits_finite(&model.runtime, &full_decode_logits, family_label);
+
+    let mut restored_state = restore_prism_boundary_state(
+        model,
+        &full_state,
+        checkpoint.recurrent_snapshot_tensors,
+        boundary_position,
+    );
+    let tail_logits = model
+        .forward_chunk(
+            &prompt_tokens[boundary_position..],
+            boundary_position as u32,
+            &mut restored_state,
+        )
+        .expect("prism tail prefill succeeds");
+    let mut continuous_state = model
+        .empty_decoder_state(256)
+        .expect("prism continuous state allocates");
+    let continuous_logits = model
+        .forward_chunk(prompt_tokens, 0, &mut continuous_state)
+        .expect("prism continuous prefill succeeds");
+    let boundary_diff = largest_logit_difference(&model.runtime, &tail_logits, &continuous_logits);
+    assert!(
+        boundary_diff <= PRISM_LOGIT_TOLERANCE,
+        "{family_label}: boundary restore diff {boundary_diff:.5} exceeds {PRISM_LOGIT_TOLERANCE}"
+    );
+    let restored_decode_logits = model
+        .forward_chunk(
+            &[next_decode_token],
+            prompt_tokens.len() as u32,
+            &mut restored_state,
+        )
+        .expect("prism decode after restore succeeds");
+    let decode_diff =
+        largest_logit_difference(&model.runtime, &restored_decode_logits, &full_decode_logits);
+    assert!(
+        decode_diff <= PRISM_LOGIT_TOLERANCE,
+        "{family_label}: boundary decode diff {decode_diff:.5} exceeds {PRISM_LOGIT_TOLERANCE}"
+    );
+}
+
+fn restore_prism_boundary_state(
+    model: &prism_ternary::forward::PrismTernaryModel,
+    full_state: &model_serving::RequestDecoderStateStack,
+    mut rec_snapshot: std::collections::HashMap<String, MlxArray>,
+    boundary_position: usize,
+) -> model_serving::RequestDecoderStateStack {
+    let mut restored_state = model
+        .empty_decoder_state(256)
+        .expect("prism restored state allocates");
+    let prefix_kv = full_state
+        .extract_astro_ssd_prompt_cache_kv_block_tensors(
+            &model.runtime,
+            0,
+            boundary_position,
+            boundary_position,
+        )
+        .expect("prism boundary KV block extracts");
+    let mut kv_blocks = vec![prefix_kv];
+    restored_state
+        .restore_full_attention_kv_concat(&model.runtime, &mut kv_blocks, boundary_position)
+        .expect("prism KV restores");
+    restored_state
+        .absorb_astro_ssd_prompt_cache_recurrent_snapshot(&model.runtime, &mut rec_snapshot)
+        .expect("prism recurrent snapshot restores");
+    restored_state
+        .materialize_restored_astro_ssd_prompt_cache_state(&model.runtime)
+        .expect("prism restored state materializes");
+    restored_state
+}
+
+fn assert_prism_tree_verify_and_rewind(
+    model: &mut prism_ternary::forward::PrismTernaryModel,
+    prompt_tokens: &[u32],
+    anchor_token_id: u32,
+    family_label: &str,
+) {
+    model
+        .enable_draft_tree_verification()
+        .expect("prism draft-tree verification enables");
+    let tree = build_sixteen_row_branching_tree(anchor_token_id);
+    let anchor_position = prompt_tokens.len() as u32;
+    let mut tree_state = model
+        .empty_decoder_state(256)
+        .expect("prism tree state allocates");
+    model
+        .forward_chunk(prompt_tokens, 0, &mut tree_state)
+        .expect("prism prompt prefill before tree verify succeeds");
+    let verification = model
+        .verify_draft_tree(&tree, anchor_position, &mut tree_state, &[])
+        .expect("prism 16-row tree verify succeeds");
+    model
+        .runtime
+        .evaluate_arrays(&[&verification.per_row_logits])
+        .expect("prism tree logits evaluate");
+    assert_logits_finite(&model.runtime, &verification.per_row_logits, family_label);
+    for &sampled_row in &[0, 2, 5, 11, 13, 15] {
+        let mut seq_state = model
+            .empty_decoder_state(256)
+            .expect("prism seq state allocates");
+        model
+            .forward_chunk(prompt_tokens, 0, &mut seq_state)
+            .expect("prism seq prefill succeeds");
+        let chain = chain_tokens(&tree, sampled_row);
+        let expected_logits = model
+            .forward_chunk(&chain, anchor_position, &mut seq_state)
+            .expect("prism chain forward succeeds");
+        let actual_row_logits =
+            slice_row_logits(&model.runtime, &verification.per_row_logits, sampled_row);
+        let row_diff =
+            largest_logit_difference(&model.runtime, &actual_row_logits, &expected_logits);
+        assert!(
+            row_diff <= PRISM_LOGIT_TOLERANCE,
+            "{family_label} tree row {sampled_row}: diff {row_diff:.5} exceeds {PRISM_LOGIT_TOLERANCE}"
+        );
+    }
+    let kept_rows = [0, 3, 8, 13];
+    let probe_token = fixture_token_ids(1, 2_048)[0];
+    model
+        .commit_draft_tree(&mut tree_state, verification, &kept_rows)
+        .expect("prism tree commit/rewind succeeds");
+    let rewound_next_logits = model
+        .forward_chunk(
+            &[probe_token],
+            anchor_position + kept_rows.len() as u32,
+            &mut tree_state,
+        )
+        .expect("prism decode after rewind succeeds");
+    let mut direct_state = model
+        .empty_decoder_state(256)
+        .expect("prism direct state allocates");
+    model
+        .forward_chunk(prompt_tokens, 0, &mut direct_state)
+        .expect("prism direct prefill succeeds");
+    let kept_chain: Vec<u32> = kept_rows.iter().map(|row| tree.token_ids[*row]).collect();
+    model
+        .forward_chunk(&kept_chain, anchor_position, &mut direct_state)
+        .expect("prism direct kept-chain succeeds");
+    let direct_next_logits = model
+        .forward_chunk(
+            &[probe_token],
+            anchor_position + kept_rows.len() as u32,
+            &mut direct_state,
+        )
+        .expect("prism decode after direct chain succeeds");
+    let rewind_diff =
+        largest_logit_difference(&model.runtime, &rewound_next_logits, &direct_next_logits);
+    assert!(
+        rewind_diff <= PRISM_LOGIT_TOLERANCE,
+        "{family_label} tree rewind: diff {rewind_diff:.5} exceeds {PRISM_LOGIT_TOLERANCE}"
+    );
+}
+
 #[test]
 #[serial]
 fn should_preserve_prism_ternary_prefill_decode_and_tree_verify_parity() {
+    use prism_ternary::PrismTernaryArtifactValidator;
+    use prism_ternary::forward::PrismTernaryModel;
+
     let runtime = initialize_harness_runtime();
     let fixture = build_synthetic_fixture(
         &runtime,
         SyntheticFamily::PrismTernary,
         BOUNDARY_PREFILL_TOKENS,
     );
-    let mut model = load_model_from_fixture(runtime, &fixture, true);
+    let mut artifact = PrismTernaryArtifactValidator::new()
+        .validate(&fixture.model_directory, 64)
+        .expect("prism-ternary should validate synthetic fixture");
+    let mut model = PrismTernaryModel::load_from_artifact(
+        runtime,
+        &mut artifact,
+        false,
+        256,
+        &mut PerformanceAttribution::disabled(),
+    )
+    .expect("prism-ternary should load synthetic fixture");
     let short_prompt = &fixture.prompt_tokens[..COMPACT_PREFILL_TOKENS];
     let decode_token = fixture_token_ids(1, 901)[0];
+    let family_label = SyntheticFamily::PrismTernary.label();
 
-    assert_boundary_restore_and_decode_parity(
+    assert_prism_boundary_restore_and_decode_parity(
         &model,
         short_prompt,
         decode_token,
-        PRISM_LOGIT_TOLERANCE,
-        SyntheticFamily::PrismTernary.label(),
+        family_label,
     );
-    let mut long_state = empty_decoder_state(&model);
+    let mut long_state = model
+        .empty_decoder_state(256)
+        .expect("prism long state allocates");
     let long_logits = model
         .forward_chunk(&fixture.prompt_tokens, 0, &mut long_state)
         .expect("Prism T=576 boundary prefill should succeed");
-    assert_logits_finite(model.runtime(), &long_logits, "prism_hadamard_qwen35 T=576");
-    assert_single_stream_tree_verify_and_rewind(
+    assert_logits_finite(&model.runtime, &long_logits, "prism_hadamard_qwen35 T=576");
+    assert_prism_tree_verify_and_rewind(
         &mut model,
         short_prompt,
         fixture.anchor_token_id,
-        PRISM_LOGIT_TOLERANCE,
-        SyntheticFamily::PrismTernary.label(),
+        family_label,
     );
 }
 

@@ -260,18 +260,9 @@ impl crate::model::Qwen3_5Model {
         layer_major_prefill_run: &mut LayerMajorPrefillRun,
         request_decoder_state: &RequestDecoderStateStack,
     ) {
-        let Some(architecture) = self.config.qwen4_exp_architecture() else {
+        let Some(ngram_table) = self.ready_ngram_table_for_prefetch() else {
             return;
         };
-        let Some(ngram_table) =
-            crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::ngram_table(&self.base)
-        else {
-            return;
-        };
-        self.sync_ngram_macos_file_cache_policy();
-        if architecture.ngram_layer_index == 0 {
-            return;
-        }
         let total_tokens: usize = layer_major_prefill_run
             .spans
             .iter()

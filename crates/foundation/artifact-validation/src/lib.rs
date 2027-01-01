@@ -9,6 +9,7 @@
 //! read.
 
 mod bounded_safetensors;
+mod config_revision;
 mod error;
 mod model_identity;
 mod raw_safetensors_inventory;
@@ -23,6 +24,7 @@ mod validated_safetensors_source;
 pub use bounded_safetensors::{
     PartialProfileMetadata, validate_bounded_safetensors_with_partial_profiles,
 };
+pub use config_revision::{derive_revision_from_config_bytes, ensure_model_directory_exists};
 pub use error::ArtifactValidationError;
 pub use model_identity::{leaf_model_id, resolve_model_id};
 pub use raw_safetensors_inventory::{

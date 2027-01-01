@@ -10,7 +10,6 @@
 
 use std::rc::Rc;
 
-use crate::qwen3_5_core::model_math::folded_ternary_weights::FoldedTernaryRotations;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -61,9 +60,6 @@ pub struct Qwen3_5DenseLayerStreamer {
     /// layers are planned again; `None` when the probe could not run, and
     /// then nothing is kept, since a plan without it would overrun.
     measured_mlx_working_buffer_bytes: Cell<Option<u64>>,
-    /// A folded ternary pack's rotations, applied to every layer read from
-    /// the SSD as they are to the layers bound at load; `None` otherwise.
-    folded_ternary_rotations: Option<Rc<FoldedTernaryRotations>>,
     /// Lazily allocated reusable `UInt8` Metal slabs for zero-wait dense layer
     /// streaming (issue #2570).
     streaming_slots: Rc<RefCell<DenseStreamingSlotPool>>,
@@ -143,20 +139,10 @@ impl Qwen3_5DenseLayerStreamer {
             kept_layer_weights: RefCell::new(Vec::new()),
             kept_layer_padding_bytes: RefCell::new(Vec::new()),
             measured_mlx_working_buffer_bytes: Cell::new(None),
-            folded_ternary_rotations: None,
             streaming_slots: Rc::new(RefCell::new(DenseStreamingSlotPool::new(
                 layer_slab_layouts,
             ))),
         })
-    }
-
-    /// Has every layer read from the SSD take a folded ternary pack's
-    /// rotations, as the layers bound at load did.
-    pub fn attach_folded_ternary_rotations(
-        &mut self,
-        folded_ternary_rotations: Rc<FoldedTernaryRotations>,
-    ) {
-        self.folded_ternary_rotations = Some(folded_ternary_rotations);
     }
 
     /// Every decoder layer's payload, in layer order.
@@ -397,7 +383,7 @@ impl Qwen3_5DenseLayerStreamer {
         (layer_index, raw_hugging_face_norm_offsets_apply): (usize, bool),
         layer_tensors: HashMap<String, MlxArray>,
     ) -> Result<Qwen3_5DecoderLayerWeights, TextExecutionError> {
-        let mut layer_weights = bind_decoder_layer_from_tensors(
+        let layer_weights = bind_decoder_layer_from_tensors(
             runtime,
             qwen3_5_config,
             layer_index,
@@ -405,9 +391,6 @@ impl Qwen3_5DenseLayerStreamer {
             raw_hugging_face_norm_offsets_apply,
             layer_tensors,
         )?;
-        if let Some(folded_ternary_rotations) = &self.folded_ternary_rotations {
-            folded_ternary_rotations.apply_to_layer(runtime, &mut layer_weights)?;
-        }
         Ok(layer_weights)
     }
 

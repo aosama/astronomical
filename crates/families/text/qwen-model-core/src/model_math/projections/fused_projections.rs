@@ -16,14 +16,8 @@
 //! once, and replaces the original constituent handles with
 //! `Qwen3_5ProjectionStorage::FusedIntoParent` so peak memory stays unchanged.
 
-use std::rc::Rc;
-
-use mlx_bridge::MlxArray;
-pub(super) use model_primitives::affine_concatenation::{
-    FUSED_OUTPUT_ROW_ALIGNMENT, second_axis_of,
-};
 use model_primitives::affine_concatenation::{
-    QuantizedAffineSlice, concatenate_quantized_affine_rows, concatenate_unquantized_rows,
+    AffineWeightView, OwnedAffineWeights, concatenate_affine_weight_views,
 };
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -33,10 +27,7 @@ use crate::model_math::decoder_layer_weights::{
     Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
     Qwen3_5DecoderLayerWeights, Qwen3_5LinearAttentionWeights,
 };
-use crate::model_math::dense_projection::{
-    HadamardRotatedWeights, Qwen3_5DenseProjection, Qwen3_5ProjectionStorage,
-};
-use crate::model_math::hadamard_rotation::HadamardRotation;
+use crate::model_math::dense_projection::{Qwen3_5DenseProjection, Qwen3_5ProjectionStorage};
 
 /// Concatenated `[mix_down; write_back]` projection sharing normalized lanes.
 #[derive(Debug)]
@@ -51,9 +42,7 @@ pub struct FusedDownAndWriteBack {
 /// ANE output-gate overlap can run one zero-copy contiguous `[0..qkv+b+a]`
 /// row view on the GPU without extra memory or decode overhead, issue #3662),
 /// or split `[in_proj_qkv; in_proj_z]` paired with `combined_rates` holding
-/// `[in_proj_b; in_proj_a]` when the two pairs differ in quantization or
-/// Hadamard rotation (for example, 2-bit rotated `qkv`/`z` beside unquantized
-/// float16 `b`/`a` on folded ternary models).
+/// `[in_proj_b; in_proj_a]` when the two pairs differ in quantization.
 #[derive(Debug)]
 pub struct FusedLinearAttentionInputs {
     pub combined: Qwen3_5DenseProjection,
@@ -171,189 +160,72 @@ pub struct FusedDenseMlpGateUp {
     pub up_width: i32,
 }
 
-/// Summary of how many sibling projection groups were fused at load time,
-/// plus any zero-padding bytes added to align concatenated row counts to 64.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct FusedProjectionCounts {
-    pub hyper_connections: usize,
-    pub linear_attention_layers: usize,
-    pub full_attention_layers: usize,
-    pub dense_mlp_layers: usize,
-    pub added_padding_bytes: u64,
-}
+pub use model_primitives::affine_concatenation::FusedProjectionCounts;
 
-impl FusedProjectionCounts {
-    pub fn total(self) -> usize {
-        self.hyper_connections
-            + self.linear_attention_layers
-            + self.full_attention_layers
-            + self.dense_mlp_layers
-    }
-
-    pub fn add_assign(&mut self, other: Self) {
-        self.hyper_connections += other.hyper_connections;
-        self.linear_attention_layers += other.linear_attention_layers;
-        self.full_attention_layers += other.full_attention_layers;
-        self.dense_mlp_layers += other.dense_mlp_layers;
-        self.added_padding_bytes = self
-            .added_padding_bytes
-            .saturating_add(other.added_padding_bytes);
-    }
-}
-
-/// Concatenates two or more bound or Hadamard-rotated dense projections along
-/// output axis 0 when every projection shares the same quantization layout,
-/// input width, and (when rotated) identical `Rc<HadamardRotation>`.
+/// Concatenates two or more bound dense projections along output axis 0 when
+/// every projection shares the same quantization layout and input width.
 /// Returns `Ok(None)` when any projection is already register-ordered,
-/// codebook-backed, already fused, mixes rotated and unrotated storage, or
-/// differs in quantization parameters, rotation, or input width.
+/// codebook-backed, already fused, or differs in quantization parameters or
+/// input width.
 pub fn concatenate_bound_projections(
     runtime: &MlxRuntime,
     fused_module_name: &str,
     projections: &[&Qwen3_5DenseProjection],
 ) -> Result<Option<(Qwen3_5DenseProjection, Vec<i32>, u64)>, MlxRuntimeError> {
-    let Some((bound_weights, shared_rotation)) = extract_matching_affine_weights(projections)
+    let Some(bound_weights) = extract_matching_affine_weights(projections) else {
+        return Ok(None);
+    };
+    let views: Vec<AffineWeightView<'_>> = bound_weights
+        .iter()
+        .map(|weights| {
+            if let Some(q) = weights.as_quantized() {
+                AffineWeightView::Quantized(q.as_slice())
+            } else if let Qwen3_5AffineWeights::Unquantized { weight } = weights {
+                AffineWeightView::Unquantized(weight)
+            } else {
+                unreachable!("every Qwen3_5AffineWeights variant is quantized or unquantized")
+            }
+        })
+        .collect();
+    let Some((concatenated, output_widths, added_padding_bytes)) =
+        concatenate_affine_weight_views(runtime, &views)?
     else {
         return Ok(None);
     };
-    let fused_result = match bound_weights[0] {
-        Qwen3_5AffineWeights::Quantized { .. } => {
-            concatenate_quantized_weights(runtime, fused_module_name, &bound_weights)?
-        }
-        Qwen3_5AffineWeights::Unquantized { .. } => {
-            concatenate_unquantized_weights(runtime, fused_module_name, &bound_weights)?
-        }
-    };
-    Ok(
-        fused_result.map(|(fused_projection, widths, added_padding_bytes)| {
-            let wrapped_projection = wrap_with_shared_rotation(fused_projection, shared_rotation);
-            (wrapped_projection, widths, added_padding_bytes)
-        }),
-    )
-}
-
-fn extract_matching_affine_weights<'weights>(
-    projections: &[&'weights Qwen3_5DenseProjection],
-) -> Option<(
-    Vec<&'weights Qwen3_5AffineWeights>,
-    Option<Rc<HadamardRotation>>,
-)> {
-    if projections.len() < 2 {
-        return None;
-    }
-    let mut bound_weights = Vec::with_capacity(projections.len());
-    match &projections[0].storage {
-        Qwen3_5ProjectionStorage::Bound(first_weights) => {
-            bound_weights.push(first_weights);
-            for projection in &projections[1..] {
-                bound_weights.push(projection.bound()?);
-            }
-            Some((bound_weights, None))
-        }
-        Qwen3_5ProjectionStorage::HadamardRotated(first_rotated) => {
-            bound_weights.push(&first_rotated.weights);
-            for projection in &projections[1..] {
-                let Qwen3_5ProjectionStorage::HadamardRotated(rotated) = &projection.storage else {
-                    return None;
-                };
-                // Pointer equality guarantees identical sign vector and block
-                // size without a GPU readback; FoldedTernaryRotations shares
-                // one Rc<HadamardRotation> across every projection of a width.
-                if !Rc::ptr_eq(&rotated.rotation, &first_rotated.rotation) {
-                    return None;
-                }
-                bound_weights.push(&rotated.weights);
-            }
-            Some((bound_weights, Some(Rc::clone(&first_rotated.rotation))))
-        }
-        Qwen3_5ProjectionStorage::RegisterOrdered(_)
-        | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
-        | Qwen3_5ProjectionStorage::FusedIntoParent => None,
-    }
-}
-
-pub(super) fn wrap_with_shared_rotation(
-    mut projection: Qwen3_5DenseProjection,
-    shared_rotation: Option<Rc<HadamardRotation>>,
-) -> Qwen3_5DenseProjection {
-    let Some(rotation) = shared_rotation else {
-        return projection;
-    };
-    let Qwen3_5ProjectionStorage::Bound(weights) = projection.storage else {
-        return projection;
-    };
-    projection.storage =
-        Qwen3_5ProjectionStorage::HadamardRotated(HadamardRotatedWeights { weights, rotation });
-    projection
-}
-
-fn concatenate_quantized_weights(
-    runtime: &MlxRuntime,
-    fused_module_name: &str,
-    bound_weights: &[&Qwen3_5AffineWeights],
-) -> Result<Option<(Qwen3_5DenseProjection, Vec<i32>, u64)>, MlxRuntimeError> {
-    let mut slices = Vec::with_capacity(bound_weights.len());
-    for weights in bound_weights {
-        let Qwen3_5AffineWeights::Quantized {
+    let owned = match concatenated {
+        OwnedAffineWeights::Quantized {
             packed_weight,
             quantization_scales,
             quantization_biases,
             quantization_group_size,
             quantization_bits,
-        } = weights
-        else {
-            return Ok(None);
-        };
-        slices.push(QuantizedAffineSlice {
+        } => Qwen3_5AffineWeights::Quantized {
             packed_weight,
-            scales: quantization_scales,
-            biases: quantization_biases,
-            group_size: *quantization_group_size,
-            bits: *quantization_bits,
-        });
-    }
-    let Some(concatenated) = concatenate_quantized_affine_rows(runtime, &slices)? else {
-        return Ok(None);
-    };
-    let fused = Qwen3_5DenseProjection::named(
-        fused_module_name,
-        Qwen3_5AffineWeights::Quantized {
-            packed_weight: concatenated.packed_weight,
-            quantization_scales: concatenated.scales,
-            quantization_biases: concatenated.biases,
-            quantization_group_size: concatenated.group_size,
-            quantization_bits: concatenated.bits,
+            quantization_scales,
+            quantization_biases,
+            quantization_group_size,
+            quantization_bits,
         },
-    );
+        OwnedAffineWeights::Unquantized { weight } => Qwen3_5AffineWeights::Unquantized { weight },
+    };
     Ok(Some((
-        fused,
-        concatenated.output_widths,
-        concatenated.added_padding_bytes,
+        Qwen3_5DenseProjection::named(fused_module_name, owned),
+        output_widths,
+        added_padding_bytes,
     )))
 }
 
-fn concatenate_unquantized_weights(
-    runtime: &MlxRuntime,
-    fused_module_name: &str,
-    bound_weights: &[&Qwen3_5AffineWeights],
-) -> Result<Option<(Qwen3_5DenseProjection, Vec<i32>, u64)>, MlxRuntimeError> {
-    let mut weight_parts: Vec<&MlxArray> = Vec::with_capacity(bound_weights.len());
-    for weights in bound_weights {
-        let Qwen3_5AffineWeights::Unquantized { weight } = weights else {
-            return Ok(None);
-        };
-        weight_parts.push(weight);
+fn extract_matching_affine_weights<'weights>(
+    projections: &[&'weights Qwen3_5DenseProjection],
+) -> Option<Vec<&'weights Qwen3_5AffineWeights>> {
+    if projections.len() < 2 {
+        return None;
     }
-    let Some(concatenated) = concatenate_unquantized_rows(runtime, &weight_parts)? else {
-        return Ok(None);
-    };
-    let fused = Qwen3_5DenseProjection::named(
-        fused_module_name,
-        Qwen3_5AffineWeights::Unquantized {
-            weight: concatenated.weight,
-        },
-    );
-    Ok(Some((fused, concatenated.output_widths, 0)))
+    let mut bound_weights = Vec::with_capacity(projections.len());
+    for projection in projections {
+        bound_weights.push(projection.bound()?);
+    }
+    Some(bound_weights)
 }
 
 /// Fuses one decoder layer's eligible shared-input projections in place,

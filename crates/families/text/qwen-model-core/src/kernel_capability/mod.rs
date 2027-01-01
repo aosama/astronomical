@@ -6,10 +6,6 @@
 
 #[cfg(feature = "direct-mlx")]
 mod family_probes;
-#[cfg(feature = "direct-mlx")]
-pub mod prism_hadamard_probes;
-#[cfg(all(test, feature = "direct-mlx"))]
-mod probe_test_runtime;
 
 #[cfg(feature = "direct-mlx")]
 pub use engine_core::kernel_capability_probes::{
@@ -31,5 +27,3 @@ pub use engine_core::kernel_capability_registry::{
 };
 #[cfg(feature = "direct-mlx")]
 pub use family_probes::worker_process_kernel_capabilities;
-#[cfg(feature = "direct-mlx")]
-pub use prism_hadamard_probes::PRISM_HADAMARD_SIGNED_ROTATION;

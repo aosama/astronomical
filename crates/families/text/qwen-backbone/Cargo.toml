@@ -28,7 +28,6 @@ direct-mlx = [
     "dep:runtime-integration",
     "dep:mlx-bridge",
     "astro-expert-cache/direct-mlx",
-    "prism-hadamard/direct-mlx",
     "engine-core/direct-mlx",
     "model-primitives/direct-mlx",
     "artifact-validation/direct-mlx",
@@ -45,7 +44,6 @@ ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 memory-policy = { path = "../../../foundation/memory-policy" }
 mlx-bridge = { workspace = true, optional = true }
 model-primitives = { path = "../../../engine/model-primitives" }
-prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
 qwen-core = { path = "../qwen-core" }
 qwen-model-core = { path = "../qwen-model-core" }
 qwen4-flash-next = { path = "../qwen4-flash-next" }

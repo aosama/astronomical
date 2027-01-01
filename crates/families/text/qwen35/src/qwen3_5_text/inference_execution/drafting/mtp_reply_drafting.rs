@@ -131,13 +131,12 @@ impl Qwen3_5EngineState {
         let Some(mut drafting) = active_request.engine_extension.mtp_reply_drafting.take() else {
             return Ok(());
         };
-        if !is_forcing_thinking_transition
-            && let Some(unrun_token_id) = drafting.emission_queue.pop_front()
-        {
-            active_request.pending_generated_token = Some(pending_token_array(
+        if !is_forcing_thinking_transition {
+            crate::qwen3_5_text::inference_execution::reply_drafting_record::restore_unrun_token_to_pending(
                 self.core.loaded_model()?,
-                unrun_token_id,
-            )?);
+                active_request,
+                &mut drafting.emission_queue,
+            )?;
         }
         Ok(())
     }
@@ -315,17 +314,17 @@ pub(in crate::qwen3_5_text::inference_execution) fn request_can_draft(
     !active_request.is_forcing_thinking_transition()
 }
 
-/// The token the next forward runs: the queue's last, or the one the plain
-/// step left pending; `None` before the reply's first token exists.
 fn next_token_to_run(
     active_request: &mut Qwen3_5EngineRequest,
 ) -> Result<Option<u32>, InferenceEngineError> {
-    let queued_token_id = active_request
-        .engine_extension
-        .mtp_reply_drafting
-        .as_mut()
-        .and_then(|drafting| drafting.emission_queue.pop_front());
-    queued_or_pending_token(queued_token_id, active_request)
+    let mut drafting = active_request.engine_extension.mtp_reply_drafting.take();
+    let next =
+        crate::qwen3_5_text::inference_execution::reply_drafting_record::pop_queued_or_pending_token(
+            active_request,
+            drafting.as_mut().map(|draft| &mut draft.emission_queue),
+        );
+    active_request.engine_extension.mtp_reply_drafting = drafting;
+    next
 }
 
 fn new_mtp_reply_drafting(

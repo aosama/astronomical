@@ -59,10 +59,6 @@ impl Qwen3_5TextModel {
                     .is_some(),
             ),
             (
-                "prism_hadamard_signed_rotation",
-                accelerators.signed_hadamard_rotation_kernel.is_some(),
-            ),
-            (
                 "sorted_expert_matmul",
                 accelerators.sorted_expert_matmul_kernels.is_some(),
             ),

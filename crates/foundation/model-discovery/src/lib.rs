@@ -618,14 +618,4 @@ fn reject_duplicate_model_ids(
     Ok(())
 }
 
-/// Derives a 12-character hex revision string from the SHA-256 hash of config.json bytes.
-pub fn derive_revision_from_config_bytes(config_bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut sha256_hasher = Sha256::new();
-    sha256_hasher.update(config_bytes);
-    let config_hash = sha256_hasher.finalize();
-    format!(
-        "{:012x}",
-        u64::from_be_bytes(config_hash[..8].try_into().unwrap_or([0u8; 8]))
-    )
-}
+pub use artifact_validation::derive_revision_from_config_bytes;

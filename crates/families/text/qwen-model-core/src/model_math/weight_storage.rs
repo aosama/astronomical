@@ -1,4 +1,4 @@
-//! Typed layer weight structures, compressed lexicons, folded ternary packs, and validation.
+//! Typed layer weight structures, compressed lexicons, and validation.
 
 #[cfg(feature = "direct-mlx")]
 pub mod compressed_lexicon;
@@ -8,8 +8,6 @@ pub(in crate::model_math) mod compressed_lexicon_tests;
 pub mod decoder_layer_weights;
 #[cfg(feature = "direct-mlx")]
 pub mod flash_next_attachments;
-#[cfg(feature = "direct-mlx")]
-pub mod folded_ternary_weights;
 #[cfg(feature = "direct-mlx")]
 pub mod streamed_layer_binding;
 #[cfg(all(test, feature = "direct-mlx"))]

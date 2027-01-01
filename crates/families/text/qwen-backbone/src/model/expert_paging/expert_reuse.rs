@@ -273,12 +273,11 @@ impl Qwen3_5Model {
                     &complete_expert_ids,
                     &streamed_weights,
                 )?;
-                if seated {
-                    performance_attribution.record_counter(
-                        PerformanceCounter::ExpertResidencyReadThroughSeatedCompletePayloadBytes,
-                        streamed_manifest.payload_byte_count,
-                    );
-                }
+                record_read_through_seated_payload(
+                    performance_attribution,
+                    seated,
+                    streamed_manifest.payload_byte_count,
+                );
                 tracing::debug!(
                     layer_index,
                     seated,
@@ -538,16 +537,14 @@ impl Qwen3_5Model {
             routed_expert_ids,
             expert_capacity,
         )?;
-        if inserted_expert_count > 0
-            && astro_expert_cache
-                .borrow()
-                .has_complete_layer(layer_index, expert_capacity)
-        {
-            performance_attribution.record_counter(
-                PerformanceCounter::ExpertResidencyReadThroughSeatedCompletePayloadBytes,
-                streamed_manifest.payload_byte_count,
-            );
-        }
+        record_read_through_seated_payload(
+            performance_attribution,
+            inserted_expert_count > 0
+                && astro_expert_cache
+                    .borrow()
+                    .has_complete_layer(layer_index, expert_capacity),
+            streamed_manifest.payload_byte_count,
+        );
         Ok((streamed_weights, streamed_manifest))
     }
 
@@ -656,4 +653,17 @@ fn route_coverage_with_prefetch_accounting(
         );
     }
     route_coverage
+}
+
+pub(in crate::model) fn record_read_through_seated_payload(
+    performance_attribution: &mut PerformanceAttribution,
+    seated: bool,
+    payload_byte_count: u64,
+) {
+    if seated {
+        performance_attribution.record_counter(
+            PerformanceCounter::ExpertResidencyReadThroughSeatedCompletePayloadBytes,
+            payload_byte_count,
+        );
+    }
 }

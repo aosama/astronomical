@@ -37,7 +37,9 @@ use super::qwen4_profiling_context::{
     evaluated_lane_inputs, forward_one_profiled_decoder_layer, profiler_report_directory,
 };
 use super::qwen4_work_declarations::qwen4_layer_work_declarations;
-use super::shared_core::{empty_shared_core_state, loaded_shared_core};
+use super::shared_core::{
+    empty_qwen3_5_state as empty_shared_core_state, loaded_qwen3_5_model as loaded_shared_core,
+};
 use super::support::{
     PREFILL_CHUNK_TOKENS, pack_directory, pack_tokenizer, romeo_and_juliet_prompt_token_ids,
 };

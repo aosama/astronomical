@@ -18,7 +18,10 @@ use serial_test::serial;
 
 use crate::stored_prompt_state::StoredPromptState;
 
-use super::shared_core::{empty_shared_core_state, loaded_shared_core, picked_on_the_gpu};
+use super::shared_core::{
+    empty_qwen3_5_state as empty_shared_core_state, loaded_qwen3_5_model as loaded_shared_core,
+    picked_on_qwen3_5_gpu as picked_on_the_gpu,
+};
 use super::support::{
     PREFILL_CHUNK_TOKENS, SHORT_PROMPT_TOKENS, pack_directory, pack_tokenizer,
     romeo_and_juliet_prompt_token_ids,

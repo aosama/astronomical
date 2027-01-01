@@ -439,17 +439,11 @@ fn release_publication_workspace_if_needed<RequestExtension>(
     if !is_publication_workspace_needed {
         return Ok(());
     }
-    active_request
-        .performance_attribution
-        .measure_operation(
-            PerformanceOperation::MlxBufferCacheCleanup,
-            |_performance_attribution| {
-                model
-                    .runtime()
-                    .synchronize_gpu_stream_and_clear_mlx_buffer_cache()
-            },
-        )
-        .map_err(fatal_runtime_error)?;
+    measure_mlx_buffer_cache_cleanup(active_request, || {
+        model
+            .runtime()
+            .synchronize_gpu_stream_and_clear_mlx_buffer_cache()
+    })?;
     let memory_snapshot_after_cleanup = model.runtime().memory_snapshot().ok();
     if let Some(astro_ssd_prompt_cache_diagnostics) =
         active_request.astro_ssd_prompt_cache_diagnostics.as_mut()
@@ -482,12 +476,7 @@ fn apply_publication_outcome<RequestExtension>(
 ) -> Result<(), InferenceEngineError> {
     match save_outcome {
         Ok(publication_outcome) => {
-            if publication_outcome == AstroSsdPromptCachePublicationOutcome::Published
-                && let Some(astro_ssd_prompt_cache_diagnostics) =
-                    active_request.astro_ssd_prompt_cache_diagnostics.as_mut()
-            {
-                astro_ssd_prompt_cache_diagnostics.record_published_block();
-            }
+            record_published_block_diagnostic(active_request, publication_outcome);
             // Both outcomes make the block available to every later reader
             // (a queued block is written before any reader looks), so the next
             // block may use this key as its parent. Diagnostics count blocks
@@ -539,6 +528,34 @@ fn configured_memory_limit_bytes_u64(configured_memory_limit_bytes: usize) -> u6
 pub(super) enum PromptBlockPublicationFailure {
     Reclamation(InferenceEngineError),
     Publication(AstroSsdPromptCacheDiskStoreError),
+}
+
+/// Runs a buffer-cache cleanup step under `MlxBufferCacheCleanup` attribution.
+pub(crate) fn measure_mlx_buffer_cache_cleanup<RequestExtension>(
+    active_request: &mut TextEngineRequest<RequestExtension>,
+    cleanup: impl FnOnce() -> Result<(), runtime_integration::MlxRuntimeError>,
+) -> Result<(), InferenceEngineError> {
+    active_request
+        .performance_attribution
+        .measure_operation(
+            PerformanceOperation::MlxBufferCacheCleanup,
+            |_performance_attribution| cleanup(),
+        )
+        .map_err(fatal_runtime_error)
+}
+
+/// Increments the published-block diagnostic when `publication_outcome` wrote
+/// a new block to `astro_ssd_prompt_cache`.
+pub(super) fn record_published_block_diagnostic<RequestExtension>(
+    active_request: &mut TextEngineRequest<RequestExtension>,
+    publication_outcome: AstroSsdPromptCachePublicationOutcome,
+) {
+    if publication_outcome == AstroSsdPromptCachePublicationOutcome::Published
+        && let Some(astro_ssd_prompt_cache_diagnostics) =
+            active_request.astro_ssd_prompt_cache_diagnostics.as_mut()
+    {
+        astro_ssd_prompt_cache_diagnostics.record_published_block();
+    }
 }
 
 #[must_use]

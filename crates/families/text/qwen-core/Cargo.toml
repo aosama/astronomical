@@ -23,7 +23,6 @@ direct-mlx = [
     "text-generation/direct-mlx",
     "dep:runtime-integration",
     "dep:mlx-bridge",
-    "prism-hadamard/direct-mlx",
     "engine-core/direct-mlx",
     "model-primitives/direct-mlx",
     "artifact-validation/direct-mlx",
@@ -41,7 +40,6 @@ memory-policy = { path = "../../../foundation/memory-policy" }
 mlx-bridge = { workspace = true, optional = true }
 model-discovery = { path = "../../../foundation/model-discovery" }
 model-primitives = { path = "../../../engine/model-primitives" }
-prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
 qwen-format = { path = "../qwen-format" }
 qwen4-ngram-store = { path = "../../../foundation/qwen4-ngram-store" }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }

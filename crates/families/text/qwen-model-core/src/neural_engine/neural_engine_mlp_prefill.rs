@@ -12,6 +12,7 @@
 mod program_loading;
 mod token_split_forward;
 
+pub(in crate::neural_engine) use program_loading::plan_layer_programs;
 pub use program_loading::{
     FP16_BYTES_PER_WEIGHT, MlpProgramPlan, plan_neural_engine_mlp_programs, program_surface_bytes,
     unavailable, weight_as_fp16_bits, weight_rows_as_fp16_bits,

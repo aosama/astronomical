@@ -390,33 +390,16 @@ impl Qwen3_5EngineState {
         unreported_elapsed_millis: u64,
     ) -> Result<GeneratedToken, InferenceEngineError> {
         let model = self.core.loaded_model()?;
-        let mlx_memory_telemetry = match model.memory_snapshot_with_forward_peak().ok() {
-            Some(mlx_memory_snapshot) => Some(
-                prompt_reading_steps::prefill_mlx_memory_telemetry_from_snapshot(
-                    model,
-                    &active_request.request_decoder_state,
-                    mlx_memory_snapshot,
-                )?,
-            ),
-            None => None,
-        };
-        let expert_residency_telemetry = mlx_memory_telemetry
-            .as_ref()
-            .and_then(|telemetry| telemetry.expert_residency_telemetry());
-        Ok(GeneratedToken::PrefillProgress {
-            processed_token_count: 0,
-            elapsed_millis: unreported_elapsed_millis,
-            forward_prefill_chunk_elapsed_millis: 0,
-            completed_prefill_chunk_tokens: 0,
-            mlx_memory_telemetry,
-            expert_residency_telemetry,
-            expert_memory_mode: Some(model.observed_expert_memory_mode()),
-            prompt_work_reuse: active_request.prompt_work_reuse,
-            astro_ssd_prompt_cache_diagnostics: active_request
-                .astro_ssd_prompt_cache_diagnostics
-                .clone(),
-            neural_engine_chunk: None,
-            prompt_layer_progress: Some(prompt_layer_progress),
-        })
+        prompt_reading_steps::prefill_progress_event(
+            model,
+            active_request,
+            model.memory_snapshot_with_forward_peak().ok(),
+            0,
+            unreported_elapsed_millis,
+            0,
+            0,
+            None,
+            Some(prompt_layer_progress),
+        )
     }
 }

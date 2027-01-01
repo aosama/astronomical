@@ -407,12 +407,7 @@ impl Qwen3_5ModelBase {
         &self,
         stored_token_meanings: MlxArray,
     ) -> Result<MlxArray, TextExecutionError> {
-        match &self.weights.embedding_rotation {
-            Some(embedding_rotation) => {
-                Ok(embedding_rotation.rotate_inverse(&self.runtime, &stored_token_meanings)?)
-            }
-            None => Ok(stored_token_meanings),
-        }
+        Ok(stored_token_meanings)
     }
 
     /// Token meanings as the lexicon stores them: from the part read off
@@ -485,57 +480,6 @@ impl Qwen3_5ModelBase {
                 },
             ),
         }
-    }
-
-    /// Applies one pack's signed block Hadamard rotation using the one-launch
-    /// Metal kernel when available, or the composed MLX fallback otherwise.
-    pub(crate) fn rotate_activations(
-        &self,
-        rotation: &crate::model_math::hadamard_rotation::HadamardRotation,
-        activations: &MlxArray,
-    ) -> Result<crate::model_math::hadamard_rotation::RotatedActivations, TextExecutionError> {
-        Ok(rotation.rotate(
-            &self.runtime,
-            &self.compiled_elementwise_graphs,
-            self.optional_accelerators
-                .signed_hadamard_rotation_kernel
-                .as_ref(),
-            activations,
-        )?)
-    }
-
-    /// `activations` through a rotated module: the pack's signed block
-    /// Hadamard rotation at the module's input width (one launch when the
-    /// signed rotation kernel passed its probe on this GPU), then the stored
-    /// affine weights.
-    pub fn hadamard_rotated_linear(
-        &self,
-        activations: &MlxArray,
-        rotated: &crate::model_math::dense_projection::HadamardRotatedWeights,
-    ) -> Result<MlxArray, TextExecutionError> {
-        let rotated_activations = self.rotate_activations(&rotated.rotation, activations)?;
-        self.bound_linear(rotated_activations.activations(), &rotated.weights)
-    }
-
-    /// `activations` through a rotated register-ordered module: when rows fit
-    /// one register-ordered dispatch and the fused rotation+group-sum kernel is
-    /// eligible, computes both rotated rows and group sums in one launch and
-    /// skips the separate `row_batched_group_sum` pass.
-    pub fn hadamard_rotated_register_ordered_linear(
-        &self,
-        activations: &MlxArray,
-        rotated: &crate::model_math::dense_projection::HadamardRotatedRegisterOrderedWeights,
-    ) -> Result<MlxArray, TextExecutionError> {
-        if let Some(prepared) = self.prepare_fused_rotated_projection_input(
-            activations,
-            &rotated.rotation,
-            rotated.weight.format,
-            rotated.weight.parameter_dtype,
-        )? {
-            return self.register_ordered_prepared_projection(&prepared, &rotated.weight);
-        }
-        let rotated_activations = self.rotate_activations(&rotated.rotation, activations)?;
-        self.register_ordered_projection(rotated_activations.activations(), &rotated.weight)
     }
 
     fn unquantized_linear(

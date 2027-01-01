@@ -12,24 +12,58 @@ use crate::PerformanceAttribution;
 use crate::model::Qwen3_5Model;
 use crate::model::paged_execution_mode::Qwen3_5MoEPagedExecutionMode;
 use crate::qwen3_5_core::model::bound_weight_dtype_flow::embedded_hidden_state_dtype;
+use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5DecoderLayerWeights;
 use text_generation::RequestDecoderStateStack;
 use text_generation::execution_error::TextExecutionError;
 
 impl Qwen3_5Model {
     /// Reads one decoder layer through the streamer's bounded-range reader
     /// and waits until its bytes are in memory, returning their count.
+    pub(in crate::model) fn read_streamed_dense_layer_weights(
+        &self,
+        layer_index: usize,
+    ) -> Result<Qwen3_5DecoderLayerWeights, TextExecutionError> {
+        self.dense_layer_streamer()?.read_layer(
+            &self.runtime,
+            &self.config,
+            self.weights.raw_hugging_face_norm_offsets_apply(),
+            layer_index,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::model) fn forward_unattributed_decoder_layer(
+        &self,
+        layer_input: &MlxArray,
+        token_count: i32,
+        past_token_count: i32,
+        layer_index: usize,
+        layer_weights: &Qwen3_5DecoderLayerWeights,
+        layer_model_state: &mut crate::AstroDecoderStateCacheState,
+        qwen4_exp_state: Option<&mut crate::qwen4_exp::request_state::Qwen4ExpRequestState>,
+    ) -> Result<MlxArray, TextExecutionError> {
+        self.forward_decoder_layer(
+            layer_input,
+            token_count,
+            past_token_count,
+            layer_index,
+            layer_weights,
+            layer_model_state,
+            None,
+            None,
+            Qwen3_5MoEPagedExecutionMode::ProductionDefault,
+            qwen4_exp_state,
+            &mut PerformanceAttribution::disabled(),
+        )
+    }
+
     #[doc(hidden)]
     pub fn read_dense_layer_for_measurement(
         &self,
         layer_index: usize,
     ) -> Result<u64, TextExecutionError> {
         let dense_layer_streamer = self.dense_layer_streamer()?;
-        let layer_weights = dense_layer_streamer.read_layer(
-            &self.runtime,
-            &self.config,
-            self.weights.raw_hugging_face_norm_offsets_apply(),
-            layer_index,
-        )?;
+        let layer_weights = self.read_streamed_dense_layer_weights(layer_index)?;
         let mut layer_arrays = Vec::new();
         layer_weights.append_array_references(&mut layer_arrays);
         self.runtime.evaluate_arrays(&layer_arrays)?;
@@ -50,12 +84,7 @@ impl Qwen3_5Model {
         layer_index: usize,
         token_count: usize,
     ) -> Result<(), TextExecutionError> {
-        let layer_weights = self.dense_layer_streamer()?.read_layer(
-            &self.runtime,
-            &self.config,
-            self.weights.raw_hugging_face_norm_offsets_apply(),
-            layer_index,
-        )?;
+        let layer_weights = self.read_streamed_dense_layer_weights(layer_index)?;
         let signed_token_count =
             i32::try_from(token_count).map_err(|_| TextExecutionError::InvalidInput {
                 description: "the measured token count exceeds the MLX range",
@@ -76,7 +105,7 @@ impl Qwen3_5Model {
                 description: "the measured decoder state lacks the layer",
             },
         )?;
-        let layer_output = self.forward_decoder_layer(
+        let layer_output = self.forward_unattributed_decoder_layer(
             &layer_input,
             signed_token_count,
             0,
@@ -84,11 +113,6 @@ impl Qwen3_5Model {
             &layer_weights,
             layer_model_state,
             None,
-            None,
-            Qwen3_5MoEPagedExecutionMode::ProductionDefault,
-            // Dense layers are Qwen 3.5 only; Flash-Next routes to experts.
-            None,
-            &mut PerformanceAttribution::disabled(),
         )?;
         self.runtime.evaluate_arrays(&[&layer_output])?;
         Ok(())

@@ -330,6 +330,20 @@ impl Qwen3_5TextModel {
         Ok(final_logits)
     }
 
+    pub(in crate::model) fn validated_chunk_token_indices(
+        &self,
+        token_ids: &[u32],
+        starting_position_tokens: u32,
+        request_decoder_state: &RequestDecoderStateStack,
+    ) -> Result<(MlxArray, i32), TextExecutionError> {
+        self.validated_token_indices(
+            token_ids,
+            starting_position_tokens,
+            None,
+            request_decoder_state,
+        )
+    }
+
     pub fn build_forward_chunk_with_paged_execution_mode_and_performance_attribution(
         &self,
         token_ids: &[u32],
@@ -338,10 +352,9 @@ impl Qwen3_5TextModel {
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let (token_indices, token_count) = self.validated_token_indices(
+        let (token_indices, token_count) = self.validated_chunk_token_indices(
             token_ids,
             starting_position_tokens,
-            None,
             request_decoder_state,
         )?;
         self.build_forward_graph(

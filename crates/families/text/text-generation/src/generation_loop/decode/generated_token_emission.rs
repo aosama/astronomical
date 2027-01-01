@@ -11,8 +11,7 @@ use runtime_integration::MlxMemorySnapshot;
 
 use crate::engine_errors::{
     fatal_runtime_error, generated_token_counter_overflowed_error,
-    mlx_active_memory_bytes_exceed_u64_range_error, mlx_buffer_cache_bytes_exceed_u64_range_error,
-    mlx_peak_memory_bytes_exceed_u64_range_error,
+    mlx_active_memory_bytes_exceed_u64_range_error,
 };
 use crate::engine_request::TextEngineRequest;
 use crate::memory::telemetry::MlxMemoryTelemetry;
@@ -146,33 +145,15 @@ fn decode_mlx_memory_telemetry_from_snapshot<Model: TextModel, RequestExtension>
         mlx_active_memory_bytes,
         0,
     );
-    let mlx_buffer_cache_bytes = u64::try_from(mlx_memory_snapshot.mlx_buffer_cache_bytes())
-        .map_err(mlx_buffer_cache_bytes_exceed_u64_range_error)?;
-    let peak_memory_bytes = u64::try_from(mlx_memory_snapshot.peak_memory_bytes())
-        .map_err(mlx_peak_memory_bytes_exceed_u64_range_error)?;
     // The breakdown reconciles the snapshot captured at one instant by
     // the observation owner, and the residency claim is derived from
     // that same breakdown, so this pair can never straddle a promotion
     // or demote (issue #337).
-    Ok(MlxMemoryTelemetry::new(
-        mlx_active_memory_bytes,
-        mlx_buffer_cache_bytes,
-        peak_memory_bytes,
+    crate::generation_loop::lifecycle::generation_finalization_steps::in_flight_mlx_memory_telemetry(
+        model,
+        mlx_memory_snapshot,
         active_memory_breakdown,
     )
-    .with_expert_residency_telemetry(
-        model.expert_residency_telemetry_for_breakdown(&active_memory_breakdown),
-    )
-    // Issue #510: publish the same utilization split the decode
-    // attribution records, so the live status shows why the
-    // ceiling is not fully in use while generation runs.
-    .with_memory_ceiling_utilization(
-        model.memory_ceiling_utilization_for_breakdown(
-            mlx_active_memory_bytes,
-            active_memory_breakdown,
-        ),
-    )
-    .with_memory_ledger_reading(model.latest_memory_ledger_reading()))
 }
 
 #[cfg(test)]

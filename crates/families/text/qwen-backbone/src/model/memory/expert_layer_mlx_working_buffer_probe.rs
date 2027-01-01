@@ -12,14 +12,13 @@
 //! the chunk routes to: a constant input sends every token to the same few
 //! experts and reads a page far smaller than a real prompt's.
 
+use crate::AstroDecoderStateCacheState;
 use crate::Qwen4ExpModelBaseExt as _;
 use crate::model::Qwen3_5Model;
 use crate::model::layer_probe_shape::LayerProbeShape;
-use crate::model::paged_execution_mode::Qwen3_5MoEPagedExecutionMode;
 use crate::qwen3_5_core::model::probe_token_ids::vocabulary_walking_token_ids;
 use crate::qwen4_exp::growing_sequence::GrowingSequence;
 use crate::qwen4_exp::request_state::{IndexerLayerState, Qwen4ExpRequestState};
-use crate::{AstroDecoderStateCacheState, PerformanceAttribution};
 use mlx_bridge::MlxDtype;
 use text_generation::RequestDecoderStateStack;
 use text_generation::execution_error::TextExecutionError;
@@ -163,18 +162,14 @@ impl Qwen3_5Model {
                 &mut request_decoder_state,
                 layer_index,
             )?;
-        let probe_output = self.forward_decoder_layer(
+        let probe_output = self.forward_unattributed_decoder_layer(
             &probe_input,
             token_count,
             past_token_count,
             layer_index,
             layer_weights,
             layer_model_state,
-            None,
-            None,
-            Qwen3_5MoEPagedExecutionMode::ProductionDefault,
             qwen4_exp_state,
-            &mut PerformanceAttribution::disabled(),
         )?;
         self.runtime.evaluate_arrays(&[&probe_output])?;
         let peak_bytes = self.runtime.memory_snapshot()?.peak_memory_bytes() as u64;

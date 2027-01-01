@@ -83,6 +83,54 @@ pub fn second_axis_of(array: &MlxArray) -> i32 {
     if shape.len() == 2 { shape[1] } else { 0 }
 }
 
+/// Validates that `total_rows` consists of `head_count` interleaved pairs of
+/// size `head_dim` whose de-interleaved half length aligns to
+/// [`FUSED_OUTPUT_ROW_ALIGNMENT`].
+#[must_use]
+pub fn deinterleaved_query_head_count(total_rows: i32, head_dim: i32) -> Option<i32> {
+    let pair_rows = head_dim.checked_mul(2)?;
+    if head_dim <= 0 || total_rows <= 0 || total_rows % pair_rows != 0 {
+        return None;
+    }
+    let half_rows = total_rows / 2;
+    if half_rows % FUSED_OUTPUT_ROW_ALIGNMENT != 0 {
+        return None;
+    }
+    Some(total_rows / pair_rows)
+}
+
+/// Splits a 2D matrix shaped `[query_heads * 2 * head_dim, cols]` into
+/// contiguous `(query_half, gate_half)` matrices shaped
+/// `[query_heads * head_dim, cols]`.
+pub fn deinterleave_rows_by_head_halves(
+    runtime: &MlxRuntime,
+    matrix: &MlxArray,
+    query_heads: i32,
+    head_dim: i32,
+) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
+    let cols = second_axis_of(matrix);
+    let grouped = runtime.reshape(matrix, &[query_heads, 2, head_dim, cols])?;
+    let query_half = runtime.reshape(
+        &runtime.slice(
+            &grouped,
+            &[0, 0, 0, 0],
+            &[query_heads, 1, head_dim, cols],
+            &[1, 1, 1, 1],
+        )?,
+        &[query_heads * head_dim, cols],
+    )?;
+    let gate_half = runtime.reshape(
+        &runtime.slice(
+            &grouped,
+            &[0, 1, 0, 0],
+            &[query_heads, 2, head_dim, cols],
+            &[1, 1, 1, 1],
+        )?,
+        &[query_heads * head_dim, cols],
+    )?;
+    Ok((query_half, gate_half))
+}
+
 /// Concatenates two or more matching 2D affine-quantized slices along output
 /// axis 0, zero-padding to [`FUSED_OUTPUT_ROW_ALIGNMENT`] rows when needed.
 /// Returns `Ok(None)` if fewer than two slices are given or if any slice

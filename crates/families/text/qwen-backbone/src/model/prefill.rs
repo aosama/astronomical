@@ -4,7 +4,6 @@
 pub mod held_prompt_expert_layer;
 #[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod layer_major_checkpoint_parity;
-pub(in crate::model) mod layer_major_image_parity;
 #[cfg(feature = "direct-mlx")]
 pub mod layer_major_prefill;
 #[cfg(feature = "direct-mlx")]

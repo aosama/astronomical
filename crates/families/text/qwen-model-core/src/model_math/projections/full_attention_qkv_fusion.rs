@@ -7,15 +7,12 @@
 //! decode and `W = 16` verification while letting concurrent ANE `q_gate`
 //! overlap project a zero-copy `[0..q+k+v+index_qk]` prefix view on GPU.
 
-use std::rc::Rc;
-
-use mlx_bridge::MlxArray;
+use model_primitives::affine_concatenation::{
+    deinterleave_rows_by_head_halves, deinterleaved_query_head_count,
+};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
-use super::fused_projections::{
-    FUSED_OUTPUT_ROW_ALIGNMENT, FusedFullAttentionQkv, concatenate_bound_projections,
-    second_axis_of, wrap_with_shared_rotation,
-};
+use super::fused_projections::{FusedFullAttentionQkv, concatenate_bound_projections};
 use crate::model_math::decoder_layer_weights::{Qwen3_5AffineWeights, Qwen3_5FullAttentionWeights};
 use crate::model_math::dense_projection::{Qwen3_5DenseProjection, Qwen3_5ProjectionStorage};
 
@@ -116,58 +113,13 @@ fn mark_full_attention_fused(
     }
 }
 
-fn deinterleave_rows_by_head_halves(
-    runtime: &MlxRuntime,
-    matrix: &MlxArray,
-    query_heads: i32,
-    head_dim: i32,
-) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
-    let cols = second_axis_of(matrix);
-    let grouped = runtime.reshape(matrix, &[query_heads, 2, head_dim, cols])?;
-    let query_half = runtime.reshape(
-        &runtime.slice(
-            &grouped,
-            &[0, 0, 0, 0],
-            &[query_heads, 1, head_dim, cols],
-            &[1, 1, 1, 1],
-        )?,
-        &[query_heads * head_dim, cols],
-    )?;
-    let gate_half = runtime.reshape(
-        &runtime.slice(
-            &grouped,
-            &[0, 1, 0, 0],
-            &[query_heads, 2, head_dim, cols],
-            &[1, 1, 1, 1],
-        )?,
-        &[query_heads * head_dim, cols],
-    )?;
-    Ok((query_half, gate_half))
-}
-
-fn deinterleaved_query_head_count(total_rows: i32, head_dim: i32) -> Option<i32> {
-    let pair_rows = head_dim.checked_mul(2)?;
-    if head_dim <= 0 || total_rows <= 0 || total_rows % pair_rows != 0 {
-        return None;
-    }
-    let half_rows = total_rows / 2;
-    if half_rows % FUSED_OUTPUT_ROW_ALIGNMENT != 0 {
-        return None;
-    }
-    Some(total_rows / pair_rows)
-}
-
 fn try_deinterleave_query_and_gate(
     runtime: &MlxRuntime,
     query_projection: &Qwen3_5DenseProjection,
     head_dim: i32,
 ) -> Result<Option<(Qwen3_5DenseProjection, Qwen3_5DenseProjection)>, MlxRuntimeError> {
-    let (weights, shared_rotation) = match &query_projection.storage {
-        Qwen3_5ProjectionStorage::Bound(bound) => (bound, None),
-        Qwen3_5ProjectionStorage::HadamardRotated(rot) => {
-            (&rot.weights, Some(Rc::clone(&rot.rotation)))
-        }
-        _ => return Ok(None),
+    let Qwen3_5ProjectionStorage::Bound(weights) = &query_projection.storage else {
+        return Ok(None);
     };
     let (query_weights, gate_weights) = match weights {
         Qwen3_5AffineWeights::Quantized {
@@ -225,19 +177,13 @@ fn try_deinterleave_query_and_gate(
             )
         }
     };
-    let queries_proj = wrap_with_shared_rotation(
-        Qwen3_5DenseProjection::named(
-            &format!("{}.queries", query_projection.module_name),
-            query_weights,
-        ),
-        shared_rotation.clone(),
+    let queries_proj = Qwen3_5DenseProjection::named(
+        &format!("{}.queries", query_projection.module_name),
+        query_weights,
     );
-    let gate_proj = wrap_with_shared_rotation(
-        Qwen3_5DenseProjection::named(
-            &format!("{}.gate", query_projection.module_name),
-            gate_weights,
-        ),
-        shared_rotation,
+    let gate_proj = Qwen3_5DenseProjection::named(
+        &format!("{}.gate", query_projection.module_name),
+        gate_weights,
     );
     Ok(Some((queries_proj, gate_proj)))
 }

@@ -20,16 +20,12 @@ use neural_engine::mlx_hand_off::{
 use neural_engine::program_shape::ProgramShape;
 use runtime_integration::MlxRuntime;
 
-use super::astro_neural_engine_program_cache::{
-    AstroNeuralEngineProgramSetCache, kept_program_path,
-};
+use super::astro_neural_engine_program_cache::AstroNeuralEngineProgramSetCache;
 use super::neural_engine_mlp_prefill::{
     FP16_BYTES_PER_WEIGHT, NEURAL_ENGINE_FINISH_TIMEOUT, NEURAL_ENGINE_TOKEN_GRANULARITY,
     program_surface_bytes, weight_as_fp16_bits,
 };
-use super::neural_engine_program_preparation::{
-    NeuralEngineProgramFamily, PlannedProgram, ProgramIdentity,
-};
+use super::neural_engine_program_preparation::{NeuralEngineProgramFamily, PlannedProgram};
 use crate::model::base::Qwen3_5ModelBase;
 use crate::model::output_gate_engine::LinearAttentionOutputGateEngine;
 use crate::model_math::decoder_layer_weights::Qwen3_5AttentionWeights;
@@ -335,21 +331,12 @@ impl OutputGateProgramPlan {
     }
 
     pub fn planned_programs(&self) -> Vec<PlannedProgram> {
-        let mut planned_programs = Vec::with_capacity(self.linear_attention_layer_indices.len());
-        for &decoder_layer_index in &self.linear_attention_layer_indices {
-            planned_programs.push(PlannedProgram {
-                identity: ProgramIdentity {
-                    family: NeuralEngineProgramFamily::OutputGate,
-                    decoder_layer_index,
-                },
-                shape: self.shape,
-                kept_program_path: kept_program_path(
-                    self.astro_neural_engine_program_cache.as_ref(),
-                    decoder_layer_index,
-                ),
-            });
-        }
-        planned_programs
+        crate::neural_engine::neural_engine_mlp_prefill::plan_layer_programs(
+            NeuralEngineProgramFamily::OutputGate,
+            self.shape,
+            self.astro_neural_engine_program_cache.as_ref(),
+            &self.linear_attention_layer_indices,
+        )
     }
 
     /// One layer's compile input, read from the model as fp16.

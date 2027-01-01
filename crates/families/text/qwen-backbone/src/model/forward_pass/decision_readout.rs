@@ -31,10 +31,9 @@ impl Qwen3_5Model {
         starting_position_tokens: u32,
         request_decoder_state: &mut RequestDecoderStateStack,
     ) -> Result<MlxArray, TextExecutionError> {
-        let (token_indices, token_count) = self.validated_token_indices(
+        let (token_indices, token_count) = self.validated_chunk_token_indices(
             token_ids,
             starting_position_tokens,
-            None,
             request_decoder_state,
         )?;
         let mut disabled_performance_attribution = PerformanceAttribution::disabled();

@@ -286,21 +286,13 @@ impl MlpProgramPlan {
     }
 
     pub fn planned_programs(&self) -> Vec<PlannedProgram> {
-        let mut planned_programs = Vec::with_capacity(self.decoder_layer_count);
-        for decoder_layer_index in 0..self.decoder_layer_count {
-            planned_programs.push(PlannedProgram {
-                identity: ProgramIdentity {
-                    family: NeuralEngineProgramFamily::Mlp,
-                    decoder_layer_index,
-                },
-                shape: self.shape,
-                kept_program_path: kept_program_path(
-                    self.astro_neural_engine_program_cache.as_ref(),
-                    decoder_layer_index,
-                ),
-            });
-        }
-        planned_programs
+        let layer_indices: Vec<usize> = (0..self.decoder_layer_count).collect();
+        plan_layer_programs(
+            NeuralEngineProgramFamily::Mlp,
+            self.shape,
+            self.astro_neural_engine_program_cache.as_ref(),
+            &layer_indices,
+        )
     }
 
     /// One layer's compile input, read from the model as fp16.
@@ -513,6 +505,26 @@ impl MlpProgramSource<'_> {
             Err(_) => Err("could not write the MLP program package"),
         }
     }
+}
+
+/// Plans one Neural Engine program per requested decoder layer.
+pub(in crate::neural_engine) fn plan_layer_programs(
+    family: NeuralEngineProgramFamily,
+    shape: ProgramShape,
+    program_cache: Option<&AstroNeuralEngineProgramSetCache>,
+    layer_indices: &[usize],
+) -> Vec<PlannedProgram> {
+    layer_indices
+        .iter()
+        .map(|&decoder_layer_index| PlannedProgram {
+            identity: ProgramIdentity {
+                family,
+                decoder_layer_index,
+            },
+            shape,
+            kept_program_path: kept_program_path(program_cache, decoder_layer_index),
+        })
+        .collect()
 }
 
 #[cfg(test)]
