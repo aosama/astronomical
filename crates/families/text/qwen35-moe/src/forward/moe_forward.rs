@@ -1,6 +1,6 @@
 //! Sparse MoE forward execution for `qwen35-moe`:
 //! - Resident fused 1..16-row decode/verify fast path (`moe_decode_gemv`)
-//! - Tiled sorted-expert 2/4/6/8-bit prefill (`sorted_expert_matmul`)
+//! - Tiled sorted-expert 2/4/5/6/8-bit group-64 and 4-bit group-32 prefill (`sorted_expert_matmul`)
 //! - MLX `gather_qmm` / `gather_mm` fallback (`sparse_experts`)
 //! - Fused sorted/shared expert combination
 //! - Paged `astro_expert_cache` serving (full hit vs streamed miss)
@@ -102,23 +102,27 @@ impl Qwen35MoeModel {
     ) -> Result<MlxArray, TextExecutionError> {
         let (selected_ids, selected_scores) = self.route_experts(hidden_states, moe_weights)?;
         let unique_ids = self.evaluate_unique_routed_expert_ids(&selected_ids)?;
-        if let Some((warm_page, table_map)) = self.astro_expert_cache.borrow().full_coverage_table(
-            layer_index,
-            &unique_ids,
-            expert_capacity,
-        ) {
+        let warm_table_output = {
+            let cache_ref = self.astro_expert_cache.borrow();
+            cache_ref
+                .full_coverage_table(layer_index, &unique_ids, expert_capacity)
+                .map(|(warm_page, table_map)| {
+                    self.execute_table_mapped_page(
+                        hidden_states,
+                        moe_weights,
+                        &warm_page,
+                        &table_map.slot_by_expert_id,
+                        &selected_ids,
+                        &selected_scores,
+                        attribution,
+                    )
+                })
+        };
+        if let Some(output_result) = warm_table_output {
             self.astro_expert_cache
                 .borrow_mut()
                 .record_routed_reads(layer_index, &unique_ids);
-            return self.execute_table_mapped_page(
-                hidden_states,
-                moe_weights,
-                &warm_page,
-                &table_map.slot_by_expert_id,
-                &selected_ids,
-                &selected_scores,
-                attribution,
-            );
+            return output_result;
         }
         let (page, manifest) =
             self.expert_pager
@@ -624,9 +628,13 @@ impl Qwen35MoeModel {
     }
 }
 
+fn is_supported_tiled_quantization(bits: i32, group_size: i32) -> bool {
+    (group_size == 64 && TILED_WEIGHT_BITS.contains(&bits)) || (group_size == 32 && bits == 4)
+}
+
 fn tiled_stack(weights: &MoeAffineWeights) -> Option<ExpertStack<'_>> {
     let slice = quantized_affine_slice(weights)?;
-    (slice.group_size == 64 && TILED_WEIGHT_BITS.contains(&slice.bits)).then_some(ExpertStack {
+    is_supported_tiled_quantization(slice.bits, slice.group_size).then_some(ExpertStack {
         packed_weight: slice.packed_weight,
         scales: slice.scales,
         biases: slice.biases,

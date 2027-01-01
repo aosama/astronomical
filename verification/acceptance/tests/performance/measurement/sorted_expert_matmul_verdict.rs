@@ -287,15 +287,23 @@ pub(super) fn routed_expert_ids() -> Vec<i32> {
 /// token by token over `token_count` tokens: the router's choices before
 /// its sort. A longer chunk starts with the shorter one's tokens.
 pub(super) fn routed_expert_ids_for(token_count: i32) -> Vec<i32> {
+    routed_expert_ids_for_topology(token_count, EXPERT_COUNT, EXPERTS_A_TOKEN)
+}
+
+pub(super) fn routed_expert_ids_for_topology(
+    token_count: i32,
+    expert_count: i32,
+    experts_per_token: i32,
+) -> Vec<i32> {
     let mut stream_state: u64 = 0x2710_5eed;
-    let mut expert_ids = Vec::with_capacity((token_count * EXPERTS_A_TOKEN) as usize);
+    let mut expert_ids = Vec::with_capacity((token_count * experts_per_token) as usize);
     for _token_index in 0..token_count {
-        let mut token_experts: Vec<i32> = Vec::with_capacity(EXPERTS_A_TOKEN as usize);
-        while token_experts.len() < EXPERTS_A_TOKEN as usize {
+        let mut token_experts: Vec<i32> = Vec::with_capacity(experts_per_token as usize);
+        while token_experts.len() < experts_per_token as usize {
             stream_state = stream_state
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
-            let expert = ((stream_state >> 33) % EXPERT_COUNT as u64) as i32;
+            let expert = ((stream_state >> 33) % expert_count as u64) as i32;
             if !token_experts.contains(&expert) {
                 token_experts.push(expert);
             }

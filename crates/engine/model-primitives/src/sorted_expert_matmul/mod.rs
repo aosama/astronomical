@@ -14,6 +14,8 @@ pub mod sorted_expert_quantized_matmul;
 pub mod tiled_expert_projection;
 #[cfg(feature = "direct-mlx")]
 mod tiled_expert_schedule;
+#[cfg(feature = "direct-mlx")]
+mod tiled_expert_stack_shape;
 
 #[cfg(test)]
 mod dispatch_plan_tests;

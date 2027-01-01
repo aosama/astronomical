@@ -2,6 +2,7 @@
 // matmuls (including mixed 4/8 and 8/4 paired gate/up kernels), which declare
 // their inputs and template integers in their signature blocks and define:
 // - WEIGHT_BITS (or GATE_BITS and UP_BITS separately): 2, 4, 5, 6 or 8;
+// - GROUP_SIZE (optional, defaults to 64): 32 or 64;
 // - SOURCE_ROW(sorted_row): the row of X a sorted row is read from;
 // - PAIRED: 1 when the 64-row weight tile pairs gate and up rows of the same
 //   32 output columns and the epilogue writes MLX's compiled SwiGLU of them,
@@ -53,10 +54,17 @@
 #ifndef UP_BITS
 #define UP_BITS WEIGHT_BITS
 #endif
+// Kept distinct from the C++ template parameter `GS` declared by 4-bit `.metal`
+// files: MLX wraps `@template GS int` as `template <..., int GS>`, so an
+// `#ifndef GS / #define GS 64` macro in the body would shadow the template
+// parameter with 64. Kernels with `@template GS int` alias `#define GROUP_SIZE GS`.
+#ifndef GROUP_SIZE
+#define GROUP_SIZE 64
+#endif
 
   // Loader thread t dequantizes half (t % 2) of weight tile row t / 2.
   const bool loads = thread_in_group < kLoaderThreads;
-  PairWeightStepLoader<GATE_BITS, UP_BITS> loader;
+  PairWeightStepLoader<GATE_BITS, UP_BITS, GROUP_SIZE> loader;
   if (loads) {
     const int tile_row = thread_in_group / 2;
     const bool reads_up = PAIRED && paired_row_reads_up(tile_row);

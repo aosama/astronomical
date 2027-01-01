@@ -61,8 +61,18 @@ impl TextModelLoadingHooks for Qwen3_5EngineState {
         // Last, so the programs' admission sees the model's own memory and
         // the layers the governor kept. Pre-baked ANE prefill slices report
         // per-layer compile/load progress through `progress_reporter` (#3682).
-        self.neural_engine_prefill
-            .begin_for_model(model, &self.core.chunking, progress_reporter);
+        let execution_policy = crate::policy::resolve_qwen4_hybrid_execution_policy(
+            &model.config,
+            crate::policy::detected_host_prompt_chunk_gpu(),
+        );
+        if execution_policy.allow_neural_engine_prefill_overlap || model.config.expert_count() == 0
+        {
+            self.neural_engine_prefill.begin_for_model(
+                model,
+                &self.core.chunking,
+                progress_reporter,
+            );
+        }
         model.sync_neural_engine_wired_bytes();
         cleared_after_loading
     }
@@ -118,14 +128,13 @@ fn load_and_materialize_streaming_model(
     reserve_linear_output_gate_for_neural_engine: bool,
     model_loading_performance_attribution: &mut PerformanceAttribution,
 ) -> Result<Qwen3_5Model, InferenceEngineError> {
-    // Opens the Qwen4 MTP head's shard files lazily from disk so shared-shard
-    // (`Qwen4-35B-A3B-oQ*-mtp`) and dedicated-shard (`Flash-Next-4bit-mtp`)
-    // heads bind identically without consuming language shard sources.
-    let mtp_head_load = crate::qwen4_exp::mtp_head_weights::load_flash_next_mtp_head_weights(
-        &runtime,
-        &validated_artifact,
-        model_directory,
-    );
+    // Captures only the MTP head's shard filenames and shard index before
+    // `validated_artifact` is consumed—opening zero files and allocating zero
+    // MLX tensors—so checkpoints shipping both `drafter/` and
+    // `model-mtp.safetensors` never load ~519 MiB of unused MTP weights while
+    // `astro_expert_cache` layers and `DFlash2` seat under the memory limit.
+    let deferred_mtp_plan =
+        crate::qwen4_exp::mtp_head_weights::plan_flash_next_mtp_head_load(&validated_artifact);
     let model = load_materialize_and_probe_streaming_model(
         runtime,
         validated_artifact,
@@ -135,17 +144,22 @@ fn load_and_materialize_streaming_model(
         model_loading_performance_attribution,
     )?;
     let mut model = finish_streaming_model_load(model)?;
+    let execution_policy = crate::policy::resolve_qwen4_hybrid_execution_policy(
+        &model.config,
+        crate::policy::detected_host_prompt_chunk_gpu(),
+    );
     model
         .base
         .optional_accelerators
-        .reserve_linear_output_gate_for_neural_engine =
-        reserve_linear_output_gate_for_neural_engine;
+        .reserve_linear_output_gate_for_neural_engine = reserve_linear_output_gate_for_neural_engine
+        && (execution_policy.allow_neural_engine_prefill_overlap
+            || model.config.expert_count() == 0);
     host_paired_drafter(
         &mut model,
         model_directory,
         model_loading_performance_attribution,
     );
-    host_flash_next_mtp_head(&mut model, mtp_head_load)?;
+    host_flash_next_mtp_head(&mut model, model_directory, deferred_mtp_plan)?;
     fuse_eligible_shared_input_projections(&mut model);
     host_tokenizer_draft_accelerators(&mut model, model_directory);
     host_coarse_draft_lm_head_if_needed(&mut model);
@@ -319,27 +333,31 @@ fn host_draft_vocabulary(
     }
 }
 
-/// Hosts a Qwen 4 / Flash-Next MTP head when no paired DFlash drafter bound,
-/// avoiding ~0.8-1.6 GB of unused MTP weights alongside DFlash2 (issue #3172).
+/// Hosts a Qwen 4 / Flash-Next MTP head only when no paired DFlash drafter
+/// bound, returning immediately with zero file opens and zero tensor
+/// allocations whenever `draft_runtime.is_some()` (issue #3172, #3765).
 fn host_flash_next_mtp_head(
     model: &mut Qwen3_5Model,
-    mtp_head_load: Result<
-        Option<crate::qwen4_exp::mtp_head_weights::FlashNextMtpHeadWeights>,
-        crate::TextExecutionError,
-    >,
+    model_directory: &std::path::Path,
+    deferred_mtp_plan: Option<crate::qwen4_exp::mtp_head_weights::DeferredMtpHeadPlan>,
 ) -> Result<(), InferenceEngineError> {
     if model.base.optional_accelerators.draft_runtime.is_some() {
         return Ok(());
     }
-    model.base.optional_accelerators.mtp_head = mtp_head_load?.map(|head| {
+    let Some(deferred_mtp_plan) = deferred_mtp_plan else {
+        return Ok(());
+    };
+    let mtp_head_weights =
+        deferred_mtp_plan.load_from_directory(model.runtime(), &model.config, model_directory)?;
+    model.base.optional_accelerators.mtp_head = mtp_head_weights.map(|head| {
         let attachment: Box<
             dyn crate::qwen3_5_core::model_math::flash_next_attachments::FlashNextMtpHeadAttachment,
         > = Box::new(head);
         crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead::FlashNext(attachment)
     });
     // The memory governor opened while the model loaded, before it had its
-    // head. A head that drafts is 1.6 GB of core weights on Flash-Next;
-    // opened again, the governor counts it.
+    // head. A head that drafts is ~0.5-1.6 GB of core weights; opened again,
+    // the governor counts it.
     if model.mtp_head().is_some() {
         model.open_memory_governor();
     }

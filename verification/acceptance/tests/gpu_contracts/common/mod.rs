@@ -16,6 +16,9 @@ pub(crate) mod qwen3_5_moe;
 #[allow(dead_code)]
 pub(crate) mod qwen_image_21;
 mod runtime_and_models;
+#[cfg(feature = "direct-mlx")]
+#[allow(dead_code)]
+pub(crate) mod runtime_memory_limit_guard;
 #[cfg(all(feature = "direct-mlx", target_os = "macos"))]
 #[allow(dead_code)]
 pub(crate) mod worker_wired_residency;

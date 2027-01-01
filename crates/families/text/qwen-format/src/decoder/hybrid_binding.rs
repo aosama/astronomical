@@ -134,17 +134,24 @@ pub fn load_validated_qwen_shards(
         .into_iter()
         .map(|source| source.into_file())
         .collect();
-    let vision_model = if should_bind_vision_weights && core.supports_image_input() {
+    let vision_model = if should_bind_vision_weights
+        && core.supports_image_input()
+        && !shard_index
+            .vision_tensor_name_to_shard_file_name()
+            .is_empty()
+    {
         let vision_config = core
             .vision_config()
             .ok_or(TextExecutionError::InvalidInput {
                 description: missing_vision_config_description,
-            })?;
-        let vision_files = clone_shard_files(&shard_files)?;
-        let locations = collect_vision_locations(&shard_index, &shard_names)?;
+            })?
+            .clone();
+        let (vision_files, vision_shard_names) =
+            open_combined_vision_shard_files(core, &shard_index, &shard_files, &shard_names)?;
+        let locations = collect_vision_locations(&shard_index, &vision_shard_names)?;
         Some(Qwen3_5VisionModel::load_from_model_shard_files(
             runtime,
-            vision_config,
+            &vision_config,
             &config,
             vision_files,
             locations,
@@ -165,16 +172,34 @@ pub fn load_validated_qwen_shards(
     })
 }
 
-fn clone_shard_files(shard_files: &[File]) -> Result<Vec<File>, TextExecutionError> {
-    shard_files
+fn open_combined_vision_shard_files(
+    core: &mut ValidatedQwenArtifactCore,
+    shard_index: &Qwen3_5ShardIndex,
+    language_shard_files: &[File],
+    language_shard_names: &[String],
+) -> Result<(Vec<File>, Vec<String>), TextExecutionError> {
+    let mut vision_files: Vec<File> = language_shard_files
         .iter()
-        .map(|file| {
-            file.try_clone()
+        .map(|f| {
+            f.try_clone()
                 .map_err(|err| TextExecutionError::TextModelForward {
                     description: format!("failed to clone shard handle for vision: {err}"),
                 })
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    let mut vision_names = language_shard_names.to_vec();
+    let sidecar_names = shard_index.vision_sidecar_file_names().to_vec();
+    if !sidecar_names.is_empty() {
+        let ids = core
+            .source_ids_for_file_names(&sidecar_names)
+            .map_err(TextExecutionError::Artifact)?;
+        let files = core
+            .take_safetensors_sources(&ids)
+            .map_err(TextExecutionError::Artifact)?;
+        vision_files.extend(files.into_iter().map(|src| src.into_file()));
+        vision_names.extend(sidecar_names);
+    }
+    Ok((vision_files, vision_names))
 }
 
 fn collect_vision_locations(
@@ -667,3 +692,7 @@ pub fn load_bind_and_fuse_hybrid_qwen_artifact<P, L>(
         astro_decoder_state_cache_layout,
     ))
 }
+
+#[cfg(test)]
+#[path = "hybrid_binding_tests.rs"]
+mod tests;

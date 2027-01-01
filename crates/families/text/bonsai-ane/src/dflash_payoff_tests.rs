@@ -83,4 +83,14 @@ fn should_ignore_non_finite_or_zero_timing_samples_and_clamp_break_even_ratio() 
     high.record_speculative_round(2, 500.0);
     high.record_plain_token(10.0);
     assert!((high.break_even_kept_per_round() - MAX_BREAK_EVEN_KEPT).abs() < 1e-6);
+
+    // Explicit initial break-even clamps out-of-range and non-finite priors.
+    let compact_prior = AneSpeculationPayoff::with_initial_break_even(1.52);
+    assert!((compact_prior.break_even_kept_per_round() - 1.52).abs() < 1e-6);
+    let nan_prior = AneSpeculationPayoff::with_initial_break_even(f64::NAN);
+    assert!((nan_prior.break_even_kept_per_round() - DEFAULT_BREAK_EVEN_KEPT).abs() < 1e-6);
+    let low_prior = AneSpeculationPayoff::with_initial_break_even(0.5);
+    assert!((low_prior.break_even_kept_per_round() - MIN_BREAK_EVEN_KEPT).abs() < 1e-6);
+    let high_prior = AneSpeculationPayoff::with_initial_break_even(9.0);
+    assert!((high_prior.break_even_kept_per_round() - MAX_BREAK_EVEN_KEPT).abs() < 1e-6);
 }

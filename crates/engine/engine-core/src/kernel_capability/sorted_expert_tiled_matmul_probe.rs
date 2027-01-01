@@ -31,7 +31,8 @@ use model_primitives::sorted_expert_matmul::{
 pub const SORTED_EXPERT_TILED_MATMUL_2BIT: CustomMetalKernelFamily =
     CustomMetalKernelFamily::new("sorted_expert_tiled_matmul_2bit");
 
-/// Registry identifier of the tiled sorted-expert kernels on 4-bit stacks.
+/// Registry identifier of the tiled sorted-expert kernels on 4-bit stacks
+/// (both `group_size = 64` and `group_size = 32`).
 pub const SORTED_EXPERT_TILED_MATMUL: CustomMetalKernelFamily =
     CustomMetalKernelFamily::new("sorted_expert_tiled_matmul");
 
@@ -75,7 +76,8 @@ const PROBE_HIDDEN_WIDTH: i32 = 128;
 const PROBE_EXPERT_WIDTH: i32 = 64;
 const PROBE_TOKEN_COUNT: i32 = 24;
 const PROBE_EXPERTS_A_TOKEN: i32 = 2;
-const PROBE_GROUP_SIZE: i32 = 64;
+const PROBE_DEFAULT_GROUP_SIZE: i32 = 64;
+const PROBE_NARROW_GROUP_SIZE: i32 = 32;
 
 struct SortedExpertTiledMatmulProbe<'runtime> {
     runtime: &'runtime MlxRuntime,
@@ -95,8 +97,9 @@ impl CustomMetalKernelProbe for SortedExpertTiledMatmulProbe<'_> {
             self.runtime,
             &kernels,
             (self.weight_bits, self.weight_bits, self.weight_bits),
+            PROBE_DEFAULT_GROUP_SIZE,
         )?;
-        verify_mixed_width_probe_layers(self.runtime, &kernels, self.weight_bits)
+        verify_variant_probe_layers(self.runtime, &kernels, self.weight_bits)
     }
 }
 
@@ -117,26 +120,26 @@ fn verify_probe_layer_exact(
     runtime: &MlxRuntime,
     kernels: &TiledExpertKernels,
     weight_bits: (i32, i32, i32),
+    group_size: i32,
 ) -> Result<(), KernelCapabilityError> {
-    let (kernel_values, mlx_values) =
-        run_probe_layer(runtime, kernels, weight_bits).map_err(|error| {
-            KernelCapabilityError::Execution {
-                description: error.to_string(),
-            }
+    let (kernel_values, mlx_values) = run_probe_layer(runtime, kernels, weight_bits, group_size)
+        .map_err(|error| KernelCapabilityError::Execution {
+            description: error.to_string(),
         })?;
     exact_bits_verdict(&kernel_values, &mlx_values)
 }
 
-fn verify_mixed_width_probe_layers(
+fn verify_variant_probe_layers(
     runtime: &MlxRuntime,
     kernels: &TiledExpertKernels,
     weight_bits: i32,
 ) -> Result<(), KernelCapabilityError> {
     match weight_bits {
-        5 => verify_probe_layer_exact(runtime, kernels, (4, 4, 5)),
+        4 => verify_probe_layer_exact(runtime, kernels, (4, 4, 4), PROBE_NARROW_GROUP_SIZE),
+        5 => verify_probe_layer_exact(runtime, kernels, (4, 4, 5), PROBE_DEFAULT_GROUP_SIZE),
         8 => {
             for mixed_bits in [(4, 8, 8), (8, 4, 4)] {
-                verify_probe_layer_exact(runtime, kernels, mixed_bits)?;
+                verify_probe_layer_exact(runtime, kernels, mixed_bits, PROBE_DEFAULT_GROUP_SIZE)?;
             }
             Ok(())
         }
@@ -144,12 +147,14 @@ fn verify_mixed_width_probe_layers(
     }
 }
 
-/// A probe expert stack of fixed values, quantized by MLX to `weight_bits`.
+/// A probe expert stack of fixed values, quantized by MLX to `weight_bits`
+/// at `group_size`.
 fn probe_expert_stack(
     runtime: &MlxRuntime,
     (output_width, input_width): (i32, i32),
     value_stride: usize,
     weight_bits: i32,
+    group_size: i32,
 ) -> Result<(MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
     let shape = [PROBE_EXPERT_COUNT, output_width, input_width];
     let value_count = shape.iter().product::<i32>() as usize;
@@ -160,7 +165,7 @@ fn probe_expert_stack(
         &runtime.array_from_f32(&weight_values, &shape)?,
         MlxDtype::BFloat16,
     )?;
-    Ok(runtime.quantize_affine(&weights, PROBE_GROUP_SIZE, weight_bits)?)
+    Ok(runtime.quantize_affine(&weights, group_size, weight_bits)?)
 }
 
 fn stack_of(experts: &(MlxArray, MlxArray, MlxArray)) -> ExpertStack<'_> {
@@ -175,7 +180,7 @@ fn mlx_sorted_projection(
     runtime: &MlxRuntime,
     rows: &MlxArray,
     experts: &(MlxArray, MlxArray, MlxArray),
-    (sorted_experts, weight_bits): (&MlxArray, i32),
+    (sorted_experts, weight_bits, group_size): (&MlxArray, i32, i32),
 ) -> Result<MlxArray, MlxRuntimeError> {
     Ok(runtime.gather_quantized_matmul_affine(
         rows,
@@ -185,7 +190,7 @@ fn mlx_sorted_projection(
         None,
         Some(sorted_experts),
         true,
-        PROBE_GROUP_SIZE,
+        group_size,
         weight_bits,
         true,
     )?)
@@ -198,12 +203,13 @@ fn kernel_failure(projection_error: impl std::fmt::Display) -> MlxRuntimeError {
     }
 }
 
-/// The probe layer's inputs: gate, up and down stacks of one weight width,
-/// token rows and the sorted routing (order, tokens, experts).
+/// The probe layer's inputs: gate, up and down stacks, token rows and the
+/// sorted routing (order, tokens, experts).
 struct ProbeLayer {
     gate_bits: i32,
     up_bits: i32,
     down_bits: i32,
+    group_size: i32,
     gate: (MlxArray, MlxArray, MlxArray),
     up: (MlxArray, MlxArray, MlxArray),
     down: (MlxArray, MlxArray, MlxArray),
@@ -214,6 +220,7 @@ struct ProbeLayer {
 fn probe_layer(
     runtime: &MlxRuntime,
     (gate_bits, up_bits, down_bits): (i32, i32, i32),
+    group_size: i32,
 ) -> Result<ProbeLayer, MlxRuntimeError> {
     let token_values: Vec<f32> = (0..(PROBE_TOKEN_COUNT * PROBE_HIDDEN_WIDTH) as usize)
         .map(|index| probe_value(index, 11))
@@ -226,23 +233,27 @@ fn probe_layer(
         gate_bits,
         up_bits,
         down_bits,
+        group_size,
         gate: probe_expert_stack(
             runtime,
             (PROBE_EXPERT_WIDTH, PROBE_HIDDEN_WIDTH),
             7,
             gate_bits,
+            group_size,
         )?,
         up: probe_expert_stack(
             runtime,
             (PROBE_EXPERT_WIDTH, PROBE_HIDDEN_WIDTH),
             5,
             up_bits,
+            group_size,
         )?,
         down: probe_expert_stack(
             runtime,
             (PROBE_HIDDEN_WIDTH, PROBE_EXPERT_WIDTH),
             3,
             down_bits,
+            group_size,
         )?,
         token_rows,
         routing: probe_routing(runtime)?,
@@ -295,31 +306,33 @@ fn mlx_layer_values(runtime: &MlxRuntime, layer: &ProbeLayer) -> Result<Vec<f32>
             runtime,
             &sorted_rows,
             &layer.gate,
-            (sorted_experts, layer.gate_bits),
+            (sorted_experts, layer.gate_bits, layer.group_size),
         )?,
         &mlx_sorted_projection(
             runtime,
             &sorted_rows,
             &layer.up,
-            (sorted_experts, layer.up_bits),
+            (sorted_experts, layer.up_bits, layer.group_size),
         )?,
     )?;
     let down_outputs = mlx_sorted_projection(
         runtime,
         &activated,
         &layer.down,
-        (sorted_experts, layer.down_bits),
+        (sorted_experts, layer.down_bits, layer.group_size),
     )?;
     layer_values(runtime, &activated, &down_outputs)
 }
 
-/// (kernel values, MLX values) for the probe layer at `(gate_bits, up_bits, down_bits)`.
+/// (kernel values, MLX values) for the probe layer at `(gate_bits, up_bits, down_bits)`
+/// and `group_size`.
 fn run_probe_layer(
     runtime: &MlxRuntime,
     kernels: &TiledExpertKernels,
     weight_bits: (i32, i32, i32),
+    group_size: i32,
 ) -> Result<(Vec<f32>, Vec<f32>), MlxRuntimeError> {
-    let layer = probe_layer(runtime, weight_bits)?;
+    let layer = probe_layer(runtime, weight_bits, group_size)?;
     Ok((
         kernel_layer_values(runtime, kernels, &layer)?,
         mlx_layer_values(runtime, &layer)?,

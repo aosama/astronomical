@@ -24,7 +24,7 @@
 
 use std::path::Path;
 
-use mlx_bridge::{MlxArray, MlxCompiledSwiGlu};
+use mlx_bridge::{MlxArray, MlxCompiledSwiGlu, MlxDtype};
 use mlx_performance_profiler::{MeasuredJob, ReportLocation, compare_jobs};
 use model_serving::sorted_expert_matmul::{
     DOWN_SCHEDULE, GATE_UP_SCHEDULE, SortedExpertMatmulKernels, TiledExpertKernels,
@@ -36,11 +36,10 @@ use runtime_integration::MlxRuntime;
 use serial_test::serial;
 
 use super::k_row_verify_cost::initialize_runtime;
-use super::sorted_expert_matmul_verdict::{EXPERTS_A_TOKEN, routed_expert_ids_for};
+use super::sorted_expert_matmul_verdict::{EXPERTS_A_TOKEN, routed_expert_ids_for_topology};
 use super::verdict_text::metric_text;
 use crate::sorted_expert_fixtures::{
-    QuantizedStack, mismatched_values, mlx_sorted_gather_qmm, quantized_expert_stack, stack_of,
-    standard_normal_rows, uploaded_stable_routing,
+    QuantizedStack, mismatched_values, stack_of, standard_normal_rows, uploaded_stable_routing,
 };
 
 const EXPERT_COUNT: i32 = 256;
@@ -68,6 +67,8 @@ struct LayerFixture<'fixture> {
     sorted_token_indices: MlxArray,
     sorted_expert_ids: MlxArray,
     weight_bits: i32,
+    group_size: i32,
+    experts_per_token: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -98,8 +99,11 @@ const fn gate96_down64_tiles() -> ExpertRoute {
 /// The tile pair the served path picks for this fixture. It routes 8 of 256
 /// experts, so the average rows an expert are `prompt_tokens * 8 / 256`, the
 /// same division as `sorted_expert_swiglu_from_token_rows`.
-fn production_tiled_route(prompt_tokens: i32) -> ExpertRoute {
-    let average_rows_per_expert = prompt_tokens * EXPERTS_A_TOKEN / EXPERT_COUNT;
+fn production_tiled_route(
+    prompt_tokens: i32,
+    (expert_count, experts_per_token): (i32, i32),
+) -> ExpertRoute {
+    let average_rows_per_expert = prompt_tokens * experts_per_token / expert_count;
     ExpertRoute::Tiled {
         gate_up: gate_up_schedule_for_average_rows_per_expert(average_rows_per_expert),
         down: DOWN_SCHEDULE,
@@ -134,21 +138,26 @@ impl LayerFixture<'_> {
             &self.sorted_order,
             &self.sorted_expert_ids,
         );
-        let mlx_routing = (&self.sorted_expert_ids, self.weight_bits);
+        let mlx_routing = (&self.sorted_expert_ids, self.weight_bits, self.group_size);
         match route {
             ExpertRoute::MlxSorted => {
                 let sorted_rows = self
                     .runtime
                     .take_axis(&self.token_rows, &self.sorted_token_indices, 0)
                     .map_err(projection_failure_text)?;
-                let gate =
-                    mlx_sorted_gather_qmm(self.runtime, &sorted_rows, &layer.gate, mlx_routing);
-                let up = mlx_sorted_gather_qmm(self.runtime, &sorted_rows, &layer.up, mlx_routing);
+                let gate = mlx_sorted_gather_qmm_group(
+                    self.runtime,
+                    &sorted_rows,
+                    &layer.gate,
+                    mlx_routing,
+                );
+                let up =
+                    mlx_sorted_gather_qmm_group(self.runtime, &sorted_rows, &layer.up, mlx_routing);
                 let activated = self
                     .runtime
                     .apply_compiled_swiglu(&self.compiled_swiglu, &gate, &up)
                     .map_err(projection_failure_text)?;
-                Ok(mlx_sorted_gather_qmm(
+                Ok(mlx_sorted_gather_qmm_group(
                     self.runtime,
                     &activated,
                     &layer.down,
@@ -160,7 +169,7 @@ impl LayerFixture<'_> {
                     self.runtime,
                     self.todays_kernels,
                     routing,
-                    EXPERTS_A_TOKEN,
+                    self.experts_per_token,
                     &stack_of(&layer.gate),
                 )
                 .map_err(projection_failure_text)?;
@@ -168,7 +177,7 @@ impl LayerFixture<'_> {
                     self.runtime,
                     self.todays_kernels,
                     routing,
-                    EXPERTS_A_TOKEN,
+                    self.experts_per_token,
                     &stack_of(&layer.up),
                 )
                 .map_err(projection_failure_text)?;
@@ -176,7 +185,7 @@ impl LayerFixture<'_> {
                     .runtime
                     .apply_compiled_swiglu(&self.compiled_swiglu, &gate, &up)
                     .map_err(projection_failure_text)?;
-                Ok(mlx_sorted_gather_qmm(
+                Ok(mlx_sorted_gather_qmm_group(
                     self.runtime,
                     &activated,
                     &layer.down,
@@ -199,7 +208,7 @@ impl LayerFixture<'_> {
             self.runtime,
             self.tiled_kernels,
             routing,
-            EXPERTS_A_TOKEN,
+            self.experts_per_token,
             (&stack_of(&layer.gate), &stack_of(&layer.up)),
             gate_up,
         )
@@ -299,6 +308,25 @@ fn ornith_122b_two_bit_case(report_title: &'static str) -> TiledVerdictCase {
 }
 
 #[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure flash-next-tiled-expert-verdict"]
+#[serial]
+fn should_give_a_verdict_on_the_flash_next_4bit_group_32_tiled_routed_experts_against_mlxs_route() {
+    run_tiled_verdict_with_topology(
+        &TiledVerdictCase {
+            baseline_route: ExpertRoute::MlxSorted,
+            baseline_name: "mlx",
+            weight_bits: 4,
+            prompt_tokens: 4_096,
+            seed: 2_745,
+            report_title: "4-bit group-32 Flash-Next 512E/10 routed experts: tiled kernels against MLX's sorted route",
+            hidden_width: 2_560,
+            expert_width: 640,
+        },
+        (512, 10, 32, 3),
+    );
+}
+
+#[test]
 #[ignore = "performance measurement on the GPU; run through cargo measure sorted-expert-tiled-layer-verdict"]
 #[serial]
 fn should_give_a_verdict_on_the_6bit_tiled_routed_experts_against_mlxs_route_at_8192_tokens() {
@@ -315,6 +343,13 @@ fn should_give_a_verdict_on_the_6bit_tiled_routed_experts_against_mlxs_route_at_
 /// re-run is today's path; the 23.3% and 10.2% figures were the 96-row gate
 /// schedule.
 fn run_tiled_verdict(case: &TiledVerdictCase) {
+    run_tiled_verdict_with_topology(case, (EXPERT_COUNT, EXPERTS_A_TOKEN, 64, LAYER_COUNT));
+}
+
+fn run_tiled_verdict_with_topology(
+    case: &TiledVerdictCase,
+    (expert_count, experts_per_token, group_size, layer_count): (i32, i32, i32, usize),
+) {
     let runtime = initialize_runtime();
     let random_key = runtime.random_key(case.seed).expect("a key builds");
     let todays_kernels = SortedExpertMatmulKernels::declare().expect("today's kernels declare");
@@ -324,23 +359,22 @@ fn run_tiled_verdict(case: &TiledVerdictCase) {
         (&todays_kernels, &tiled_kernels),
         &random_key,
         case,
+        (expert_count, experts_per_token, group_size, layer_count),
     );
+    let tiled_route = production_tiled_route(case.prompt_tokens, (expert_count, experts_per_token));
     let mismatched_down_values = mismatched_values(
         &runtime,
         &fixture
             .routed_outputs(case.baseline_route, &fixture.layers[0])
             .expect("the baseline route runs"),
         &fixture
-            .routed_outputs(
-                production_tiled_route(case.prompt_tokens),
-                &fixture.layers[0],
-            )
+            .routed_outputs(tiled_route, &fixture.layers[0])
             .expect("the tiled route runs"),
     );
     let report_directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(REPORT_SUBDIRECTORY)
         .join(format!(
-            "{}bit-{}tokens",
+            "{}bit-g{group_size}-{}tokens",
             case.weight_bits, case.prompt_tokens
         ));
     std::fs::create_dir_all(&report_directory).expect("the report directory is made");
@@ -352,7 +386,7 @@ fn run_tiled_verdict(case: &TiledVerdictCase) {
         },
         &mut ExpertLayerPass {
             name: "tiled",
-            route: production_tiled_route(case.prompt_tokens),
+            route: tiled_route,
             fixture: &fixture,
         },
         ReportLocation {
@@ -363,7 +397,7 @@ fn run_tiled_verdict(case: &TiledVerdictCase) {
     )
     .expect("the two routes are compared");
     eprintln!(
-        "[sorted-expert-tiled-layer-verdict] {}-bit routed experts, {} tokens, {LAYER_COUNT} layers: mismatched down values {mismatched_down_values} | job {} | GPU {} | pages {}",
+        "[sorted-expert-tiled-layer-verdict] {}-bit (group {group_size}, {expert_count}E/{experts_per_token}) routed experts, {} tokens, {layer_count} layers: mismatched down values {mismatched_down_values} | job {} | GPU {} | pages {}",
         case.weight_bits,
         case.prompt_tokens,
         metric_text(&comparison.job_wall, "tiled"),
@@ -396,6 +430,7 @@ pub(super) fn run_tile_row_verdict(
         (&todays_kernels, &tiled_kernels),
         &random_key,
         case,
+        (EXPERT_COUNT, EXPERTS_A_TOKEN, 64, LAYER_COUNT),
     );
     let mismatched_down_values = mismatched_values(
         &runtime,
@@ -453,28 +488,29 @@ fn layer_fixture<'fixture>(
     ),
     random_key: &MlxArray,
     case: &TiledVerdictCase,
+    (expert_count, experts_per_token, group_size, layer_count): (i32, i32, i32, usize),
 ) -> LayerFixture<'fixture> {
     let weight_bits = case.weight_bits;
-    let mut layers = Vec::with_capacity(LAYER_COUNT);
-    for _ in 0..LAYER_COUNT {
+    let mut layers = Vec::with_capacity(layer_count);
+    for _ in 0..layer_count {
         layers.push(ExpertLayer {
             gate: layer_stack(
                 runtime,
                 random_key,
-                (case.expert_width, case.hidden_width),
-                weight_bits,
+                (expert_count, case.expert_width, case.hidden_width),
+                (weight_bits, group_size),
             ),
             up: layer_stack(
                 runtime,
                 random_key,
-                (case.expert_width, case.hidden_width),
-                weight_bits,
+                (expert_count, case.expert_width, case.hidden_width),
+                (weight_bits, group_size),
             ),
             down: layer_stack(
                 runtime,
                 random_key,
-                (case.hidden_width, case.expert_width),
-                weight_bits,
+                (expert_count, case.hidden_width, case.expert_width),
+                (weight_bits, group_size),
             ),
         });
     }
@@ -482,8 +518,8 @@ fn layer_fixture<'fixture>(
         standard_normal_rows(runtime, random_key, (case.prompt_tokens, case.hidden_width));
     let (sorted_order, sorted_token_indices, sorted_expert_ids) = uploaded_stable_routing(
         runtime,
-        &routed_expert_ids_for(case.prompt_tokens),
-        EXPERTS_A_TOKEN,
+        &routed_expert_ids_for_topology(case.prompt_tokens, expert_count, experts_per_token),
+        experts_per_token,
     );
     runtime
         .evaluate_arrays(&[
@@ -504,22 +540,55 @@ fn layer_fixture<'fixture>(
         sorted_token_indices,
         sorted_expert_ids,
         weight_bits,
+        group_size,
+        experts_per_token,
     }
 }
 
-/// One `(output, input)` expert stack of the layer at `weight_bits`.
 fn layer_stack(
     runtime: &MlxRuntime,
     random_key: &MlxArray,
-    (output_width, input_width): (i32, i32),
-    weight_bits: i32,
+    (expert_count, output_width, input_width): (i32, i32, i32),
+    (weight_bits, group_size): (i32, i32),
 ) -> QuantizedStack {
-    quantized_expert_stack(
-        runtime,
-        random_key,
-        (EXPERT_COUNT, output_width, input_width),
-        weight_bits,
-    )
+    let raw = runtime
+        .random_normal(
+            &[expert_count, output_width, input_width],
+            MlxDtype::BFloat16,
+            0.0,
+            0.02,
+            random_key,
+        )
+        .expect("the weights are drawn");
+    let quant = runtime
+        .quantize_affine(&raw, group_size, weight_bits)
+        .expect("the experts quantize");
+    runtime
+        .evaluate_arrays(&[&quant.0, &quant.1, &quant.2])
+        .expect("the quantized experts evaluate");
+    quant
+}
+
+fn mlx_sorted_gather_qmm_group(
+    runtime: &MlxRuntime,
+    sorted_rows: &MlxArray,
+    experts: &QuantizedStack,
+    (sorted_expert_ids, bits, group_size): (&MlxArray, i32, i32),
+) -> MlxArray {
+    runtime
+        .gather_quantized_matmul_affine(
+            sorted_rows,
+            &experts.0,
+            &experts.1,
+            &experts.2,
+            None,
+            Some(sorted_expert_ids),
+            true,
+            group_size,
+            bits,
+            true,
+        )
+        .expect("MLX projects")
 }
 
 /// A failed multiply as the profiler's job reports it.

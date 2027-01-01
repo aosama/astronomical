@@ -119,12 +119,21 @@ const fn should_take_tiled_routed_experts(assignment_count: usize, expert_count:
     expert_count > 0 && assignment_count >= TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT * expert_count
 }
 
-/// The kernels' view of an affine group-64 stack at a width they read
-/// (`TILED_WEIGHT_BITS`); `None` for any other packing, which keeps MLX's
-/// route. Whether this GPU proved that width is the kernels' own refusal.
+/// Pure quantization-packing eligibility predicate for [`tiled_expert_stack_of`]:
+/// accepts group-64 stacks at any width in [`TILED_WEIGHT_BITS`] and group-32
+/// stacks at 4 bits (`Flash-Next` / `oQ4g32` routed experts).
+#[must_use]
+fn is_tiled_expert_stack_quantization_eligible(group_size: i32, bits: i32) -> bool {
+    (group_size == 64 && TILED_WEIGHT_BITS.contains(&bits)) || (group_size == 32 && bits == 4)
+}
+
+/// The kernels' view of an affine group-64 stack at a width in
+/// [`TILED_WEIGHT_BITS`] or a 4-bit group-32 stack; `None` for any other
+/// packing, which keeps MLX's route. Whether this GPU proved that width is the
+/// kernels' own refusal.
 fn tiled_expert_stack_of(affine_weights: &Qwen3_5AffineWeights) -> Option<ExpertStack<'_>> {
     let view = affine_weights.as_quantized()?;
-    (view.group_size == 64 && TILED_WEIGHT_BITS.contains(&view.bits)).then_some(ExpertStack {
+    is_tiled_expert_stack_quantization_eligible(view.group_size, view.bits).then_some(ExpertStack {
         packed_weight: view.packed_weight,
         scales: view.scales,
         biases: view.biases,
@@ -140,7 +149,10 @@ fn tiled_kernel_error(projection_error: SortedExpertProjectionError) -> TextExec
 
 #[cfg(test)]
 mod tiled_routed_experts_tests {
-    use super::should_take_tiled_routed_experts;
+    use super::{
+        TILED_WEIGHT_BITS, is_tiled_expert_stack_quantization_eligible,
+        should_take_tiled_routed_experts,
+    };
 
     #[test]
     fn should_enable_tiled_routed_experts_at_four_or_more_rows_per_expert() {
@@ -151,5 +163,40 @@ mod tiled_routed_experts_tests {
         assert!(!should_take_tiled_routed_experts(64 * 8, 256));
         assert!(!should_take_tiled_routed_experts(128 * 8 - 1, 256));
         assert!(!should_take_tiled_routed_experts(2048 * 8, 0));
+    }
+
+    #[test]
+    fn should_enable_tiled_routed_experts_for_flash_next_512_experts_top_10_and_group_32_four_bit()
+    {
+        // Positive (Flash-Next: 512 experts, top-10):
+        // 256 tokens = 2,560 assignments = 5 >= 4 rows/expert;
+        // 4,096 tokens = 40,960 assignments = 80 rows/expert.
+        assert!(should_take_tiled_routed_experts(256 * 10, 512));
+        assert!(should_take_tiled_routed_experts(4_096 * 10, 512));
+        // Boundary: 2,048 assignments = exact 4 * 512 threshold (205 tokens * 10 = 2,050 >= 2,048).
+        assert!(should_take_tiled_routed_experts(2_048, 512));
+        assert!(should_take_tiled_routed_experts(205 * 10, 512));
+        // Negative: 204 tokens * 10 = 2,040 < 2,048, and 128 tokens * 10 = 1,280 (2.5 rows/expert).
+        assert!(!should_take_tiled_routed_experts(2_047, 512));
+        assert!(!should_take_tiled_routed_experts(204 * 10, 512));
+        assert!(!should_take_tiled_routed_experts(128 * 10, 512));
+
+        // Positive quantization packing: group-32 4-bit and all group-64 TILED_WEIGHT_BITS.
+        assert!(is_tiled_expert_stack_quantization_eligible(32, 4));
+        for supported_bits in TILED_WEIGHT_BITS {
+            assert!(is_tiled_expert_stack_quantization_eligible(
+                64,
+                supported_bits
+            ));
+        }
+
+        // Negative & boundary quantization packing: reject group-32 8-bit (and 2/5/6-bit)
+        // as well as unsupported group sizes or bit widths.
+        assert!(!is_tiled_expert_stack_quantization_eligible(32, 8));
+        assert!(!is_tiled_expert_stack_quantization_eligible(32, 6));
+        assert!(!is_tiled_expert_stack_quantization_eligible(32, 5));
+        assert!(!is_tiled_expert_stack_quantization_eligible(32, 2));
+        assert!(!is_tiled_expert_stack_quantization_eligible(128, 4));
+        assert!(!is_tiled_expert_stack_quantization_eligible(64, 3));
     }
 }

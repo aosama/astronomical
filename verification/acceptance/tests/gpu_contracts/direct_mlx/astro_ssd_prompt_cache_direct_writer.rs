@@ -13,6 +13,7 @@ use super::astro_ssd_prompt_cache_disk_store_support::{
     synthetic_recurrent_snapshot_tensors,
 };
 use crate::common::qwen3_5_moe;
+use crate::common::runtime_memory_limit_guard::RuntimeMemoryLimitGuard;
 use mlx_bridge::{MlxArray, MlxDtype};
 
 const LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
@@ -379,54 +380,4 @@ fn assert_retried_blocks_load_with_published_shapes(
         &loaded_block_state.boundary_state_tensors,
         published_state_tensors.boundary_state_tensors,
     );
-}
-
-struct RuntimeMemoryLimitGuard {
-    runtime: MlxRuntime,
-    original_memory_limits: MlxMemoryLimits,
-    has_restored_original_limits: bool,
-}
-
-impl RuntimeMemoryLimitGuard {
-    fn new(
-        mut runtime: MlxRuntime,
-        original_memory_limits: MlxMemoryLimits,
-        constrained_memory_limits: MlxMemoryLimits,
-    ) -> Self {
-        runtime
-            .update_memory_limits(constrained_memory_limits)
-            .expect("the test should install constrained publication limits");
-        Self {
-            runtime,
-            original_memory_limits,
-            has_restored_original_limits: false,
-        }
-    }
-
-    fn runtime(&self) -> &MlxRuntime {
-        &self.runtime
-    }
-
-    fn restore(&mut self) {
-        if self.has_restored_original_limits {
-            return;
-        }
-        self.runtime
-            .update_memory_limits(self.original_memory_limits)
-            .expect("the test should restore the original memory limits");
-        self.has_restored_original_limits = true;
-    }
-}
-
-impl Drop for RuntimeMemoryLimitGuard {
-    fn drop(&mut self) {
-        if !self.has_restored_original_limits {
-            let _restore_result = self
-                .runtime
-                .update_memory_limits(self.original_memory_limits);
-        }
-        let _cleanup_result = self
-            .runtime
-            .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
-    }
 }

@@ -8,10 +8,11 @@
 //! (`astro_primitive_sorted_expert_tile_list`); the multiply then runs one
 //! threadgroup per (row tile, 64-column block).
 //!
-//! The kernels read 2-bit, 4-bit, 5-bit, 6-bit, and 8-bit group-64 stacks with bf16
-//! scales (including mixed 4/8 and 8/4 gate/up pairs). A stack's width is read
-//! from its own shape, and a width whose kernels were not declared (its probe
-//! did not pass) is refused, so the chunk keeps MLX's route.
+//! The kernels read 2-bit, 4-bit, 5-bit, 6-bit, and 8-bit group-64 stacks — plus
+//! 4-bit group-32 stacks — with bf16 scales (including mixed 4/8 and 8/4
+//! group-64 gate/up pairs). A stack's width and group size are read from its
+//! own shape alongside the activation width, and a width whose kernels were not
+//! declared (its probe did not pass) is refused, so the chunk keeps MLX's route.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -41,13 +42,18 @@ use super::sorted_expert_quantized_matmul::{
     ExpertStack, SortedExpertProjectionError, bf16_row_count, last_output, unsupported,
     uploaded_i32_array,
 };
+use super::tiled_expert_stack_shape::{
+    TiledStackShape, activation_input_width, check_tileable, optional_4bit_group_size,
+    optional_pair_4bit_group_size, paired_gate_up_shapes, tiled_stack_shape,
+    tiled_stack_shape_for_rows,
+};
+#[cfg(test)]
+use super::tiled_expert_stack_shape::{resolve_tiled_stack_shape, supports_width_and_group_size};
 
 /// Output columns a threadgroup computes (two 32-column simdgroups).
-const TILE_COLUMNS: i32 = 64;
+pub(super) const TILE_COLUMNS: i32 = 64;
 /// Threads of the one threadgroup that builds a tile list.
 const TILE_LIST_THREADS: i32 = 1_024;
-/// Weight steps are one 64-value quantization group deep.
-const STEP_DEPTH: i32 = 64;
 /// The weight bit widths the tiled kernels read, each with its own kernels.
 /// The first schedules were raced at 4 bits. 6-bit stacks took 26.3% less
 /// GPU time than MLX's sorted route on those schedules (2,048 tokens). Later
@@ -66,18 +72,33 @@ pub use super::tiled_expert_schedule::{
     WIDE_GATE_UP_SCHEDULE, gate_up_schedule_for_average_rows_per_expert,
 };
 
-/// The gate/up and down kernels of `width`, when `requested` asks for it.
-fn declared_width(
-    requested: &[i32],
-    width: i32,
-    gate_up_swiglu: &MetalKernelSource,
-    matmul: &MetalKernelSource,
-) -> Result<Option<TiledKernelPair>, MlxRuntimeError> {
-    if !requested.contains(&width) {
-        return Ok(None);
-    }
-    Ok(Some(TiledKernelPair::declare(gate_up_swiglu, matmul)?))
-}
+const KERNEL_SOURCES_BY_WIDTH: [(i32, &MetalKernelSource, &MetalKernelSource); 5] = [
+    (
+        2,
+        &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_2BIT_TOKEN_ROWS,
+        &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_2BIT,
+    ),
+    (
+        4,
+        &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_4BIT_TOKEN_ROWS,
+        &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_4BIT,
+    ),
+    (
+        5,
+        &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_5BIT_TOKEN_ROWS,
+        &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_5BIT,
+    ),
+    (
+        6,
+        &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_6BIT_TOKEN_ROWS,
+        &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_6BIT,
+    ),
+    (
+        8,
+        &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_8BIT_TOKEN_ROWS,
+        &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_8BIT,
+    ),
+];
 
 /// Declares the mixed 4/8 and 8/4 paired gate/up kernels when both widths are requested.
 fn declared_mixed_4_and_8_kernels(
@@ -120,11 +141,7 @@ impl TiledKernelPair {
 /// declared once and shared by every expert layer.
 pub struct TiledExpertKernels {
     tile_list: MlxMetalKernel,
-    two_bit: Option<TiledKernelPair>,
-    four_bit: Option<TiledKernelPair>,
-    five_bit: Option<TiledKernelPair>,
-    six_bit: Option<TiledKernelPair>,
-    eight_bit: Option<TiledKernelPair>,
+    pairs_by_bits: Vec<(i32, TiledKernelPair)>,
     gate_up_4bit_8bit: Option<MlxMetalKernel>,
     gate_up_8bit_4bit: Option<MlxMetalKernel>,
     /// `[rows, max tiles]` int32 arrays already uploaded: a chunk makes the
@@ -151,39 +168,19 @@ impl TiledExpertKernels {
     /// any other width is refused. Widths outside `TILED_WEIGHT_BITS` are
     /// ignored.
     pub fn declare_for_weight_bits(weight_bits: &[i32]) -> Result<Self, MlxRuntimeError> {
+        let mut pairs_by_bits = Vec::new();
+        for (width, gate_up_source, matmul_source) in KERNEL_SOURCES_BY_WIDTH {
+            if weight_bits.contains(&width) {
+                pairs_by_bits.push((
+                    width,
+                    TiledKernelPair::declare(gate_up_source, matmul_source)?,
+                ));
+            }
+        }
         let (gate_up_4bit_8bit, gate_up_8bit_4bit) = declared_mixed_4_and_8_kernels(weight_bits)?;
         Ok(Self {
             tile_list: declare_metal_kernel(&ASTRO_PRIMITIVE_SORTED_EXPERT_TILE_LIST, &[])?,
-            two_bit: declared_width(
-                weight_bits,
-                2,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_2BIT_TOKEN_ROWS,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_2BIT,
-            )?,
-            four_bit: declared_width(
-                weight_bits,
-                4,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_4BIT_TOKEN_ROWS,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_4BIT,
-            )?,
-            five_bit: declared_width(
-                weight_bits,
-                5,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_5BIT_TOKEN_ROWS,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_5BIT,
-            )?,
-            six_bit: declared_width(
-                weight_bits,
-                6,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_6BIT_TOKEN_ROWS,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_6BIT,
-            )?,
-            eight_bit: declared_width(
-                weight_bits,
-                8,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_8BIT_TOKEN_ROWS,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_8BIT,
-            )?,
+            pairs_by_bits,
             gate_up_4bit_8bit,
             gate_up_8bit_4bit,
             bounds_arrays: RefCell::default(),
@@ -193,23 +190,10 @@ impl TiledExpertKernels {
     /// The bit widths these kernels read, in `TILED_WEIGHT_BITS` order.
     #[must_use]
     pub fn weight_bits(&self) -> Vec<i32> {
-        let mut weight_bits = Vec::new();
-        if self.two_bit.is_some() {
-            weight_bits.push(2);
-        }
-        if self.four_bit.is_some() {
-            weight_bits.push(4);
-        }
-        if self.five_bit.is_some() {
-            weight_bits.push(5);
-        }
-        if self.six_bit.is_some() {
-            weight_bits.push(6);
-        }
-        if self.eight_bit.is_some() {
-            weight_bits.push(8);
-        }
-        weight_bits
+        self.pairs_by_bits
+            .iter()
+            .map(|&(weight_bits, _)| weight_bits)
+            .collect()
     }
 
     /// The kernel pair of `weight_bits`, or a refusal when that width was
@@ -218,20 +202,17 @@ impl TiledExpertKernels {
         &self,
         weight_bits: i32,
     ) -> Result<&TiledKernelPair, SortedExpertProjectionError> {
-        let kernel_pair = match weight_bits {
-            2 => self.two_bit.as_ref(),
-            4 => self.four_bit.as_ref(),
-            5 => self.five_bit.as_ref(),
-            6 => self.six_bit.as_ref(),
-            8 => self.eight_bit.as_ref(),
-            _ => None,
-        };
-        kernel_pair.ok_or_else(|| {
-            unsupported(format!(
-                "{weight_bits}-bit stacks: these tiled kernels were declared for widths {:?}",
-                self.weight_bits()
-            ))
-        })
+        self.pairs_by_bits
+            .iter()
+            .find_map(|(declared_bits, kernel_pair)| {
+                (*declared_bits == weight_bits).then_some(kernel_pair)
+            })
+            .ok_or_else(|| {
+                unsupported(format!(
+                    "{weight_bits}-bit stacks: these tiled kernels were declared for widths {:?}",
+                    self.weight_bits()
+                ))
+            })
     }
 
     /// The paired gate/up SwiGLU kernel for `(gate_bits, up_bits)`, supporting
@@ -292,7 +273,8 @@ pub fn sorted_expert_swiglu_from_token_rows(
     experts_per_token: i32,
     stacks: (&ExpertStack<'_>, &ExpertStack<'_>),
 ) -> Result<MlxArray, SortedExpertProjectionError> {
-    let gate_shape = tiled_stack_shape(stacks.0)?;
+    let input_width = activation_input_width(routing.0, "token rows")?;
+    let gate_shape = tiled_stack_shape(stacks.0, input_width)?;
     let (_, token_count) = bf16_row_count(routing.0, gate_shape.input_width, "token rows")?;
     let assignment_count = token_count * experts_per_token;
     let average_rows_per_expert = if gate_shape.expert_count > 0 {
@@ -322,26 +304,13 @@ pub fn sorted_expert_swiglu_from_token_rows_with_schedule(
     schedule: TiledExpertSchedule,
 ) -> Result<MlxArray, SortedExpertProjectionError> {
     require_launchable_schedule(schedule)?;
-    let gate_shape = tiled_stack_shape(gate)?;
-    let up_shape = tiled_stack_shape(up)?;
-    if (
-        gate_shape.expert_count,
-        gate_shape.output_width,
-        gate_shape.input_width,
-    ) != (
-        up_shape.expert_count,
-        up_shape.output_width,
-        up_shape.input_width,
-    ) {
-        return Err(unsupported(
-            "the gate and up stacks differ in shape".to_owned(),
-        ));
-    }
+    let (gate_shape, up_shape) = paired_gate_up_shapes(gate, up, token_rows)?;
     let TiledStackShape {
         expert_count,
         output_width,
         input_width,
         weight_bits: gate_bits,
+        group_size,
     } = gate_shape;
     let gate_up_kernel = kernels.gate_up_kernel(gate_bits, up_shape.weight_bits)?;
     check_tileable(output_width * 2, input_width)?;
@@ -378,6 +347,11 @@ pub fn sorted_expert_swiglu_from_token_rows_with_schedule(
             column_blocks: output_width * 2 / TILE_COLUMNS,
             maximum_tile_count: row_tiles.maximum_tile_count,
             experts_per_token: Some(experts_per_token),
+            quantization_group_size: optional_pair_4bit_group_size(
+                gate_bits,
+                up_shape.weight_bits,
+                group_size,
+            ),
         },
     )?;
     Ok(runtime.reshape(&activated, &[row_count, 1, output_width])?)
@@ -419,7 +393,8 @@ pub fn tiled_sorted_expert_matmul_with_schedule(
         output_width,
         input_width,
         weight_bits,
-    } = tiled_stack_shape(experts)?;
+        group_size,
+    } = tiled_stack_shape_for_rows(experts, rows)?;
     let kernel_pair = kernels.kernel_pair(weight_bits)?;
     check_tileable(output_width, input_width)?;
     let (rows_shape, row_count) = bf16_row_count(rows, input_width, "rows")?;
@@ -451,80 +426,12 @@ pub fn tiled_sorted_expert_matmul_with_schedule(
             column_blocks: output_width / TILE_COLUMNS,
             maximum_tile_count: row_tiles.maximum_tile_count,
             experts_per_token: None,
+            quantization_group_size: optional_4bit_group_size(weight_bits, group_size),
         },
     )?;
     let mut output_shape = rows_shape;
     *output_shape.last_mut().expect("rows have a width") = output_width;
     Ok(runtime.reshape(&projected, &output_shape)?)
-}
-
-/// The shape and bit width of an expert stack the tiled kernels read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TiledStackShape {
-    expert_count: i32,
-    output_width: i32,
-    input_width: i32,
-    weight_bits: i32,
-}
-
-/// Reads a group-64 stack's shape and bit width: the input width from the
-/// scales (one a 64-value group), the bits from the packed words a row
-/// (input x bits / 32). A width outside `TILED_WEIGHT_BITS`, a word count
-/// that matches no width, or any dtype but uint32 words with bf16 scales and
-/// biases is refused rather than misread.
-fn tiled_stack_shape(
-    experts: &ExpertStack<'_>,
-) -> Result<TiledStackShape, SortedExpertProjectionError> {
-    let weight_shape = experts.packed_weight.shape();
-    let scale_shape = experts.scales.shape();
-    let (&[expert_count, output_width, packed_words], &[scale_experts, scale_rows, groups]) =
-        (&weight_shape[..], &scale_shape[..])
-    else {
-        return Err(unsupported(format!(
-            "weight {weight_shape:?} and scales {scale_shape:?}: expected [experts, output, words] and [experts, output, groups]"
-        )));
-    };
-    let input_width = groups * STEP_DEPTH;
-    let dtypes_match = experts.packed_weight.dtype() == MlxDtype::UInt32
-        && experts.scales.dtype() == MlxDtype::BFloat16
-        && experts.biases.dtype() == MlxDtype::BFloat16;
-    let weight_bits = TILED_WEIGHT_BITS
-        .into_iter()
-        .find(|weight_bits| packed_words * 32 == input_width * weight_bits);
-    let (true, Some(weight_bits)) = (
-        dtypes_match
-            && (scale_experts, scale_rows) == (expert_count, output_width)
-            && experts.biases.shape() == scale_shape,
-        weight_bits,
-    ) else {
-        return Err(unsupported(format!(
-            "weight {weight_shape:?} {:?}, scales {scale_shape:?} {:?}: the tiled kernels read group-64 stacks of widths {TILED_WEIGHT_BITS:?} with bf16 scales",
-            experts.packed_weight.dtype(),
-            experts.scales.dtype()
-        )));
-    };
-    Ok(TiledStackShape {
-        expert_count,
-        output_width,
-        input_width,
-        weight_bits,
-    })
-}
-
-/// Refuses widths the tiles cannot cover exactly: `weight_rows` (2 x output
-/// for a paired gate/up) a multiple of 64 and the input a positive multiple
-/// of the 64-deep step.
-fn check_tileable(weight_rows: i32, input_width: i32) -> Result<(), SortedExpertProjectionError> {
-    if weight_rows <= 0
-        || weight_rows % TILE_COLUMNS != 0
-        || input_width <= 0
-        || input_width % STEP_DEPTH != 0
-    {
-        return Err(unsupported(format!(
-            "{weight_rows} weight rows and {input_width} inputs: the tiled kernels need multiples of 64"
-        )));
-    }
-    Ok(())
 }
 
 /// The row tiles of `row_count` rows sorted over `expert_count` experts:
@@ -578,6 +485,9 @@ struct TiledLaunch {
     maximum_tile_count: i32,
     /// The token-row kernel's experts a token; `None` for sorted rows.
     experts_per_token: Option<i32>,
+    /// Quantization group size (`32` or `64`) passed as `GS` only to the
+    /// uniform 4-bit kernels whose signatures declare `@template GS int`.
+    quantization_group_size: Option<i32>,
 }
 
 impl TiledLaunch {
@@ -585,8 +495,10 @@ impl TiledLaunch {
     /// 32 rows) over every (tile, column block); tiles past the list's
     /// length return at once.
     fn grid_and_threadgroup(&self) -> ([i32; 3], [i32; 3]) {
-        let row_simdgroups = self.schedule.rows_per_tile / 32;
-        let group = self.schedule.tiles_per_grid_group;
+        let (row_simdgroups, group) = (
+            self.schedule.rows_per_tile / 32,
+            self.schedule.tiles_per_grid_group,
+        );
         let (threadgroups_across, threadgroups_down) = if group > 0 {
             (
                 group,
@@ -595,14 +507,12 @@ impl TiledLaunch {
         } else {
             (self.column_blocks, self.maximum_tile_count)
         };
-        (
-            [
-                threadgroups_across * 32,
-                threadgroups_down * 2,
-                row_simdgroups,
-            ],
-            [32, 2, row_simdgroups],
-        )
+        let grid = [
+            threadgroups_across * 32,
+            threadgroups_down * 2,
+            row_simdgroups,
+        ];
+        (grid, [32, 2, row_simdgroups])
     }
 }
 
@@ -620,6 +530,9 @@ fn run_tiled_kernel(
     if let Some(experts_per_token) = launch.experts_per_token {
         template_arguments.push(integer("TOPK", experts_per_token));
     }
+    if let Some(group_size) = launch.quantization_group_size {
+        template_arguments.push(integer("GS", group_size));
+    }
     let (grid, threadgroup) = launch.grid_and_threadgroup();
     let mut outputs = runtime.apply_metal_kernel(
         kernel,
@@ -634,3 +547,7 @@ fn run_tiled_kernel(
     )?;
     last_output(&mut outputs)
 }
+
+#[cfg(test)]
+#[path = "tiled_expert_projection_tests.rs"]
+mod tiled_expert_projection_tests;

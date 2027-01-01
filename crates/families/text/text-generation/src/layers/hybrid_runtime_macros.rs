@@ -350,6 +350,22 @@ macro_rules! impl_hybrid_model_runtime_and_layers {
 #[macro_export]
 macro_rules! impl_hybrid_forward_model {
     ($model_ty:ty, $outcome_alias:ident) => {
+        $crate::impl_hybrid_forward_model!(
+            $model_ty,
+            $outcome_alias,
+            embed = |this, indices| {
+                Ok(this
+                    .weights
+                    .embedding_weights
+                    .gather_rows(&this.runtime, indices)?)
+            }
+        );
+    };
+    (
+        $model_ty:ty,
+        $outcome_alias:ident,
+        embed = |$self_embed:ident, $indices_embed:ident| $embed_body:block
+    ) => {
         pub type $outcome_alias = $crate::layers::hybrid_model::HybridPrefillChunkOutcome;
 
         impl $crate::layers::hybrid_model::HybridLayerForwardModel for $model_ty {
@@ -382,10 +398,9 @@ macro_rules! impl_hybrid_forward_model {
                 &self,
                 indices: &mlx_bridge::MlxArray,
             ) -> Result<mlx_bridge::MlxArray, $crate::execution_error::TextExecutionError> {
-                Ok(self
-                    .weights
-                    .embedding_weights
-                    .gather_rows(&self.runtime, indices)?)
+                let $self_embed = self;
+                let $indices_embed = indices;
+                $embed_body
             }
 
             fn project_output_head(

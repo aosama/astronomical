@@ -1,5 +1,5 @@
 //! Shared end-to-end served chat throughput confirmation harness for installed
-//! model profiler audits (Epic #3765).
+//! model profiler audits across all five isolated chat families (Epic #3765).
 //!
 //! Runs once after `mlx-performance-profiler` paired comparisons settle:
 //! 1. With `astro_ssd_prompt_cache` disabled (per `AGENTS.md`) for short coding
@@ -10,25 +10,34 @@
 //!    alongside `tokens_per_second` to separate kernel speed from stochastic
 //!    draft acceptance at `temperature > 0`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use ipc_protocol::{ChatGenerationCommand, RequestId};
+use ipc_protocol::worker_chunking_test_support::worker_chunking_with_prompt_chunks;
+use ipc_protocol::{
+    ChatGenerationCommand, RequestId, WorkerAutoregressiveModelConfiguration,
+    WorkerDecodeAstroExpertCachePolicy,
+};
 use mlx_performance_profiler::{
     MeasuredProcedure, ProcedureComparison, ReportLocation, compare_procedures,
 };
 use model_serving::{
-    AstroSsdPromptCacheDiskStoreConfig, DynInferenceEngine, GeneratedToken,
-    ModelGenerationProcessor,
+    AstroSsdPromptCacheDiskStoreConfig, ChatFamilyConstruction, ChatFamilySettings,
+    ChatRuntimeParts, DynInferenceEngine, GeneratedToken, ModelGenerationProcessor,
 };
 
 pub const SYNTHETIC_CODING_FIXTURE: &str =
     include_str!("../../fixtures/synthetic_coding_fixture.txt");
 pub const SHORT_CODING_PROMPT: &str =
     "Write an iterative binary search in Rust over a sorted slice and explain its invariants.";
+pub const CODE_REFACTOR_COPY_PROMPT: &str = "Refactor the following Rust struct and impl block by \
+    adding Clone, Debug, PartialEq, and a validated constructor while keeping every field name and \
+    doc comment intact:\n\n```rust\n/// Execution budget for a bounded worker pool.\npub struct \
+    BoundedWorkerPoolBudget {\n    pub maximum_concurrent_workers: usize,\n    pub \
+    queue_capacity_entries: usize,\n    pub idle_shutdown_timeout_milliseconds: u64,\n}\n```";
 pub const DEFAULT_MLX_BUFFER_CACHE_LIMIT_BYTES: usize = 1 << 30;
 const LONG_CODING_PROMPT_CHAR_LIMIT: usize = 16_000;
-const ASTRO_SSD_PROMPT_CACHE_MAX_BYTES: u64 = 10 << 30;
+const ASTRO_SSD_PROMPT_CACHE_MAX_BYTES: u64 = 64 << 30;
 
 /// Throughput and speculative-drafting summary for one served chat request.
 pub struct ServedChatRequestMetrics {
@@ -114,10 +123,230 @@ pub fn temporary_astro_ssd_prompt_cache_config(
 ) -> AstroSsdPromptCacheDiskStoreConfig {
     let cache_root_directory = cache_directory.to_path_buf();
     AstroSsdPromptCacheDiskStoreConfig::new(
-        cache_root_directory.join(model_identifier),
+        cache_root_directory.join(model_identifier.replace('/', "__")),
         cache_root_directory,
         ASTRO_SSD_PROMPT_CACHE_MAX_BYTES,
     )
+}
+
+/// Derives `<publisher>/<repo>` when `model_directory` sits inside an instance
+/// `models/` tree so warm `astro_neural_engine_program_cache` lookups match.
+pub fn derive_portable_model_identifier(model_directory: &Path) -> String {
+    let repo_name = model_directory
+        .file_name()
+        .expect("model directory basename")
+        .to_string_lossy();
+    if let Some(parent_dir) = model_directory.parent()
+        && let Some(owner_name) = parent_dir.file_name()
+        && owner_name != "models"
+    {
+        return format!("{}/{repo_name}", owner_name.to_string_lossy());
+    }
+    repo_name.into_owned()
+}
+
+/// Resolves an existing sibling `neural_engine_programs` directory from
+/// `model_directory` when running inside an Astronomical state tree.
+pub fn discover_sibling_neural_engine_program_directory(model_directory: &Path) -> Option<PathBuf> {
+    for ancestor in model_directory.ancestors() {
+        if ancestor.file_name().is_some_and(|name| name == "models")
+            && let Some(state_root) = ancestor.parent()
+        {
+            let candidate = state_root.join(config::NEURAL_ENGINE_PROGRAM_DIRECTORY_NAME);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Boots a loaded `ChatRuntimeParts` for any `ChatFamilyConstruction` family.
+pub async fn start_served_chat_family_runtime<F: ChatFamilyConstruction>(
+    model_directory: &Path,
+    model_identifier: &str,
+    memory_limit_bytes: usize,
+    prompt_cache_directory: &Path,
+    astro_ssd_prompt_cache_enabled: bool,
+    neural_engine_prefill_enabled: bool,
+) -> ChatRuntimeParts {
+    let mut chunking = worker_chunking_with_prompt_chunks(None, 4_096);
+    chunking.experimental_in_memory_prefix_adoption_enabled = false;
+    chunking.experimental_neural_engine_prefill_enabled = neural_engine_prefill_enabled;
+    chunking.neural_engine_prefill_mode = Some(
+        if neural_engine_prefill_enabled {
+            "on"
+        } else {
+            "off"
+        }
+        .to_owned(),
+    );
+    let chat_settings = ChatFamilySettings {
+        effective_mlx_memory_ceiling_bytes: memory_limit_bytes,
+        mlx_buffer_cache_limit_bytes: DEFAULT_MLX_BUFFER_CACHE_LIMIT_BYTES,
+        astro_ssd_prompt_cache_config: temporary_astro_ssd_prompt_cache_config(
+            prompt_cache_directory,
+            model_identifier,
+        ),
+        neural_engine_program_directory: discover_sibling_neural_engine_program_directory(
+            model_directory,
+        ),
+        performance_attribution_enabled: false,
+        decode_astro_expert_cache_policy: WorkerDecodeAstroExpertCachePolicy::Baseline,
+        performance_attribution_log_path: prompt_cache_directory.join("attribution.jsonl"),
+        astro_ssd_prompt_cache_enabled,
+        requested_parallel_slots: Some(1),
+    };
+    let model_configuration = WorkerAutoregressiveModelConfiguration {
+        model_id: model_identifier.to_owned(),
+        maximum_context_tokens: 32_768,
+        maximum_output_tokens: 1_024,
+        chunking,
+    };
+    let mut runtime_parts = F::build_chat_runtime(
+        chat_settings,
+        model_directory.to_path_buf(),
+        model_configuration,
+    )
+    .expect("chat family runtime initializes");
+    runtime_parts
+        .inference_engine
+        .load_boxed()
+        .await
+        .expect("chat family engine loads");
+    runtime_parts
+}
+
+/// Runs the full served prefill (`astro_ssd_prompt_cache` OFF) and decode
+/// (`astro_ssd_prompt_cache` ON) confirmation suite for any isolated chat family.
+pub async fn run_chat_family_served_confirmation<F: ChatFamilyConstruction>(
+    served_tag: &str,
+    model_directory: &Path,
+    memory_limit_bytes: usize,
+    temperature_thousandths: u16,
+    decode_output_tokens: u16,
+) {
+    let prompt_cache_tempdir = tempfile::tempdir().expect("temporary prompt cache directory");
+    let model_identifier = derive_portable_model_identifier(model_directory);
+    let long_prompt = long_coding_prompt_text();
+    let (short_metrics, long_prefill_metrics) = measure_uncached_served_requests::<F>(
+        model_directory,
+        &model_identifier,
+        memory_limit_bytes,
+        prompt_cache_tempdir.path(),
+        &long_prompt,
+        temperature_thousandths,
+        decode_output_tokens,
+    )
+    .await;
+    let long_decode_metrics = measure_cached_long_decode_request::<F>(
+        model_directory,
+        &model_identifier,
+        memory_limit_bytes,
+        prompt_cache_tempdir.path(),
+        &long_prompt,
+        temperature_thousandths,
+        decode_output_tokens,
+    )
+    .await;
+    log_served_confirmation_suite(
+        served_tag,
+        &model_identifier,
+        &short_metrics,
+        &long_prefill_metrics,
+        &long_decode_metrics,
+    );
+}
+
+async fn measure_uncached_served_requests<F: ChatFamilyConstruction>(
+    model_directory: &Path,
+    model_identifier: &str,
+    memory_limit_bytes: usize,
+    prompt_cache_root: &Path,
+    long_prompt: &str,
+    temperature_thousandths: u16,
+    decode_output_tokens: u16,
+) -> (ServedChatRequestMetrics, ServedChatRequestMetrics) {
+    let mut uncached = start_served_chat_family_runtime::<F>(
+        model_directory,
+        model_identifier,
+        memory_limit_bytes,
+        prompt_cache_root,
+        false,
+        true,
+    )
+    .await;
+    let _ = run_served_chat_request(
+        &uncached.generation_processor,
+        &mut uncached.inference_engine,
+        model_identifier,
+        1,
+        "Say hi.",
+        8,
+        temperature_thousandths,
+    )
+    .await;
+    let short_metrics = run_served_chat_request(
+        &uncached.generation_processor,
+        &mut uncached.inference_engine,
+        model_identifier,
+        2,
+        SHORT_CODING_PROMPT,
+        decode_output_tokens,
+        temperature_thousandths,
+    )
+    .await;
+    let long_prefill_metrics = run_served_chat_request(
+        &uncached.generation_processor,
+        &mut uncached.inference_engine,
+        model_identifier,
+        3,
+        long_prompt,
+        1,
+        temperature_thousandths,
+    )
+    .await;
+    (short_metrics, long_prefill_metrics)
+}
+
+async fn measure_cached_long_decode_request<F: ChatFamilyConstruction>(
+    model_directory: &Path,
+    model_identifier: &str,
+    memory_limit_bytes: usize,
+    prompt_cache_root: &Path,
+    long_prompt: &str,
+    temperature_thousandths: u16,
+    decode_output_tokens: u16,
+) -> ServedChatRequestMetrics {
+    let mut cached = start_served_chat_family_runtime::<F>(
+        model_directory,
+        model_identifier,
+        memory_limit_bytes,
+        prompt_cache_root,
+        true,
+        true,
+    )
+    .await;
+    let _ = run_served_chat_request(
+        &cached.generation_processor,
+        &mut cached.inference_engine,
+        model_identifier,
+        10,
+        long_prompt,
+        4,
+        temperature_thousandths,
+    )
+    .await;
+    run_served_chat_request(
+        &cached.generation_processor,
+        &mut cached.inference_engine,
+        model_identifier,
+        11,
+        long_prompt,
+        decode_output_tokens,
+        temperature_thousandths,
+    )
+    .await
 }
 
 /// Executes one chat request against a loaded `ModelGenerationProcessor` +

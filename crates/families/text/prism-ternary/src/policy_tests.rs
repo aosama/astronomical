@@ -8,7 +8,7 @@ fn should_resolve_2b_4b_and_27b_folded_ternary_policies() {
     let tier_cases: &[(usize, usize, usize, bool, &[usize])] = &[
         (2_048, 4, 6, true, &PRISM_COMPACT_VERIFY_WIDTHS),
         (2_560, 2, 4, false, &PRISM_COMPACT_VERIFY_WIDTHS),
-        (5_120, 1, 3, false, &PRISM_LARGE_VERIFY_WIDTHS),
+        (5_120, 4, 3, false, &PRISM_LARGE_VERIFY_WIDTHS),
     ];
     for &(hidden, expected_prefill, expected_decode, expected_early, expected_widths) in tier_cases
     {
@@ -47,7 +47,7 @@ fn should_respect_exact_2b_and_4b_hidden_size_boundaries_and_zero_edge() {
     assert_eq!(
         resolve_prism_ternary_execution_policy(COMPACT_4B_TERNARY_MAX_HIDDEN_SIZE + 1)
             .prefill_layer_submission_interval,
-        1
+        4
     );
     assert_eq!(
         resolve_prism_ternary_execution_policy(0).in_memory_prompt_chunk_tokens,
