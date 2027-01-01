@@ -34,7 +34,7 @@ direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "dep:model-primitives
 audio-contract = { path = "../../../contracts/audio-contract" }
 # The MLX memory telemetry each speech step reports.
 memory-policy = { path = "../../../foundation/memory-policy" }
-# Used by the Misaki English pronunciation lexicon even without direct-mlx.
+# Used by `checkpoint_tensors.rs` for reading safetensors headers.
 serde_json.workspace = true
 # The rest serve only the direct-MLX engines.
 config = { path = "../../../foundation/config", optional = true }
@@ -45,6 +45,10 @@ thiserror = { workspace = true, optional = true }
 tokenizers = { workspace = true, optional = true }
 # Only the shared test helpers use it, through `test-support`.
 tempfile = { version = "=3.27.0", optional = true }
+
+[build-dependencies]
+# Compiles the vendored Misaki JSON lexicons into sorted binary lookup tables at build time.
+serde_json.workspace = true
 
 [dev-dependencies]
 # The GPU tests sample the process-global MLX allocator, so they serialize.

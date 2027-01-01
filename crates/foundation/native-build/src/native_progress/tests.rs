@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::NativeBuildProgress;
 
@@ -58,21 +58,28 @@ fn should_emit_heartbeat_lines_while_an_operation_is_running() {
     let progress_file_path = write_progress_file_path(&progress_directory);
     let native_build_progress = NativeBuildProgress::from_file_path(progress_file_path.clone())
         .expect("an absolute progress path should be accepted")
-        .with_heartbeat_interval(Duration::from_millis(100));
+        .with_heartbeat_interval(Duration::from_millis(20));
 
     let compile_progress = native_build_progress.begin_operation("native-compile");
-    // The window must stay long relative to the heartbeat interval: a loaded
-    // CI runner can starve the heartbeat thread for whole intervals, so a
-    // 350 ms window once observed a single beat and failed the assertion.
-    thread::sleep(Duration::from_millis(2000));
+    // Poll up to a generous deadline so loaded CI runners never flake while
+    // normal runs finish as soon as two heartbeats land (~50 ms).
+    let polling_deadline = Instant::now() + Duration::from_millis(2000);
+    let mut heartbeat_line_count = 0;
+    while Instant::now() < polling_deadline {
+        let progress_text = fs::read_to_string(&progress_file_path).unwrap_or_default();
+        heartbeat_line_count = progress_text
+            .lines()
+            .filter(|line| line.contains("status=running"))
+            .count();
+        if heartbeat_line_count >= 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     compile_progress.complete("success");
 
     let progress_text =
         fs::read_to_string(&progress_file_path).expect("the test should read the progress file");
-    let heartbeat_line_count = progress_text
-        .lines()
-        .filter(|line| line.contains("status=running"))
-        .count();
     assert!(
         heartbeat_line_count >= 2,
         "a long operation should emit periodic heartbeats, found {heartbeat_line_count}: {progress_text}"
@@ -86,17 +93,35 @@ fn should_stop_heartbeat_lines_after_operation_completion() {
     let progress_file_path = write_progress_file_path(&progress_directory);
     let native_build_progress = NativeBuildProgress::from_file_path(progress_file_path.clone())
         .expect("an absolute progress path should be accepted")
-        .with_heartbeat_interval(Duration::from_millis(50));
+        .with_heartbeat_interval(Duration::from_millis(20));
 
     let compile_progress = native_build_progress.begin_operation("native-compile");
-    thread::sleep(Duration::from_millis(150));
+    let polling_deadline = Instant::now() + Duration::from_millis(2000);
+    let mut saw_heartbeat = false;
+    while Instant::now() < polling_deadline {
+        let progress_text = fs::read_to_string(&progress_file_path).unwrap_or_default();
+        if progress_text
+            .lines()
+            .any(|line| line.contains("status=running"))
+        {
+            saw_heartbeat = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        saw_heartbeat,
+        "a running operation should emit at least one heartbeat before completion"
+    );
     compile_progress.complete("success");
     let line_count_after_completion = fs::read_to_string(&progress_file_path)
         .expect("the test should read the progress file")
         .lines()
         .count();
 
-    thread::sleep(Duration::from_millis(200));
+    // Keep the quiet window at 4x the heartbeat interval so a leaked thread
+    // reliably emits a late beat during the wait.
+    thread::sleep(Duration::from_millis(80));
     let line_count_after_quiet_period = fs::read_to_string(&progress_file_path)
         .expect("the test should read the progress file")
         .lines()

@@ -139,9 +139,9 @@ fn test_targets_of(
     test_target_names
 }
 
-/// Drops `-p` pairs for packages not kept and `--test` pairs for targets no
-/// kept package has; returns the arguments and the requested and kept test
-/// target counts.
+/// Drops `-p` pairs for packages not kept, package-scoped `--features pkg/feat`
+/// pairs for packages not kept, and `--test` pairs for targets no kept package
+/// has; returns the arguments and the requested and kept test target counts.
 fn narrow_arguments(
     all_arguments: &[String],
     kept_package_names: &BTreeSet<String>,
@@ -153,16 +153,14 @@ fn narrow_arguments(
     while argument_index < all_arguments.len() {
         let argument = &all_arguments[argument_index];
         let paired_value = all_arguments.get(argument_index + 1);
-        let keeps_pair = match (argument.as_str(), paired_value) {
-            ("-p", Some(package_name)) => Some(kept_package_names.contains(package_name)),
-            ("--test", Some(test_target_name)) => {
-                requested_test_count += 1;
-                let is_available = available_test_targets.contains(test_target_name);
-                kept_test_count += usize::from(is_available);
-                Some(is_available)
-            }
-            _ => None,
-        };
+        let keeps_pair = keeps_argument_pair(
+            argument,
+            paired_value,
+            kept_package_names,
+            available_test_targets,
+            &mut requested_test_count,
+            &mut kept_test_count,
+        );
         match (keeps_pair, paired_value) {
             (Some(true), Some(paired_value)) => {
                 narrowed_arguments.extend([argument.clone(), paired_value.clone()])
@@ -177,4 +175,28 @@ fn narrow_arguments(
         argument_index += 2;
     }
     (narrowed_arguments, requested_test_count, kept_test_count)
+}
+
+fn keeps_argument_pair(
+    argument: &str,
+    paired_value: Option<&String>,
+    kept_package_names: &BTreeSet<String>,
+    available_test_targets: &BTreeSet<String>,
+    requested_test_count: &mut usize,
+    kept_test_count: &mut usize,
+) -> Option<bool> {
+    let paired_value = paired_value?;
+    match argument {
+        "-p" => Some(kept_package_names.contains(paired_value)),
+        "--features" => paired_value
+            .split_once('/')
+            .map(|(package_name, _)| kept_package_names.contains(package_name)),
+        "--test" => {
+            *requested_test_count += 1;
+            let is_available = available_test_targets.contains(paired_value);
+            *kept_test_count += usize::from(is_available);
+            Some(is_available)
+        }
+        _ => None,
+    }
 }

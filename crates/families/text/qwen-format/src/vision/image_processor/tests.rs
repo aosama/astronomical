@@ -1,7 +1,6 @@
 use std::io::Cursor;
 
-use super::ImageGrid;
-use super::Qwen3_5ImageDimensions;
+use super::{ImageGrid, Qwen3_5ImageDimensions, Qwen3_5ImageProcessor};
 use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
 use sha2::{Digest, Sha256};
 
@@ -126,9 +125,18 @@ fn should_hash_the_exact_encoded_image_bytes() {
     );
 }
 
+/// Uses the frozen patch/merge geometry with a compact pixel budget so format
+/// decoding tests avoid an 8x bicubic upscale from 32x32 to 256x256 in `-O0`.
+fn compact_test_image_processor() -> Qwen3_5ImageProcessor {
+    let mut image_processor = frozen_ornith_1_0_image_processor();
+    image_processor.minimum_image_pixels = 32 * 32;
+    image_processor.maximum_image_pixels = 64 * 64;
+    image_processor
+}
+
 #[test]
 fn should_round_trip_a_webp_encoding_through_the_vision_processor() {
-    let image_processor = frozen_ornith_1_0_image_processor();
+    let image_processor = compact_test_image_processor();
     let encoded_webp_bytes = encode_solid_rgb([128, 64, 32], 32, 32, ImageFormat::WebP);
 
     let processed_webp_image = image_processor
@@ -144,12 +152,12 @@ fn should_round_trip_a_webp_encoding_through_the_vision_processor() {
         processed_webp_image.image_grid,
         ImageGrid {
             temporal_patch_count: 1,
-            height_patch_count: 16,
-            width_patch_count: 16,
+            height_patch_count: 2,
+            width_patch_count: 2,
         }
     );
-    assert_eq!(processed_webp_image.resized_height_pixels, 256);
-    assert_eq!(processed_webp_image.resized_width_pixels, 256);
+    assert_eq!(processed_webp_image.resized_height_pixels, 32);
+    assert_eq!(processed_webp_image.resized_width_pixels, 32);
     assert_eq!(
         processed_webp_image.pixel_values, processed_png_image.pixel_values,
         "lossless WebP and PNG encodings of the same pixels should preprocess identically"
@@ -158,7 +166,7 @@ fn should_round_trip_a_webp_encoding_through_the_vision_processor() {
 
 #[test]
 fn should_decode_every_format_the_cli_advertises() {
-    let image_processor = frozen_ornith_1_0_image_processor();
+    let image_processor = compact_test_image_processor();
     // Mirrors SUPPORTED_IMAGE_FORMATS in apps/astronomical-cli/src/respond_image.rs:
     // every extension the CLI `--image` surface advertises must decode here, so
     // the advertised surface and the decoder capability cannot drift apart.
@@ -179,7 +187,7 @@ fn should_decode_every_format_the_cli_advertises() {
                 )
             });
         assert_eq!(
-            processed_image.image_grid.width_patch_count, 16,
+            processed_image.image_grid.width_patch_count, 2,
             "the advertised .{advertised_extension} attachment should preprocess"
         );
     }

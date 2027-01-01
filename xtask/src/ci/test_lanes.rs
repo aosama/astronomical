@@ -22,6 +22,7 @@ pub(crate) struct LaneCommand {
     pub lane_name: &'static str,
     pub leading_words: &'static str,
     pub target_words: &'static str,
+    pub include_direct_mlx_features: bool,
 }
 
 /// Every alias the lanes generate. The integration build and the four CI
@@ -33,60 +34,70 @@ pub(crate) const LANE_COMMANDS: &[LaneCommand] = &[
         lane_name: "integration",
         leading_words: "test --no-fail-fast",
         target_words: "--lib --test unit_tests --test integration_tests --test hardware_journeys",
+        include_direct_mlx_features: false,
     },
     LaneCommand {
         alias_name: "compile-ci-integration",
         lane_name: "integration",
         leading_words: "test --no-fail-fast",
         target_words: "--test integration_tests --test hardware_journeys --test rest_api_tests --test e2e",
+        include_direct_mlx_features: false,
     },
     LaneCommand {
         alias_name: "compile-ci-unit-lib",
         lane_name: "integration",
         leading_words: "test --no-fail-fast",
         target_words: "--lib --test unit_tests",
+        include_direct_mlx_features: true,
     },
     LaneCommand {
         alias_name: "nextest-integration",
         lane_name: "nextest",
         leading_words: "nextest run --no-fail-fast",
         target_words: "--lib --test unit_tests --test integration_tests",
+        include_direct_mlx_features: false,
     },
     LaneCommand {
         alias_name: "nextest-archive-unit-lib",
         lane_name: "integration",
         leading_words: "nextest archive --profile ci-without-daemon-executables --archive-file target/nextest-archives/unit-lib.tar.zst",
         target_words: "--lib --test unit_tests",
+        include_direct_mlx_features: true,
     },
     LaneCommand {
         alias_name: "nextest-archive-integration",
         lane_name: "integration",
         leading_words: "nextest archive --profile ci --archive-file target/nextest-archives/integration.tar.zst",
         target_words: "--test integration_tests --test hardware_journeys",
+        include_direct_mlx_features: false,
     },
     LaneCommand {
         alias_name: "nextest-archive-rest-api",
         lane_name: "integration",
         leading_words: "nextest archive --profile ci --archive-file target/nextest-archives/rest-api.tar.zst",
         target_words: "--test rest_api_tests",
+        include_direct_mlx_features: false,
     },
     LaneCommand {
         alias_name: "nextest-archive-e2e",
         lane_name: "integration",
         leading_words: "nextest archive --profile ci --archive-file target/nextest-archives/e2e.tar.zst",
         target_words: "--test e2e",
+        include_direct_mlx_features: false,
     },
     LaneCommand {
         alias_name: "test-integration-and-rest",
         lane_name: "integration-and-rest",
         leading_words: "test --no-fail-fast",
         target_words: "--lib --test unit_tests --test integration_tests --test hardware_journeys --test rest_api_tests",
+        include_direct_mlx_features: false,
     },
     LaneCommand {
         alias_name: "test-direct-mlx",
         lane_name: "direct-mlx",
         leading_words: "test --no-fail-fast",
         target_words: "--lib --test unit_tests --test direct_mlx --test mlx_c_coverage_contract_tests -- --test-threads=1",
+        include_direct_mlx_features: true,
     },
 ];
 
@@ -189,7 +200,7 @@ pub(crate) fn lane_alias_text(
             continue;
         }
         alias_words.push(format!("-p {package_name}"));
-        if lane_command.lane_name == "direct-mlx"
+        if lane_command.include_direct_mlx_features
             && let Some(lane_feature) = &lane_declaration.direct_mlx_lane_feature
         {
             alias_words.push(format!("--features {package_name}/{lane_feature}"));

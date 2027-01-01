@@ -41,32 +41,74 @@ impl PackageSlice {
 }
 
 /// Partition `package_names` into `slice.slice_count` balanced subsets by
-/// sorting packages descending by their `src/` Rust byte count (ties broken by
-/// package name) and dealing them in snake order (`1, 2, ..., N, N, ..., 2, 1`).
+/// splitting `direct-mlx` and non-`direct-mlx` packages into separate
+/// descending-weight snake passes (`1, 2, ..., N, N, ..., 2, 1`) and merging
+/// their assignments. Separating the two groups prevents heavy GPU crates from
+/// clustering onto one build slice and serializing behind a single runner.
 pub(crate) fn slice_packages_by_weight(
     package_names: &BTreeSet<String>,
     workspace_graph: &WorkspaceGraph,
     repository_root: &Path,
     slice: PackageSlice,
 ) -> BTreeSet<String> {
-    let weights: Vec<(String, u64)> = package_names
-        .iter()
-        .map(|package_name| {
-            let weight_bytes = workspace_graph
-                .packages
-                .get(package_name)
-                .map(|package| {
-                    rust_source_bytes(
-                        &repository_root
-                            .join(&package.relative_directory)
-                            .join("src"),
-                    )
-                })
-                .unwrap_or(0);
-            (package_name.clone(), weight_bytes)
-        })
-        .collect();
-    slice_weighted_packages(&weights, slice)
+    let mut direct_mlx_packages = Vec::new();
+    let mut non_direct_mlx_packages = Vec::new();
+    for package_name in package_names {
+        let (weight_bytes, is_direct_mlx) = workspace_graph
+            .packages
+            .get(package_name)
+            .map(|package| {
+                let package_directory = repository_root.join(&package.relative_directory);
+                let weight_bytes = rust_source_bytes(&package_directory.join("src"));
+                let is_direct_mlx = std::fs::read_to_string(package_directory.join("Cargo.toml"))
+                    .is_ok_and(|manifest_text| has_direct_mlx_lane_feature(&manifest_text));
+                (weight_bytes, is_direct_mlx)
+            })
+            .unwrap_or((0, false));
+        if is_direct_mlx {
+            direct_mlx_packages.push((package_name.clone(), weight_bytes));
+        } else {
+            non_direct_mlx_packages.push((package_name.clone(), weight_bytes));
+        }
+    }
+    slice_classified_packages(&direct_mlx_packages, &non_direct_mlx_packages, slice)
+}
+
+pub(crate) fn slice_classified_packages(
+    direct_mlx_packages: &[(String, u64)],
+    non_direct_mlx_packages: &[(String, u64)],
+    slice: PackageSlice,
+) -> BTreeSet<String> {
+    let mut selected_for_slice = slice_weighted_packages(direct_mlx_packages, slice);
+    selected_for_slice.extend(slice_weighted_packages(non_direct_mlx_packages, slice));
+    selected_for_slice
+}
+
+/// Checks `[package.metadata.astronomical]` for a non-empty
+/// `direct-mlx-lane-feature` value without adding a TOML parser dependency.
+pub(crate) fn has_direct_mlx_lane_feature(manifest_text: &str) -> bool {
+    let mut is_in_astronomical_metadata = false;
+    for manifest_line in manifest_text.lines() {
+        let code_segment = manifest_line.split('#').next().unwrap_or("").trim();
+        if code_segment.is_empty() {
+            continue;
+        }
+        if code_segment.starts_with('[') && code_segment.ends_with(']') {
+            is_in_astronomical_metadata = code_segment == "[package.metadata.astronomical]";
+            continue;
+        }
+        if !is_in_astronomical_metadata {
+            continue;
+        }
+        let Some((key_text, value_text)) = code_segment.split_once('=') else {
+            continue;
+        };
+        if key_text.trim() == "direct-mlx-lane-feature" {
+            let feature_name = value_text.trim().trim_matches('"').trim_matches('\'');
+            return !feature_name.is_empty();
+        }
+    }
+    false
 }
 
 pub(crate) fn slice_weighted_packages(

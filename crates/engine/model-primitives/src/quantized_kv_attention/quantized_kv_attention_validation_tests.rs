@@ -7,7 +7,7 @@
 use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
 use mlx_bridge::MlxDtype;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
-use serial_test::file_serial;
+use serial_test::serial;
 
 use super::{QuantizedKvAttentionInputs, QuantizedKvAttentionKernels};
 
@@ -17,7 +17,7 @@ fn validation_runtime() -> MlxRuntime {
 }
 
 #[test]
-#[file_serial]
+#[serial]
 fn should_reject_invalid_fwht_head_dim_and_unquantized_pack_without_metal() {
     let runtime = validation_runtime();
     let kernels = QuantizedKvAttentionKernels::declare().expect("declare kernels");
@@ -43,7 +43,7 @@ fn should_reject_invalid_fwht_head_dim_and_unquantized_pack_without_metal() {
 }
 
 #[test]
-#[file_serial]
+#[serial]
 fn should_reject_undersized_slabs_and_excessive_gqa_ratio_without_metal() {
     let runtime = validation_runtime();
     let kernels = QuantizedKvAttentionKernels::declare().expect("declare kernels");
