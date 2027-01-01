@@ -5,7 +5,6 @@
 //! - Fused sorted/shared expert combination
 //! - Paged `astro_expert_cache` serving (full hit vs streamed miss)
 
-use engine_core::expert_paging::QuantizedExpertPageManifest;
 use mlx_bridge::MlxArray;
 use model_primitives::PerformanceAttribution;
 use model_primitives::moe_decode_gemv::{
@@ -74,22 +73,65 @@ impl Qwen35MoeModel {
                     description: "astro_expert_cache full hit vanished during forward",
                 })?;
             let (selected_ids, selected_scores) = self.route_experts(hidden_states, moe_weights)?;
-            let slot_table = self.runtime.array_from_u32(
-                &table_map.slot_by_expert_id,
-                &[table_map.slot_by_expert_id.len() as i32],
-            )?;
-            let slot_indices = self.runtime.take_axis(&slot_table, &selected_ids, 0)?;
-            return self.execute_page_and_shared(
+            return self.execute_table_mapped_page(
                 hidden_states,
                 moe_weights,
                 &page,
-                &slot_indices,
+                &table_map.slot_by_expert_id,
+                &selected_ids,
                 &selected_scores,
                 attribution,
             );
         }
+        self.forward_partial_or_streamed_moe_layer(
+            hidden_states,
+            moe_weights,
+            layer_index,
+            expert_capacity,
+            attribution,
+        )
+    }
+
+    fn forward_partial_or_streamed_moe_layer(
+        &self,
+        hidden_states: &MlxArray,
+        moe_weights: &MoeFeedForwardWeights,
+        layer_index: usize,
+        expert_capacity: usize,
+        attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
         let (selected_ids, selected_scores) = self.route_experts(hidden_states, moe_weights)?;
-        let (page, manifest) = self.stream_routed_page(&selected_ids, layer_index)?;
+        let unique_ids = self.evaluate_unique_routed_expert_ids(&selected_ids)?;
+        if let Some((warm_page, table_map)) = self.astro_expert_cache.borrow().full_coverage_table(
+            layer_index,
+            &unique_ids,
+            expert_capacity,
+        ) {
+            self.astro_expert_cache
+                .borrow_mut()
+                .record_routed_reads(layer_index, &unique_ids);
+            return self.execute_table_mapped_page(
+                hidden_states,
+                moe_weights,
+                &warm_page,
+                &table_map.slot_by_expert_id,
+                &selected_ids,
+                &selected_scores,
+                attribution,
+            );
+        }
+        let (page, manifest) =
+            self.expert_pager
+                .stream_selected_experts(&self.runtime, layer_index, &unique_ids)?;
+        self.astro_expert_cache
+            .borrow_mut()
+            .record_disk_load(unique_ids.len(), 1);
+        if unique_ids.len() == expert_capacity {
+            let _ = self
+                .astro_expert_cache
+                .borrow_mut()
+                .try_adopt_complete_layer(&self.runtime, layer_index, &unique_ids, &page);
+        }
         let sorted_unique = manifest.expert_ids.clone();
         let slot_indices = remap_expert_page_slots(
             &self.runtime,
@@ -98,12 +140,45 @@ impl Qwen35MoeModel {
             &manifest,
             "remap qwen35-moe expert page slots",
         )?;
-        self.execute_page_and_shared(
+        let layer_output = self.execute_page_and_shared(
             hidden_states,
             moe_weights,
             &page,
             &slot_indices,
             &selected_scores,
+            attribution,
+        )?;
+        self.warm_leftover_expert_slots_if_funded(
+            layer_index,
+            expert_capacity,
+            &unique_ids,
+            &page,
+            &layer_output,
+        )?;
+        Ok(layer_output)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_table_mapped_page(
+        &self,
+        hidden_states: &MlxArray,
+        moe_weights: &MoeFeedForwardWeights,
+        page: &Qwen35MoeExpertPage,
+        slot_by_expert_id: &[u32],
+        selected_ids: &MlxArray,
+        selected_scores: &MlxArray,
+        attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let slot_table = self
+            .runtime
+            .array_from_u32(slot_by_expert_id, &[slot_by_expert_id.len() as i32])?;
+        let slot_indices = self.runtime.take_axis(&slot_table, selected_ids, 0)?;
+        self.execute_page_and_shared(
+            hidden_states,
+            moe_weights,
+            page,
+            &slot_indices,
+            selected_scores,
             attribution,
         )
     }
@@ -224,11 +299,10 @@ impl Qwen35MoeModel {
         )?)
     }
 
-    fn stream_routed_page(
+    fn evaluate_unique_routed_expert_ids(
         &self,
         selected_ids: &MlxArray,
-        layer_index: usize,
-    ) -> Result<(Qwen35MoeExpertPage, QuantizedExpertPageManifest), TextExecutionError> {
+    ) -> Result<Vec<usize>, TextExecutionError> {
         self.runtime.evaluate_arrays(&[selected_ids])?;
         let mut unique_ids: Vec<usize> = selected_ids
             .to_vec_u32()?
@@ -237,9 +311,51 @@ impl Qwen35MoeModel {
             .collect();
         unique_ids.sort_unstable();
         unique_ids.dedup();
-        Ok(self
-            .expert_pager
-            .stream_selected_experts(&self.runtime, layer_index, &unique_ids)?)
+        Ok(unique_ids)
+    }
+
+    fn warm_leftover_expert_slots_if_funded(
+        &self,
+        layer_index: usize,
+        expert_capacity: usize,
+        unique_ids: &[usize],
+        page: &Qwen35MoeExpertPage,
+        layer_output: &MlxArray,
+    ) -> Result<(), TextExecutionError> {
+        if unique_ids.is_empty() || unique_ids.len() >= expert_capacity {
+            return Ok(());
+        }
+        let page_bytes =
+            engine_core::expert_paging::ExpertWeightPage::resident_payload_byte_count(page);
+        if page_bytes == 0 {
+            return Ok(());
+        }
+        let warm_slot_count = {
+            let cache = self.astro_expert_cache.borrow();
+            let stats = cache.statistics();
+            let spare_bytes = stats
+                .maximum_resident_payload_byte_count
+                .saturating_sub(stats.resident_payload_byte_count);
+            if spare_bytes < page_bytes {
+                return Ok(());
+            }
+            let per_expert_bytes = (page_bytes / unique_ids.len() as u64).max(1);
+            let funded_new_slots = usize::try_from(spare_bytes / per_expert_bytes)
+                .unwrap_or(expert_capacity)
+                .min(expert_capacity);
+            cache
+                .occupied_slot_count(layer_index)
+                .saturating_add(funded_new_slots)
+                .min(expert_capacity)
+        };
+        if warm_slot_count == 0 {
+            return Ok(());
+        }
+        self.runtime.evaluate_arrays(&[layer_output])?;
+        let mut cache_mut = self.astro_expert_cache.borrow_mut();
+        cache_mut.queue_pending_prefetch_insert(layer_index, unique_ids, page, warm_slot_count)?;
+        let _ = cache_mut.flush_pending_inserts(&self.runtime)?;
+        Ok(())
     }
 
     fn execute_page_and_shared(

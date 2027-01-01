@@ -90,6 +90,24 @@ impl SpeculativeDraftRuntime {
         target_model_directory: &Path,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<DraftRuntimeLoadOutcome, SpeculativeDraftLoadingError> {
+        Self::load_for_model_with_node_budget_override(
+            model,
+            active_memory_limit_bytes,
+            target_model_directory,
+            None,
+            performance_attribution,
+        )
+    }
+
+    /// Loads a paired DFlash drafter while applying an optional explicit
+    /// `draft_tree_node_budget_override` from the family's execution policy.
+    pub fn load_for_model_with_node_budget_override<Target: DraftRoundModel>(
+        model: &mut Target,
+        active_memory_limit_bytes: usize,
+        target_model_directory: &Path,
+        node_budget_override: Option<usize>,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<DraftRuntimeLoadOutcome, SpeculativeDraftLoadingError> {
         let pairing = model.target_pairing();
         let Some((drafter_directory, drafter_configuration)) =
             paired_drafter_directory(target_model_directory, &pairing)?
@@ -117,7 +135,10 @@ impl SpeculativeDraftRuntime {
         )?;
         let drafter_block_size = u32::try_from(drafter_configuration.block_size).unwrap_or(0);
         let tree_shape = model.target_tree_shape(drafter_block_size);
-        let tree_options = draft_tree_options_for_target(tree_shape);
+        let mut tree_options = draft_tree_options_for_target(tree_shape);
+        if let Some(override_budget) = node_budget_override {
+            tree_options.node_budget = override_budget.max(1);
+        }
         if tree_options.is_linear_chain() {
             drafter_weights
                 .move_selector_codebooks_to_host(model.runtime())

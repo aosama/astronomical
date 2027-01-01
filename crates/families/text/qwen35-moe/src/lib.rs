@@ -16,8 +16,10 @@
 pub mod artifact;
 #[cfg(feature = "direct-mlx")]
 pub mod forward;
+pub mod memory_budget;
 #[cfg(feature = "direct-mlx")]
 pub mod paging;
+pub mod policy;
 pub mod serving;
 #[cfg(feature = "direct-mlx")]
 pub mod speculative;

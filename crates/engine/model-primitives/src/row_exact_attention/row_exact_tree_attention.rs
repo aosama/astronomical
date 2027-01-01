@@ -36,9 +36,9 @@
 //! (`row_exact_tree_attention_accepts`).
 //!
 //! The query vectors of a key-value head are its query heads times the
-//! tree's rows, 16 to a matrix tile: 4 rows of the 35B-A3B's 8 heads fill
-//! two tiles, 16 rows of the dense 27B's 6 fill six, and a threadgroup
-//! holds eight.
+//! tree's rows, 16 to a matrix tile: 16 rows of 4 heads fill four tiles,
+//! 4 rows of the 35B-A3B's 8 heads fill two tiles, 16 rows of the dense
+//! 27B's 6 fill six, and a threadgroup holds eight.
 //!
 //! The served chunk width scales with the token's position (issue #2917):
 //! 256 keys before position 8,192, 512 from 8,192 to 16,383, and 1,024 from
@@ -95,11 +95,12 @@ pub(crate) const SIMDGROUP_WIDTH: i32 = 32;
 /// Query vectors a matrix tile holds.
 pub(crate) const TILE_VECTOR_COUNT: i32 = 16;
 /// Query heads a key-value head serves, for the targets the kernel is
-/// proven on: 6 on the dense 27B, 8 on the 35B-A3B, and 16 on the Ornith 1.5 122B.
+/// proven on: 4 on Qwen3.5-0.8B / Ternary-Bonsai-2-2B & 4B, 6 on the dense
+/// 27B, 8 on the 35B-A3B, and 16 on the Ornith 1.5 122B.
 /// A row's vectors are `rows * group`, packed 16 to a matrix tile, and nothing
 /// in a lane's arithmetic depends on where in a tile its vector sits, so the
 /// group only decides how many tiles a tree fills.
-pub const SUPPORTED_QUERY_GROUPS: [i32; 3] = [6, 8, 16];
+pub const SUPPORTED_QUERY_GROUPS: [i32; 4] = [4, 6, 8, 16];
 /// Tree rows one dispatch verifies: a dense target's 16-row tree.
 pub const MAXIMUM_ROW_COUNT: i32 = 16;
 /// Matrix tiles of query vectors one dispatch holds: a threadgroup has 64
@@ -189,8 +190,8 @@ pub struct RowExactTreeAttentionInputs<'inputs> {
 }
 
 /// Whether the kernel takes these inputs: bf16 or float16 queries and slabs,
-/// head size 256, 6, 8, or 16 query heads a key-value head, at most 16 rows in
-/// at most 8 matrix tiles, and the rows stored after the context. A caller
+/// head size 256, 4, 6, 8, or 16 query heads a key-value head, at most 16 rows
+/// in at most 8 matrix tiles, and the rows stored after the context. A caller
 /// falls back to MLX's attention otherwise.
 #[must_use]
 pub fn row_exact_tree_attention_accepts(inputs: &RowExactTreeAttentionInputs<'_>) -> bool {

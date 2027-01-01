@@ -7,6 +7,7 @@ use engine_core::astro_decoder_state_cache::{
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs, MlxMetalKernel};
 use model_primitives::PerformanceAttribution;
 use model_primitives::PerformanceOperation;
+use model_primitives::gated_delta::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels;
 use model_primitives::gated_delta::gated_delta_inputs::GatedDeltaInputs;
 use model_primitives::gated_delta::gated_delta_step::evaluate_linear_attention_section;
 use model_primitives::gated_delta::gated_delta_tree::{
@@ -343,7 +344,42 @@ pub fn run_gdn_sequence_or_checkpoint(
     inputs: &GatedDeltaInputs<'_>,
     checkpoint_plan: Option<(&[i32], i32)>,
 ) -> Result<(MlxArray, MlxArray, Vec<MlxArray>), TextExecutionError> {
+    run_gdn_sequence_or_checkpoint_with_chunkwise(
+        runtime,
+        None,
+        sequence_kernel,
+        checkpoint_kernel,
+        inputs,
+        checkpoint_plan,
+    )
+}
+
+/// Runs gated-delta recurrence with optional 3-stage chunkwise WY NAX/simdgroup
+/// prefill dispatch for both uncheckpointed and boundary-checkpointed spans.
+pub fn run_gdn_sequence_or_checkpoint_with_chunkwise(
+    runtime: &MlxRuntime,
+    chunkwise_kernels: Option<&GatedDeltaChunkwiseNaxKernels>,
+    sequence_kernel: Option<&MlxMetalKernel>,
+    checkpoint_kernel: Option<&MlxMetalKernel>,
+    inputs: &GatedDeltaInputs<'_>,
+    checkpoint_plan: Option<(&[i32], i32)>,
+) -> Result<(MlxArray, MlxArray, Vec<MlxArray>), TextExecutionError> {
     if let Some((completed_tokens, interval_tokens)) = checkpoint_plan {
+        if let Some(chunkwise) = chunkwise_kernels
+            && let Some(chunkwise_result) = chunkwise.run_with_boundary_checkpoints_if_supported(
+                runtime,
+                sequence_kernel,
+                inputs,
+                completed_tokens,
+                interval_tokens,
+            )?
+        {
+            return Ok((
+                chunkwise_result.sequence_outputs,
+                chunkwise_result.next_recurrent_state,
+                chunkwise_result.recurrent_boundary_states,
+            ));
+        }
         let checkpoint_result =
             gated_delta_boundary_checkpoints::qwen3_5_gated_delta_sequence_with_boundary_checkpoints(
                 runtime,
@@ -357,6 +393,12 @@ pub fn run_gdn_sequence_or_checkpoint(
             checkpoint_result.next_recurrent_state,
             checkpoint_result.recurrent_boundary_states,
         ));
+    }
+    if let Some(chunkwise) = chunkwise_kernels
+        && let Some((sequence_outputs, next_state)) =
+            chunkwise.run_if_supported(runtime, sequence_kernel, inputs)?
+    {
+        return Ok((sequence_outputs, next_state, Vec::new()));
     }
     let (sequence_outputs, next_state) =
         gated_delta_sequence::qwen3_5_gated_delta_sequence(runtime, sequence_kernel, inputs)?;

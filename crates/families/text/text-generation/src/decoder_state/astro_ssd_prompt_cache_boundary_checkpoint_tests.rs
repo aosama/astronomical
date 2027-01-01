@@ -11,11 +11,9 @@ const BLOCK_TOKEN_COUNT: usize = 1_792;
 const LAYER_INDEX: usize = 3;
 
 fn initialize_test_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(512 * 1024 * 1024, 512 * 1024 * 1024)
-            .expect("the test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize")
+    let half_gib = 512 << 20;
+    let limits = MlxMemoryLimits::new(half_gib, half_gib).expect("valid limits");
+    MlxRuntime::initialize(limits).expect("direct MLX runtime initializes")
 }
 
 fn boundary_states(first_value: u32) -> Vec<MlxArray> {

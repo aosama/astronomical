@@ -25,6 +25,15 @@ use super::{Qwen3_5Config, Qwen3_5ShardIndex, Qwen3_5VisionConfig};
 #[macro_export]
 macro_rules! impl_deref_qwen_artifact_core {
     ($artifact_type:ty) => {
+        impl $artifact_type {
+            #[must_use]
+            pub const fn as_format_artifact(
+                &self,
+            ) -> &$crate::artifacts::ValidatedQwenArtifactCore {
+                &self.core
+            }
+        }
+
         impl std::ops::Deref for $artifact_type {
             type Target = $crate::artifacts::ValidatedQwenArtifactCore;
 
@@ -45,6 +54,21 @@ macro_rules! impl_deref_qwen_artifact_core {
 /// with `new()` and `validate(model_directory, max_output_tokens)`.
 #[macro_export]
 macro_rules! define_qwen_artifact_validator {
+    (
+        validator = $validator_type:ident,
+        artifact = $artifact_type:ty,
+        error = $error_type:ty,
+        validate_fn = $validate_fn:path,
+        doc = $doc:literal
+    ) => {
+        $crate::define_qwen_artifact_validator!(
+            $validator_type,
+            $artifact_type,
+            $error_type,
+            $validate_fn,
+            $doc
+        );
+    };
     ($validator_type:ident, $artifact_type:ty, $error_type:ty, $validate_fn:path, $doc:literal) => {
         #[doc = $doc]
         #[derive(Debug, Default)]

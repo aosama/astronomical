@@ -315,7 +315,7 @@ macro_rules! define_qwen_chat_family {
                         startup.generation_processor,
                     )),
                     inference_engine: boxed_chat_engine(startup.inference_engine),
-                    engine_placement: EnginePlacement::CompleteResidencyFits,
+                    engine_placement: startup.engine_placement,
                 })
                 .map_err(|startup_error| startup_error.to_string())
             }

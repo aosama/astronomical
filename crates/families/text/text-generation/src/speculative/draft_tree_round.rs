@@ -74,6 +74,43 @@ pub struct DraftTreeRoundRequest<'a> {
     pub copied_chain: Option<&'a [u32]>,
 }
 
+impl<'a> DraftTreeRoundRequest<'a> {
+    /// Builds a policy-governed `DraftTreeRoundRequest` without Dinkelbach
+    /// cost-model pruning, optionally attaching an `online_policy` and a
+    /// precomputed `copied_chain`.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn policy_governed(
+        bonus_token_id: u32,
+        context_length_tokens: u32,
+        target_token_choice: VerificationTokenChoice,
+        online_policy: Option<&'a DraftPolicy>,
+        candidate_widths: &'a [usize],
+        available_headroom_bytes: u64,
+        marginal_bytes_per_extra_row: u64,
+        dense_block_row_limit: Option<usize>,
+        logit_constraints: Option<&'a SequentialLogitConstraints>,
+        copied_chain: &'a [u32],
+    ) -> Self {
+        let policy_input = online_policy.map(|policy| DraftRoundPolicyInput {
+            policy,
+            candidate_widths,
+            available_headroom_bytes,
+            marginal_bytes_per_extra_row,
+            dense_block_row_limit,
+        });
+        Self {
+            bonus_token_id,
+            context_length_tokens,
+            target_token_choice,
+            renewal_reward_cost_model: None,
+            policy_input,
+            logit_constraints,
+            copied_chain: (!copied_chain.is_empty()).then_some(copied_chain),
+        }
+    }
+}
+
 /// What one round produced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftTreeRoundOutcome {

@@ -26,7 +26,8 @@ use crate::layers::full_attention_layer::{
     apply_sdpa_and_output_gate, apply_tree_sdpa_and_output_gate,
 };
 use crate::layers::gated_delta_layer::{
-    apply_gdn_rms_norm_gated_output, run_gdn_convolution_phase, run_gdn_sequence_or_checkpoint,
+    apply_gdn_rms_norm_gated_output, run_gdn_convolution_phase,
+    run_gdn_sequence_or_checkpoint_with_chunkwise,
 };
 
 /// Plain geometry parameters copied from a family's config so
@@ -153,20 +154,22 @@ pub fn run_hybrid_linear_attention_core(
     )?;
     let current_state = recurrent_state.current_or_zero(runtime)?;
     let checkpoint_plan = checkpoint_tokens.as_deref().zip(checkpoint_interval);
-    let (recurrent_output, next_state, rec_boundaries) = run_gdn_sequence_or_checkpoint(
-        runtime,
-        kernels.gdn_sequence_kernel.as_ref(),
-        kernels.gdn_checkpoint_kernel.as_ref(),
-        &GatedDeltaInputs::new(
-            &queries,
-            &keys,
-            &values,
-            &decays,
-            &update_rates,
-            &current_state,
-        ),
-        checkpoint_plan,
-    )?;
+    let (recurrent_output, next_state, rec_boundaries) =
+        run_gdn_sequence_or_checkpoint_with_chunkwise(
+            runtime,
+            kernels.gdn_chunkwise_nax_kernels.as_ref(),
+            kernels.gdn_sequence_kernel.as_ref(),
+            kernels.gdn_checkpoint_kernel.as_ref(),
+            &GatedDeltaInputs::new(
+                &queries,
+                &keys,
+                &values,
+                &decays,
+                &update_rates,
+                &current_state,
+            ),
+            checkpoint_plan,
+        )?;
     recurrent_state.set_next(next_state);
     if let Some(collector) = boundary_collector {
         collector.record_linear_attention_layer(layer_index, conv_boundaries, rec_boundaries)?;
@@ -302,7 +305,9 @@ pub fn split_interleaved_query_and_gate(
 /// `text-generation`.
 pub trait HybridLayerForwardModel {
     fn runtime(&self) -> &MlxRuntime;
+    fn runtime_mut(&mut self) -> &mut MlxRuntime;
     fn hybrid_config(&self) -> HybridLayerConfig;
+    fn hybrid_kernels(&self) -> &HybridKernelState;
     fn boundary_tensor_count(&self) -> usize;
     fn final_normalization_weight(&self) -> &MlxArray;
     fn embed_token_array(&self, indices: &MlxArray) -> Result<MlxArray, TextExecutionError>;
@@ -334,6 +339,19 @@ pub fn embed_hybrid_tokens<M: HybridLayerForwardModel + ?Sized>(
     model.embed_token_array(&indices)
 }
 
+pub(super) fn checked_chunk_count_and_offset(
+    token_len: usize,
+    position_offset: u32,
+) -> Result<(i32, i32), TextExecutionError> {
+    let count = i32::try_from(token_len).map_err(|_| TextExecutionError::InvalidInput {
+        description: "token chunk length exceeds int32",
+    })?;
+    let offset = i32::try_from(position_offset).map_err(|_| TextExecutionError::InvalidInput {
+        description: "rope offset exceeds int32",
+    })?;
+    Ok((count, offset))
+}
+
 pub fn forward_hybrid_chunk_lazy<M: HybridLayerForwardModel + ?Sized>(
     model: &M,
     token_ids: &[u32],
@@ -342,26 +360,19 @@ pub fn forward_hybrid_chunk_lazy<M: HybridLayerForwardModel + ?Sized>(
     mut boundary_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
     attribution: &mut PerformanceAttribution,
 ) -> Result<MlxArray, TextExecutionError> {
-    let token_count =
-        i32::try_from(token_ids.len()).map_err(|_| TextExecutionError::InvalidInput {
-            description: "token chunk length exceeds int32",
-        })?;
-    let rope_offset =
-        i32::try_from(position_offset).map_err(|_| TextExecutionError::InvalidInput {
-            description: "rope offset exceeds int32",
-        })?;
+    let (token_count, rope_offset) =
+        checked_chunk_count_and_offset(token_ids.len(), position_offset)?;
     let mut hidden = embed_hybrid_tokens(model, token_ids)?;
-    let layer_count = model.hybrid_config().layer_count;
-    for layer_index in 0..layer_count {
-        let layer_state = decoder_state
-            .layer_mut(layer_index)
-            .ok_or(TextExecutionError::MissingDecoderLayerWeights { layer_index })?;
+    for idx in 0..model.hybrid_config().layer_count {
+        let state = decoder_state
+            .layer_mut(idx)
+            .ok_or(TextExecutionError::MissingDecoderLayerWeights { layer_index: idx })?;
         hidden = model.forward_hybrid_layer(
             &hidden,
             token_count,
             rope_offset,
-            layer_index,
-            layer_state,
+            idx,
+            state,
             boundary_collector.as_deref_mut(),
             attribution,
         )?;
@@ -388,6 +399,11 @@ pub fn forward_hybrid_chunk<M: HybridLayerForwardModel + ?Sized>(
     Ok(logits)
 }
 
+pub use super::hybrid_serving_stretch::{
+    HybridServingStretchOutcome, HybridTapCaptureSpec, collect_hybrid_generation_evaluation_arrays,
+    forward_hybrid_serving_stretch, prefill_hybrid_chunk_state_only,
+};
+
 pub fn prefill_hybrid_chunk_with_boundary_checkpoints<M: HybridLayerForwardModel + ?Sized>(
     model: &M,
     token_ids: &[u32],
@@ -397,27 +413,27 @@ pub fn prefill_hybrid_chunk_with_boundary_checkpoints<M: HybridLayerForwardModel
     checkpoint_interval_tokens: usize,
     attribution: &mut PerformanceAttribution,
 ) -> Result<HybridPrefillChunkOutcome, TextExecutionError> {
-    let mut collector = AstroSsdPromptCacheBoundaryCheckpointCollector::new(
-        boundary_positions,
-        model.boundary_tensor_count(),
-        checkpoint_interval_tokens,
-    )?;
-    let logits = forward_hybrid_chunk_lazy(
+    let initial_hidden = embed_hybrid_tokens(model, token_ids)?;
+    let stretch_outcome = forward_hybrid_serving_stretch(
         model,
-        token_ids,
+        initial_hidden,
+        token_ids.len(),
         position_offset,
         decoder_state,
-        Some(&mut collector),
+        Some((boundary_positions, checkpoint_interval_tokens)),
+        None,
+        true,
         attribution,
     )?;
-    let mut evaluation_arrays: Vec<&MlxArray> = vec![&logits];
-    evaluation_arrays.extend(collector.evaluation_arrays());
-    model.runtime().evaluate_arrays(&evaluation_arrays)?;
-    drop(evaluation_arrays);
-    let boundary_checkpoints = collector.complete()?;
+    let logits = stretch_outcome
+        .final_logits
+        .ok_or(TextExecutionError::InvalidInput {
+            description: "checkpointed prefill requested final logits",
+        })?;
+    model.runtime().evaluate_arrays(&[&logits])?;
     Ok(HybridPrefillChunkOutcome {
         logits,
-        boundary_checkpoints,
+        boundary_checkpoints: stretch_outcome.boundary_checkpoints,
     })
 }
 

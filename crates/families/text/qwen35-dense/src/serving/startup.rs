@@ -4,13 +4,19 @@ use crate::artifact::{Qwen35DenseArtifactValidationError, Qwen35DenseArtifactVal
 use crate::serving::engine::Qwen35DenseTextEngine;
 
 qwen_format::define_qwen_chat_startup_shell!(
-    Qwen35DenseChatStart,
-    Qwen35DenseChatStartup,
-    start_qwen35_dense_chat,
-    Qwen35DenseTextEngine,
-    Qwen35DenseArtifactValidator,
-    Qwen35DenseArtifactValidationError,
-    Qwen35DenseStartupError,
-    "qwen35-dense",
-    crate::serving::engine::new_qwen35_dense_execution
+    types = (
+        Qwen35DenseChatStart,
+        Qwen35DenseChatStartup,
+        start_qwen35_dense_chat,
+        Qwen35DenseStartupError
+    ),
+    engine = (
+        Qwen35DenseTextEngine,
+        crate::serving::engine::Qwen35DenseBackend
+    ),
+    artifact = (
+        Qwen35DenseArtifactValidator,
+        Qwen35DenseArtifactValidationError
+    ),
+    family = ("qwen35-dense", routed_experts = false)
 );

@@ -28,6 +28,7 @@ pub mod engine_request_sampling;
 pub mod engine_request_test_support;
 #[cfg(feature = "direct-mlx")]
 pub mod execution_error;
+pub mod family_execution_policy;
 #[cfg(feature = "direct-mlx")]
 pub mod generation_loop;
 pub mod layers;
@@ -57,6 +58,7 @@ pub use decoder_state::{
 };
 #[cfg(feature = "direct-mlx")]
 pub use execution_error::TextExecutionError;
+pub use family_execution_policy::{FamilyExecutionPolicy, PromptChunkGpu};
 #[cfg(any(test, feature = "direct-mlx"))]
 pub use request::thinking_budget::ThinkingBudgetState;
 pub use request::{ImageGrid, ProcessedImage, TextInferenceRequest, TextSamplingStrategy};

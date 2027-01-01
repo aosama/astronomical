@@ -4,13 +4,16 @@ use crate::artifact::{Qwen35MoeArtifactValidationError, Qwen35MoeArtifactValidat
 use crate::serving::engine::Qwen35MoeTextEngine;
 
 qwen_format::define_qwen_chat_startup_shell!(
-    Qwen35MoeChatStart,
-    Qwen35MoeChatStartup,
-    start_qwen35_moe_chat,
-    Qwen35MoeTextEngine,
-    Qwen35MoeArtifactValidator,
-    Qwen35MoeArtifactValidationError,
-    Qwen35MoeStartupError,
-    "qwen35-moe",
-    crate::serving::engine::new_qwen35_moe_execution
+    types = (
+        Qwen35MoeChatStart,
+        Qwen35MoeChatStartup,
+        start_qwen35_moe_chat,
+        Qwen35MoeStartupError
+    ),
+    engine = (
+        Qwen35MoeTextEngine,
+        crate::serving::engine::Qwen35MoeBackend
+    ),
+    artifact = (Qwen35MoeArtifactValidator, Qwen35MoeArtifactValidationError),
+    family = ("qwen35-moe", routed_experts = true)
 );

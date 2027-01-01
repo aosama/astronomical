@@ -70,6 +70,10 @@ mod ornith_load;
 #[cfg(feature = "direct-mlx")]
 mod phonon_speech;
 #[cfg(feature = "direct-mlx")]
+mod qwen35_dense_decode_profiler;
+#[cfg(feature = "direct-mlx")]
+mod qwen35_dense_profiler_audit;
+#[cfg(feature = "direct-mlx")]
 mod qwen4_ngram_phase3_compile_speed;
 #[cfg(feature = "direct-mlx")]
 mod qwen_decision_readout;
@@ -86,6 +90,8 @@ mod qwen_image_21_text_encoder;
 mod qwen_image_21_transformer;
 #[cfg(feature = "direct-mlx")]
 mod qwen_image_21_vae;
+#[cfg(feature = "direct-mlx")]
+mod served_chat_throughput_harness;
 #[cfg(feature = "direct-mlx")]
 mod speech_audio_checks;
 #[cfg(feature = "direct-mlx")]

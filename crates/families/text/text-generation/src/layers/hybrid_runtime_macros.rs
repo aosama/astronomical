@@ -357,8 +357,16 @@ macro_rules! impl_hybrid_forward_model {
                 &self.runtime
             }
 
+            fn runtime_mut(&mut self) -> &mut runtime_integration::MlxRuntime {
+                &mut self.runtime
+            }
+
             fn hybrid_config(&self) -> $crate::layers::hybrid_model::HybridLayerConfig {
                 self.hybrid_layer_config()
+            }
+
+            fn hybrid_kernels(&self) -> &$crate::layers::hybrid_model::HybridKernelState {
+                &self.kernels
             }
 
             fn boundary_tensor_count(&self) -> usize {

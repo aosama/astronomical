@@ -15,6 +15,12 @@
 // @template T typename
 // @template QUERY_GROUP int
 // @template CHUNK_KEYS int
+// @compile-with T=bfloat16_t QUERY_GROUP=4 CHUNK_KEYS=256
+// @compile-with T=bfloat16_t QUERY_GROUP=4 CHUNK_KEYS=512
+// @compile-with T=bfloat16_t QUERY_GROUP=4 CHUNK_KEYS=1024
+// @compile-with T=float16_t QUERY_GROUP=4 CHUNK_KEYS=256
+// @compile-with T=float16_t QUERY_GROUP=4 CHUNK_KEYS=512
+// @compile-with T=float16_t QUERY_GROUP=4 CHUNK_KEYS=1024
 // @compile-with T=bfloat16_t QUERY_GROUP=8 CHUNK_KEYS=256
 // @compile-with T=bfloat16_t QUERY_GROUP=8 CHUNK_KEYS=512
 // @compile-with T=bfloat16_t QUERY_GROUP=8 CHUNK_KEYS=1024

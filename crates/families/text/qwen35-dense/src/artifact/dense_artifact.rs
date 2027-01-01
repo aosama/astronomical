@@ -22,22 +22,17 @@ qwen_format::impl_deref_qwen_artifact_core!(ValidatedQwen35DenseArtifact);
 
 impl ValidatedQwen35DenseArtifact {
     #[must_use]
-    pub const fn as_format_artifact(&self) -> &ValidatedQwenArtifactCore {
-        &self.core
-    }
-
-    #[must_use]
     pub fn text_weight_payload_bytes(&self) -> Option<u64> {
         self.core.resident_text_weight_payload_bytes()
     }
 }
 
 qwen_format::define_qwen_artifact_validator!(
-    Qwen35DenseArtifactValidator,
-    ValidatedQwen35DenseArtifact,
-    Qwen35DenseArtifactValidationError,
-    validate_dense_artifact,
-    "Validates a native dense Qwen 3.5 directory before any GPU allocation."
+    validator = Qwen35DenseArtifactValidator,
+    artifact = ValidatedQwen35DenseArtifact,
+    error = Qwen35DenseArtifactValidationError,
+    validate_fn = validate_dense_artifact,
+    doc = "Validates a native dense Qwen 3.5 directory before any GPU allocation."
 );
 
 /// Returns whether `model_directory`'s `config.json` declares dense `qwen3_5`.

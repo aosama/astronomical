@@ -27,8 +27,10 @@ use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 use text_generation::layers::hybrid_model::{HybridKernelState, HybridLayerConfig};
 use text_generation::layers::hybrid_weights::ResidentLayerWeightGuard;
+use text_generation::speculative::draft_vocabulary::NativeDraftVocabulary;
 
 use crate::artifact::{ValidatedQwen35MoeArtifact, expert_layer_plans_for_artifact};
+use crate::memory_budget::MoeMemoryBudget;
 use crate::paging::{ExpertPageDisposition, Qwen35MoeExpertPage, Qwen35MoeExpertPager};
 use crate::weights::{
     BoundMoeArtifact, MoeAffineWeights, MoeDecoderLayerWeights, MoeModelWeights, MoeMtpHeadWeights,
@@ -56,6 +58,8 @@ pub struct Qwen35MoeModel {
     pub weights: MoeModelWeights,
     pub vision_model: Option<Qwen3_5VisionModel>,
     pub moe_mtp_head: Option<MoeMtpHeadWeights>,
+    pub draft_vocabulary: Option<NativeDraftVocabulary>,
+    pub memory_budget: MoeMemoryBudget,
     pub expert_pager: Qwen35MoeExpertPager,
     pub astro_expert_cache: RefCell<AstroExpertCache<Qwen35MoeExpertPage>>,
     pub astro_decoder_state_cache_layout: AstroDecoderStateCacheLayout,
@@ -71,19 +75,17 @@ pub(crate) fn hybrid_config_from_qwen(config: &Qwen3_5Config) -> HybridLayerConf
 }
 
 impl Qwen35MoeModel {
-    pub fn load_from_artifact(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bind_and_construct_with_plans(
         runtime: MlxRuntime,
         validated_artifact: &mut ValidatedQwen35MoeArtifact,
         model_directory: &Path,
+        layer_plans: Vec<engine_core::expert_paging::QuantizedExpertLayerPlan>,
         should_bind_vision_weights: bool,
         kv_growth_tokens: usize,
-        hold_every_layer: bool,
+        memory_budget: MoeMemoryBudget,
         attribution: &mut PerformanceAttribution,
     ) -> Result<Self, TextExecutionError> {
-        let layer_plans = expert_layer_plans_for_artifact(validated_artifact, model_directory)
-            .map_err(|err| TextExecutionError::ExpertSourceFailure {
-                description: err.to_string(),
-            })?;
         let bound = bind_moe_artifact(
             &runtime,
             validated_artifact,
@@ -104,6 +106,40 @@ impl Qwen35MoeModel {
         let expert_pager = Qwen35MoeExpertPager::new(layer_plans);
         let mut model = Self::from_bound_artifact(runtime, bound, expert_pager, attribution)?;
         model.moe_mtp_head = moe_mtp_head;
+        model.memory_budget = memory_budget;
+        Ok(model)
+    }
+
+    pub fn load_from_artifact(
+        runtime: MlxRuntime,
+        validated_artifact: &mut ValidatedQwen35MoeArtifact,
+        model_directory: &Path,
+        should_bind_vision_weights: bool,
+        kv_growth_tokens: usize,
+        hold_every_layer: bool,
+        attribution: &mut PerformanceAttribution,
+    ) -> Result<Self, TextExecutionError> {
+        let layer_plans = expert_layer_plans_for_artifact(validated_artifact, model_directory)
+            .map_err(|err| TextExecutionError::ExpertSourceFailure {
+                description: err.to_string(),
+            })?;
+        let memory_budget = MoeMemoryBudget::from_artifact_and_layer_plans(
+            validated_artifact.total_payload_bytes(),
+            &layer_plans,
+            validated_artifact.config(),
+            4_096,
+        )
+        .map_err(|description| TextExecutionError::ExpertSourceFailure { description })?;
+        let mut model = Self::bind_and_construct_with_plans(
+            runtime,
+            validated_artifact,
+            model_directory,
+            layer_plans,
+            should_bind_vision_weights,
+            kv_growth_tokens,
+            memory_budget,
+            attribution,
+        )?;
         if hold_every_layer {
             model.hold_every_layer_in_memory()?;
         }
@@ -122,12 +158,30 @@ impl Qwen35MoeModel {
         let moe_accelerators = initialize_moe_accelerators(&runtime, attribution);
         let layer_count = bound.config.layer_count() as usize;
         let astro_expert_cache = RefCell::new(AstroExpertCache::new(layer_count));
+        let default_expert_bytes = expert_pager.complete_expert_payload_bytes().unwrap_or(0);
+        let largest_layer_bytes = expert_pager
+            .layer_plans()
+            .iter()
+            .filter_map(|plan| plan.complete_expert_payload_byte_count().ok())
+            .max()
+            .unwrap_or(0);
+        let memory_budget = MoeMemoryBudget::from_model_geometry(
+            0,
+            default_expert_bytes,
+            largest_layer_bytes,
+            4_096,
+            bound.config.hidden_size() as usize,
+            bound.config.experts_per_token() as usize,
+            bound.config.expert_intermediate_size() as usize,
+        );
         Ok(Self {
             runtime,
             config: bound.config,
             weights: bound.weights,
             vision_model: bound.vision_model,
             moe_mtp_head: None,
+            draft_vocabulary: None,
+            memory_budget,
             expert_pager,
             astro_expert_cache,
             astro_decoder_state_cache_layout: bound.astro_decoder_state_cache_layout,

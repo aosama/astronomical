@@ -17,6 +17,7 @@ pub mod forward;
 pub(crate) mod metal_kernels {
     include!(concat!(env!("OUT_DIR"), "/metal_kernels.rs"));
 }
+pub mod policy;
 pub mod rotation;
 pub mod serving;
 #[cfg(feature = "direct-mlx")]

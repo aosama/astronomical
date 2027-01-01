@@ -12,6 +12,9 @@ use mlx_bridge::{
 use model_primitives::PerformanceAttribution;
 use model_primitives::fused_norm_rope_gate::FusedNormRopeAndGateKernels;
 use model_primitives::gated_delta::gated_delta_boundary_checkpoints::qwen3_5_gated_delta_checkpoint_kernel;
+use model_primitives::gated_delta::gated_delta_chunkwise_nax::{
+    GatedDeltaChunkwiseNaxKernels, prove_gated_delta_chunkwise_nax_kernels,
+};
 use model_primitives::gated_delta::gated_delta_sequence::qwen3_5_gated_delta_kernel;
 use model_primitives::gated_delta::gated_delta_tree::{
     qwen3_5_gated_delta_fold_deltas_kernel, qwen3_5_gated_delta_tree_fused_commit_kernel,
@@ -46,6 +49,7 @@ pub struct HybridKernelState {
     pub fused_norm_rope_and_gate_kernels: Option<FusedNormRopeAndGateKernels>,
     pub gdn_sequence_kernel: Option<MlxMetalKernel>,
     pub gdn_checkpoint_kernel: Option<MlxMetalKernel>,
+    pub gdn_chunkwise_nax_kernels: Option<GatedDeltaChunkwiseNaxKernels>,
     pub gdn_decode_prework_kernel: Option<MlxMetalKernel>,
     pub gdn_tree_prework_kernel: Option<MlxMetalKernel>,
     pub gdn_tree_kernel: Option<MlxMetalKernel>,
@@ -54,6 +58,11 @@ pub struct HybridKernelState {
     pub gdn_tree_commit_mode: GatedDeltaTreeCommitMode,
     pub register_ordered_kernels: Option<RowBatchedMatmulKernels>,
     pub row_exact_tree_attention_kernels: Option<RowExactTreeAttentionKernels>,
+    pub prefill_layer_submission_interval: usize,
+    pub decode_layer_submission_interval: usize,
+    pub use_row_exact_tree_attention: bool,
+    pub use_register_ordered_projections_for_draft_tree: bool,
+    pub use_gpu_keyed_draft_verification_sampling: bool,
     pub query_norm_scale_weight: MlxArray,
     pub key_norm_scale_weight: MlxArray,
     pub inverse_linear_head_dim_scale: MlxArray,
@@ -124,6 +133,7 @@ impl HybridKernelState {
             fused_norm_rope_and_gate_kernels,
             gdn_sequence_kernel,
             gdn_checkpoint_kernel,
+            gdn_chunkwise_nax_kernels: None,
             gdn_decode_prework_kernel,
             gdn_tree_prework_kernel,
             gdn_tree_kernel: None,
@@ -132,6 +142,11 @@ impl HybridKernelState {
             gdn_tree_commit_mode: GatedDeltaTreeCommitMode::OverlappedFoldDeltas,
             register_ordered_kernels: None,
             row_exact_tree_attention_kernels: None,
+            prefill_layer_submission_interval: 0,
+            decode_layer_submission_interval: 0,
+            use_row_exact_tree_attention: true,
+            use_register_ordered_projections_for_draft_tree: true,
+            use_gpu_keyed_draft_verification_sampling: true,
             query_norm_scale_weight,
             key_norm_scale_weight,
             inverse_linear_head_dim_scale,
@@ -252,6 +267,78 @@ impl HybridKernelState {
             config.kv_head_count as u32,
         ) {
             self.row_exact_tree_attention_kernels = Some(RowExactTreeAttentionKernels::declare()?);
+        }
+        Ok(())
+    }
+
+    /// Declares and proves 3-stage chunkwise WY Gated DeltaNet prefill kernels
+    /// (`Metal4Nax` on M5+, falling back to `Metal3Simdgroup` on M1-M4).
+    pub fn enable_chunkwise_gdn_prefill(
+        &mut self,
+        runtime: &MlxRuntime,
+        config: HybridLayerConfig,
+    ) -> Result<bool, TextExecutionError> {
+        let Some(sequence_kernel) = self.gdn_sequence_kernel.as_ref() else {
+            return Ok(false);
+        };
+        let value_heads = config.linear_value_head_count;
+        if let Ok(mut nax_kernels) = GatedDeltaChunkwiseNaxKernels::declare()
+            && prove_gated_delta_chunkwise_nax_kernels(
+                runtime,
+                &nax_kernels,
+                sequence_kernel,
+                value_heads,
+            )
+            .unwrap_or(false)
+        {
+            nax_kernels.set_enabled(true);
+            self.gdn_chunkwise_nax_kernels = Some(nax_kernels);
+            return Ok(true);
+        }
+        if let Ok(mut simd_kernels) = GatedDeltaChunkwiseNaxKernels::declare_simdgroup()
+            && prove_gated_delta_chunkwise_nax_kernels(
+                runtime,
+                &simd_kernels,
+                sequence_kernel,
+                value_heads,
+            )
+            .unwrap_or(false)
+        {
+            simd_kernels.set_enabled(true);
+            self.gdn_chunkwise_nax_kernels = Some(simd_kernels);
+            return Ok(true);
+        }
+        self.gdn_chunkwise_nax_kernels = None;
+        Ok(false)
+    }
+
+    /// Applies a family's explicit [`crate::FamilyExecutionPolicy`] to this
+    /// kernel bundle for production serving.
+    pub fn apply_execution_policy(
+        &mut self,
+        runtime: &MlxRuntime,
+        config: HybridLayerConfig,
+        policy: crate::FamilyExecutionPolicy,
+        attribution: &mut PerformanceAttribution,
+    ) -> Result<(), TextExecutionError> {
+        self.prefill_layer_submission_interval = policy.prefill_layer_submission_interval;
+        self.decode_layer_submission_interval = policy.decode_layer_submission_interval;
+        self.use_row_exact_tree_attention = policy.use_row_exact_tree_attention;
+        self.use_register_ordered_projections_for_draft_tree =
+            policy.use_register_ordered_projections_for_draft_tree;
+        self.use_gpu_keyed_draft_verification_sampling =
+            policy.use_gpu_keyed_draft_verification_sampling;
+        if policy.use_gated_delta_chunkwise_nax_prefill {
+            let _ = self.enable_chunkwise_gdn_prefill(runtime, config)?;
+        }
+        if policy.use_row_exact_tree_attention
+            && is_hybrid_kernel_supported(
+                runtime,
+                kernel_capability_probes::ROW_BATCHED_MATMUL,
+                attribution,
+            )
+        {
+            let _ = self.enable_row_exact_tree_attention(config);
         }
         Ok(())
     }
