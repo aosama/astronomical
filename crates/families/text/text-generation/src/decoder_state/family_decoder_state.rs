@@ -107,3 +107,58 @@ pub trait FamilyDecoderState: Any {
 
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
+
+/// Forwards the four `astro_ssd_prompt_cache` persistence hooks and `Any`
+/// downcasts of `FamilyDecoderState` to a family state's own helpers.
+#[macro_export]
+macro_rules! impl_family_decoder_state_persistence {
+    (
+        sequence_tensors: |$seq_self:ident, $seq_rt:ident, $seq_start:ident, $seq_end:ident| $seq_body:expr,
+        boundary_tensors: |$bnd_self:ident, $bnd_rt:ident| $bnd_body:expr,
+        restore_sequence: |$rseq_self:ident, $rseq_rt:ident, $rseq_blocks:ident, $rseq_tokens:ident| $rseq_body:expr,
+        absorb_boundary: |$abnd_self:ident, $abnd_rt:ident, $abnd_tensors:ident| $abnd_body:expr $(,)?
+    ) => {
+        fn astro_ssd_prompt_cache_sequence_tensors(
+            &$seq_self,
+            $seq_rt: &runtime_integration::MlxRuntime,
+            $seq_start: usize,
+            $seq_end: usize,
+        ) -> Result<std::collections::HashMap<String, mlx_bridge::MlxArray>, runtime_integration::MlxRuntimeError>
+        {
+            $seq_body
+        }
+
+        fn astro_ssd_prompt_cache_boundary_tensors(
+            &$bnd_self,
+            $bnd_rt: &runtime_integration::MlxRuntime,
+        ) -> Result<std::collections::HashMap<String, mlx_bridge::MlxArray>, runtime_integration::MlxRuntimeError>
+        {
+            $bnd_body
+        }
+
+        fn restore_astro_ssd_prompt_cache_sequence(
+            &mut $rseq_self,
+            $rseq_rt: &runtime_integration::MlxRuntime,
+            $rseq_blocks: &[std::collections::HashMap<String, mlx_bridge::MlxArray>],
+            $rseq_tokens: usize,
+        ) -> Result<(), runtime_integration::MlxRuntimeError> {
+            $rseq_body
+        }
+
+        fn absorb_astro_ssd_prompt_cache_boundary(
+            &mut $abnd_self,
+            $abnd_rt: &runtime_integration::MlxRuntime,
+            $abnd_tensors: &std::collections::HashMap<String, mlx_bridge::MlxArray>,
+        ) -> Result<(), runtime_integration::MlxRuntimeError> {
+            $abnd_body
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    };
+}

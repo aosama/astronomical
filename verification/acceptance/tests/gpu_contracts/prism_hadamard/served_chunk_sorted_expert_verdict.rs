@@ -26,7 +26,9 @@ use model_serving::{Qwen3_5TextModel, RequestDecoderStateStack};
 use serial_test::serial;
 
 use super::prefill_chunk_breakdown::{chunk_token_ids, forward_prepared_chunk};
-use super::shared_core::{empty_shared_core_state, loaded_shared_core};
+use super::shared_core::{
+    empty_qwen3_5_state as empty_shared_core_state, loaded_qwen3_5_model as loaded_shared_core,
+};
 use super::support::{PREFILL_CHUNK_TOKENS, pack_directory};
 use crate::sorted_expert_fixtures::mismatched_values;
 

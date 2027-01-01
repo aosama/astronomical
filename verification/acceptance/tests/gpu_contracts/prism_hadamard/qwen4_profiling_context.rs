@@ -18,7 +18,7 @@ use model_serving::{
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use test_harness::test_run::TestRunContext;
 
-use super::shared_core::empty_shared_core_state;
+use super::shared_core::empty_qwen3_5_state as empty_shared_core_state;
 use super::support::{PREFILL_CHUNK_TOKENS, pack_directory, pack_tokenizer};
 
 const BYTES_PER_GIGABYTE: u64 = 1_073_741_824;

@@ -257,7 +257,6 @@ impl Qwen3_5Model {
                         bound_sources.expert_kernels.sorted_expert_matmul,
                         bound_sources.expert_kernels.sorted_expert_tiled,
                     ),
-                    bound_sources.signed_rotation_kernel,
                 );
                 accelerators.gated_delta_chunkwise_nax_kernels =
                     kernel_verdicts.gated_delta_chunkwise_nax_kernels;
@@ -320,10 +319,6 @@ struct BoundModelSources {
     expert_pager: Option<Qwen3_5ExpertPager>,
     astro_expert_cache: Option<RefCell<qwen3_5_text::AstroExpertCache>>,
     expert_kernels: ExpertCombinationKernels,
-    /// A folded ternary pack's one-launch signed rotation kernels, when this GPU
-    /// passed its probe; `None` for every other model.
-    signed_rotation_kernel:
-        Option<crate::qwen3_5_core::model_math::signed_rotation_kernel::SignedRotationKernels>,
 }
 
 /// The kernels, compiled graphs and invariant scales every forward reuses,
@@ -392,25 +387,18 @@ fn bind_model_sources(
         weights,
         vision_model,
         ane_prefill_sidecar,
-        folded_ternary_rotations,
         ..
     } = bound_language;
-    let signed_rotation_kernel = folded_signed_rotation_kernel(
-        runtime,
-        folded_ternary_rotations.as_deref(),
-        performance_attribution,
-    );
     let bound_sources = BoundModelSources {
         config,
         weights,
         vision_model,
         ane_prefill_sidecar,
         disk_embedding_rows,
-        dense_layer_streamer: with_folded_rotations(dense_layer_streamer, folded_ternary_rotations),
+        dense_layer_streamer,
         expert_pager,
         astro_expert_cache,
         expert_kernels,
-        signed_rotation_kernel,
     };
     Ok((bound_sources, ngram_table_shards))
 }
@@ -512,37 +500,6 @@ fn build_streaming_expert_budget(
         },
         astro_decoder_state_cache_layout,
     )
-}
-
-/// The streamer with a folded ternary pack's rotations attached, so the
-/// layers it reads from the SSD take them as the bound layers did.
-fn with_folded_rotations(
-    dense_layer_streamer: Option<Qwen3_5DenseLayerStreamer>,
-    folded_ternary_rotations: Option<
-        std::rc::Rc<
-            crate::qwen3_5_core::model_math::folded_ternary_weights::FoldedTernaryRotations,
-        >,
-    >,
-) -> Option<Qwen3_5DenseLayerStreamer> {
-    match (dense_layer_streamer, folded_ternary_rotations) {
-        (Some(mut dense_layer_streamer), Some(folded_ternary_rotations)) => {
-            dense_layer_streamer.attach_folded_ternary_rotations(folded_ternary_rotations);
-            Some(dense_layer_streamer)
-        }
-        (dense_layer_streamer, _) => dense_layer_streamer,
-    }
-}
-
-/// A folded ternary pack's one-launch signed rotation; `None` for every other
-/// model, or where this GPU's probe kept the composed route.
-fn folded_signed_rotation_kernel(
-    runtime: &MlxRuntime,
-    folded_ternary_rotations: Option<
-        &crate::qwen3_5_core::model_math::folded_ternary_weights::FoldedTernaryRotations,
-    >,
-    performance_attribution: &mut PerformanceAttribution,
-) -> Option<crate::qwen3_5_core::model_math::signed_rotation_kernel::SignedRotationKernels> {
-    folded_ternary_rotations?.signed_rotation_kernel(runtime, performance_attribution)
 }
 
 type PreparedDecoderStateAndRopeResources = (

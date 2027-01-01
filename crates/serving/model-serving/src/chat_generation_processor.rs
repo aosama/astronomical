@@ -24,6 +24,9 @@ type Inkling2RequestOutput =
 #[cfg(feature = "family-bonsai-ane")]
 type BonsaiAneRequestOutput =
     <::bonsai_ane::BonsaiAneGenerationProcessor as ModelGenerationProcessor>::RequestOutput;
+#[cfg(feature = "family-prism-ternary")]
+type PrismTernaryRequestOutput =
+    <::prism_ternary::Qwen3_5GenerationProcessor as ModelGenerationProcessor>::RequestOutput;
 
 /// A request ready for the engine, or why it was refused.
 type PreparedChatGeneration = Result<
@@ -35,9 +38,10 @@ type PreparedChatGeneration = Result<
 type TranslatedChatToken = Result<ModelGeneratedTokenTranslation, ModelGenerationOutputError>;
 
 pub enum ChatGenerationProcessor {
-    /// The Qwen 3.5 processor, which Prism Hadamard packs share.
     #[cfg(feature = "family-qwen35")]
     Qwen3_5(Box<Qwen3_5GenerationProcessor>),
+    #[cfg(feature = "family-prism-ternary")]
+    PrismTernary(Box<::prism_ternary::Qwen3_5GenerationProcessor>),
     #[cfg(feature = "family-inkling2")]
     Inkling2(Box<::inkling2::Inkling2GenerationProcessor>),
     #[cfg(feature = "family-bonsai-ane")]
@@ -49,6 +53,8 @@ pub enum ChatRequestOutput {
     /// Boxed: far larger than the other family's state.
     #[cfg(feature = "family-qwen35")]
     Qwen3_5(Box<Qwen3_5RequestOutput>),
+    #[cfg(feature = "family-prism-ternary")]
+    PrismTernary(Box<PrismTernaryRequestOutput>),
     #[cfg(feature = "family-inkling2")]
     Inkling2(Inkling2RequestOutput),
     #[cfg(feature = "family-bonsai-ane")]
@@ -63,6 +69,8 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
         match self {
             #[cfg(feature = "family-qwen35")]
             Self::Qwen3_5(processor) => processor.ready_event(),
+            #[cfg(feature = "family-prism-ternary")]
+            Self::PrismTernary(processor) => processor.ready_event(),
             #[cfg(feature = "family-inkling2")]
             Self::Inkling2(processor) => processor.ready_event(),
             #[cfg(feature = "family-bonsai-ane")]
@@ -76,6 +84,10 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
             Self::Qwen3_5(processor) => processor
                 .prepare_chat_generation(command)
                 .map(qwen3_5_prepared_generation),
+            #[cfg(feature = "family-prism-ternary")]
+            Self::PrismTernary(processor) => processor
+                .prepare_chat_generation(command)
+                .map(prism_ternary_prepared_generation),
             #[cfg(feature = "family-inkling2")]
             Self::Inkling2(processor) => processor
                 .prepare_chat_generation(command)
@@ -91,6 +103,8 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
         match self {
             #[cfg(feature = "family-qwen35")]
             Self::Qwen3_5(processor) => processor.is_end_of_sequence_token(generated_token_id),
+            #[cfg(feature = "family-prism-ternary")]
+            Self::PrismTernary(processor) => processor.is_end_of_sequence_token(generated_token_id),
             #[cfg(feature = "family-inkling2")]
             Self::Inkling2(processor) => processor.is_end_of_sequence_token(generated_token_id),
             #[cfg(feature = "family-bonsai-ane")]
@@ -109,6 +123,10 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
         match (self, request_output) {
             #[cfg(feature = "family-qwen35")]
             (Self::Qwen3_5(processor), ChatRequestOutput::Qwen3_5(request_output)) => {
+                processor.translate_generated_token(request_output, generated_token_id)
+            }
+            #[cfg(feature = "family-prism-ternary")]
+            (Self::PrismTernary(processor), ChatRequestOutput::PrismTernary(request_output)) => {
                 processor.translate_generated_token(request_output, generated_token_id)
             }
             #[cfg(feature = "family-inkling2")]
@@ -131,6 +149,10 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
         match (self, request_output) {
             #[cfg(feature = "family-qwen35")]
             (Self::Qwen3_5(processor), ChatRequestOutput::Qwen3_5(request_output)) => {
+                processor.finish_request_output(request_output)
+            }
+            #[cfg(feature = "family-prism-ternary")]
+            (Self::PrismTernary(processor), ChatRequestOutput::PrismTernary(request_output)) => {
                 processor.finish_request_output(request_output)
             }
             #[cfg(feature = "family-inkling2")]
@@ -173,6 +195,16 @@ fn bonsai_ane_prepared_generation(
     PreparedModelGeneration::new(
         prepared.inference_request,
         ChatRequestOutput::BonsaiAne(prepared.request_output),
+    )
+}
+
+#[cfg(feature = "family-prism-ternary")]
+fn prism_ternary_prepared_generation(
+    prepared: PreparedModelGeneration<TextInferenceRequest, PrismTernaryRequestOutput>,
+) -> PreparedModelGeneration<TextInferenceRequest, ChatRequestOutput> {
+    PreparedModelGeneration::new(
+        prepared.inference_request,
+        ChatRequestOutput::PrismTernary(Box::new(prepared.request_output)),
     )
 }
 

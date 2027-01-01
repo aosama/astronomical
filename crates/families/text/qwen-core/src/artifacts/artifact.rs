@@ -4,17 +4,16 @@ use std::path::Path;
 use thiserror::Error;
 
 use crate::TensorProfile;
-use crate::artifact_validation::{
+use artifact_validation::{
     ArtifactValidationError, RequiredFileProfile, TensorInventory, TensorSourceId,
-    ValidatedRequiredFile, ValidatedSafetensorsSource, model_id_from_directory,
-    validate_required_file, validate_required_files,
+    ValidatedRequiredFile, ValidatedSafetensorsSource, ensure_model_directory_exists,
+    model_id_from_directory, validate_required_file, validate_required_files,
 };
-pub(super) use prism_hadamard::artifacts::derive_revision_from_config_bytes;
+pub(super) use qwen_format::artifacts::derive_revision_from_config_bytes;
 
 use super::artifact_helpers::{
     captured_required_file_bytes, read_required_file_bytes, required_file,
 };
-use super::artifact_inventory;
 use super::optiq_metadata_validation::{
     register_optional_optiq_metadata, validate_optional_optiq_metadata,
 };
@@ -24,6 +23,7 @@ use super::vision_tensor_spec;
 use super::vision_validation;
 use super::{OptiQMetadataError, Qwen3_5Config, Qwen3_5ConfigError, Qwen3_5VisionConfig};
 use super::{Qwen3_5ArtifactError, Qwen3_5ShardIndex};
+use qwen_format::artifacts::{build_index_tensor_inventory, source_id_by_file_name};
 
 /// Validates the complete Qwen3.5 artifact before any native allocation.
 ///
@@ -52,21 +52,14 @@ impl Qwen3_5ArtifactValidator {
         max_output_tokens: u32,
     ) -> Result<ValidatedQwen3_5Artifact, Qwen3_5ArtifactValidationError> {
         let model_directory = model_directory.as_ref();
-        if !model_directory.is_dir() {
-            return Err(ArtifactValidationError::ModelDirectoryNotFound {
-                model_directory: model_directory.to_path_buf(),
-            }
-            .into());
-        }
+        ensure_model_directory_exists(model_directory)?;
 
         // An Expert Atlas model declares itself with its manifest and carries
         // no shard index; it validates against its own manifest and resident
         // weight bundle. The manifest's format is checked, not just its file
         // name: a stock checkpoint may ship an unrelated `manifest.json`.
-        // A folded ternary pack, likewise, declares its own model type and
-        // carries one weights file and a sign table instead of a shard index.
-        if super::folded_ternary_artifact::declares_layout_without_shard_index(model_directory) {
-            return Self::validate_artifact_without_shard_index(model_directory, max_output_tokens);
+        if expert_atlas::declares_atlas_manifest(model_directory) {
+            return Self::validate_atlas_artifact(model_directory, max_output_tokens);
         }
 
         let required_files = validated_core_required_files(model_directory)?;
@@ -96,8 +89,8 @@ impl Qwen3_5ArtifactValidator {
             &config,
             ane_vision_sidecar.is_some(),
         )?;
-        let tensor_inventory = artifact_inventory::build_index_tensor_inventory(&shard_index)?;
-        let source_id_by_file_name = artifact_inventory::source_id_by_file_name(&shard_index)?;
+        let tensor_inventory = build_index_tensor_inventory(&shard_index)?;
+        let source_id_by_file_name = source_id_by_file_name(&shard_index)?;
         let ValidatedSafetensorsSources {
             safetensors_sources,
             total_payload_bytes: safetensors_payload_bytes,
@@ -117,23 +110,24 @@ impl Qwen3_5ArtifactValidator {
         let model_id = model_id_from_directory(model_directory);
 
         Ok(ValidatedQwen3_5Artifact {
-            config,
-            vision_config,
-            required_files,
-            shard_index,
-            total_payload_bytes,
+            core: qwen_format::artifacts::ValidatedQwenArtifactCore {
+                config,
+                vision_config,
+                required_files,
+                shard_index,
+                tensor_inventory,
+                safetensors_sources,
+                source_id_by_file_name,
+                total_payload_bytes,
+                has_validated_vision_tower,
+                model_id,
+                revision,
+                max_output_tokens,
+            },
             has_separate_vision_sidecar,
-            has_validated_vision_tower,
             ane_vision_sidecar,
             ane_prefill_sidecar,
-            tensor_inventory,
-            safetensors_sources,
-            source_id_by_file_name,
-            model_id,
-            revision,
-            max_output_tokens,
             expert_atlas: None,
-            hadamard_contract: None,
         })
     }
 }

@@ -142,23 +142,18 @@ pub(in crate::model) struct ExpertCombinationKernels {
         Option<crate::sorted_expert_matmul::TiledExpertKernels>,
 }
 
-/// The model's optional accelerators with only the expert kernels and the
-/// signed rotation set.
+/// The model's optional accelerators with only the expert kernels set.
 pub(in crate::model) fn accelerators_with(
     sorted_expert_shared_combination_kernel: Option<MlxMetalKernel>,
     (sorted_expert_matmul_kernels, sorted_expert_tiled_kernels): (
         Option<crate::sorted_expert_matmul::SortedExpertMatmulKernels>,
         Option<crate::sorted_expert_matmul::TiledExpertKernels>,
     ),
-    signed_hadamard_rotation_kernel: Option<
-        crate::qwen3_5_core::model_math::signed_rotation_kernel::SignedRotationKernels,
-    >,
 ) -> crate::qwen3_5_core::model::base::Qwen3_5OptionalAccelerators {
     crate::qwen3_5_core::model::base::Qwen3_5OptionalAccelerators {
         sorted_expert_shared_combination_kernel,
         sorted_expert_matmul_kernels,
         sorted_expert_tiled_kernels,
-        signed_hadamard_rotation_kernel,
         ..Default::default()
     }
 }

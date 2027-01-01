@@ -394,7 +394,6 @@ impl Qwen3_5Model {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let layer_index = routed_layer_input.layer_index;
-        let selected_indices = routed_layer_input.selected_indices;
         let expert_capacity = routed_layer_input
             .expert_pager
             .layer_plan(layer_index)?
@@ -416,18 +415,15 @@ impl Qwen3_5Model {
                 &complete_expert_ids,
                 &prefetched_weights,
             )? {
-                performance_attribution.record_counter(
-                    PerformanceCounter::ExpertResidencyReadThroughSeatedCompletePayloadBytes,
+                crate::model::expert_paging::expert_reuse::record_read_through_seated_payload(
+                    performance_attribution,
+                    true,
                     prefetched_manifest.payload_byte_count,
                 );
             }
         }
-        self.defer_expert_demand(layer_index, expert_capacity, selected_indices);
-        performance_attribution.record_counter(
-            PerformanceCounter::RetainedRouteAssignmentMissCount,
-            u64::try_from(selected_indices.element_count()).unwrap_or(u64::MAX),
-        );
-        self.forward_moe_paged_with_performance_attribution(
+        self.run_complete_expert_layer_page(
+            layer_index,
             routed_layer_input,
             &prefetched_weights,
             &prefetched_manifest,

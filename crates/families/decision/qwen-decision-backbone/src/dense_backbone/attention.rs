@@ -193,27 +193,24 @@ fn attend_gate_and_project(
             active_values,
             attention_scale,
         )?
-    } else if query_token_count > 1 {
-        runtime.causal_scaled_dot_product_attention(
-            rotated_queries,
-            active_keys,
-            active_values,
-            attention_scale,
-        )?
     } else {
-        runtime.scaled_dot_product_attention(
+        text_generation::layers::full_attention_layer::scaled_dot_product_attention_by_query_length(
+            runtime,
             rotated_queries,
             active_keys,
             active_values,
             attention_scale,
+            query_token_count,
         )?
     };
-    let transposed = runtime.transpose_axes(&attended, &[0, 2, 1, 3])?;
-    let merged = runtime.reshape(&transposed, &[batch_size, query_token_count, output_width])?;
-    let gated = runtime.apply_compiled_attention_output_gate(
+    let gated = text_generation::layers::full_attention_layer::merge_and_gate_attention_output(
+        runtime,
         compiled_elementwise_graphs,
-        &merged,
+        &attended,
         output_gate,
+        batch_size,
+        query_token_count,
+        output_width,
     )?;
     project_with_optional_add_on(runtime, layer_additions, &gated, &weights.o_proj)
 }

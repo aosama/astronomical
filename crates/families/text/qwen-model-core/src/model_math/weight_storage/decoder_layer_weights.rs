@@ -40,7 +40,20 @@ pub struct QuantizedAffineView<'weights> {
     pub group_size: i32,
 }
 
-impl QuantizedAffineView<'_> {
+impl<'weights> QuantizedAffineView<'weights> {
+    #[must_use]
+    pub const fn as_slice(
+        &self,
+    ) -> model_primitives::affine_concatenation::QuantizedAffineSlice<'weights> {
+        model_primitives::affine_concatenation::QuantizedAffineSlice {
+            packed_weight: self.packed_weight,
+            scales: self.scales,
+            biases: self.biases,
+            group_size: self.group_size,
+            bits: self.bits,
+        }
+    }
+
     /// Applies transposed affine quantized matmul (`activations @ W^T`).
     pub fn quantized_matmul_transposed(
         &self,

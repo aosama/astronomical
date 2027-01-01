@@ -17,7 +17,6 @@ use super::artifact_helpers::{
     artifact_model_id, captured_required_file_bytes, parsed_index_source,
     push_optional_generation_config, required_file, shard_index_from_synthesized_document,
 };
-use super::artifact_inventory::{build_index_tensor_inventory, source_id_by_file_name};
 use super::optiq_metadata_validation::{
     register_optional_optiq_metadata, validate_optional_optiq_metadata,
 };
@@ -35,6 +34,7 @@ use crate::artifact_validation::{
 use crate::vision::vision_tensor_spec;
 use engine_core::expert_paging::SafetensorsHeader;
 use expert_atlas::{RESIDENT_BUNDLE_FILE_NAME, VISION_BUNDLE_FILE_NAME};
+use qwen_format::artifacts::{build_index_tensor_inventory, source_id_by_file_name};
 
 impl Qwen3_5ArtifactValidator {
     /// Validates an Expert Atlas model (see the module documentation).
@@ -64,29 +64,30 @@ impl Qwen3_5ArtifactValidator {
             vision_config.as_ref(),
         )?;
         Ok(ValidatedQwen3_5Artifact {
-            config,
-            vision_config,
-            required_files,
-            shard_index,
-            // Every weight byte counts, not just the resident bundle: memory
-            // budgeting compares this with the ceiling, and leaving the
-            // experts out would make a 35B model look small enough to hold.
-            total_payload_bytes: source_validation
-                .validated_total_payload_bytes
-                .checked_add(atlas_expert_payload_bytes(&expert_atlas)?)
-                .ok_or(ArtifactValidationError::TensorPayloadSizeOverflow)?,
+            core: qwen_format::artifacts::ValidatedQwenArtifactCore {
+                config,
+                vision_config,
+                required_files,
+                shard_index,
+                tensor_inventory: source_validation.tensor_inventory,
+                safetensors_sources: source_validation.safetensors_sources,
+                source_id_by_file_name: source_validation.source_id_by_file_name_map,
+                // Every weight byte counts, not just the resident bundle: memory
+                // budgeting compares this with the ceiling, and leaving the
+                // experts out would make a 35B model look small enough to hold.
+                total_payload_bytes: source_validation
+                    .validated_total_payload_bytes
+                    .checked_add(atlas_expert_payload_bytes(&expert_atlas)?)
+                    .ok_or(ArtifactValidationError::TensorPayloadSizeOverflow)?,
+                has_validated_vision_tower: source_validation.has_validated_vision_tower,
+                model_id: source_validation.model_id,
+                revision,
+                max_output_tokens,
+            },
             has_separate_vision_sidecar: source_validation.has_separate_vision_sidecar,
-            has_validated_vision_tower: source_validation.has_validated_vision_tower,
             ane_vision_sidecar: None,
             ane_prefill_sidecar: None,
-            tensor_inventory: source_validation.tensor_inventory,
-            safetensors_sources: source_validation.safetensors_sources,
-            source_id_by_file_name: source_validation.source_id_by_file_name_map,
-            model_id: source_validation.model_id,
-            revision,
-            max_output_tokens,
             expert_atlas: Some(expert_atlas),
-            hadamard_contract: None,
         })
     }
 }

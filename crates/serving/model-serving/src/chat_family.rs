@@ -8,7 +8,11 @@ use std::path::PathBuf;
 
 use ipc_protocol::WorkerAutoregressiveModelConfiguration;
 
-#[cfg(any(feature = "family-inkling2", feature = "family-bonsai-ane"))]
+#[cfg(any(
+    feature = "family-inkling2",
+    feature = "family-bonsai-ane",
+    feature = "family-prism-ternary"
+))]
 use crate::boxed_chat_engine;
 use crate::chat_generation_processor::ChatGenerationProcessor;
 use crate::{ChatFamilySettings, EnginePlacement, ModelFamilyInferenceEngine};
@@ -40,7 +44,7 @@ pub trait ChatFamilyConstruction {
     ) -> Result<ChatRuntimeParts, String>;
 }
 
-/// The Qwen 3.5 chat family. Prism Hadamard packs use this same startup.
+/// The Qwen 3.5 chat family.
 #[cfg(feature = "family-qwen35")]
 pub struct Qwen3_5ChatFamily;
 
@@ -206,5 +210,67 @@ fn bonsai_ane_runtime_parts(startup: ::bonsai_ane::BonsaiAneChatStartup) -> Chat
 
 #[cfg(feature = "family-bonsai-ane")]
 fn bonsai_ane_failure_reason(startup_error: ::bonsai_ane::BonsaiAneStartupError) -> String {
+    startup_error.to_string()
+}
+
+/// The isolated PrismML Hadamard-rotated 2-bit group-128 folded ternary chat
+/// family (`prism_hadamard_qwen35`).
+#[cfg(feature = "family-prism-ternary")]
+pub struct PrismTernaryChatFamily;
+
+#[cfg(feature = "family-prism-ternary")]
+impl ChatFamilyConstruction for PrismTernaryChatFamily {
+    const INITIALIZATION_TASK_FAILURE: &'static str = "Prism ternary initialization task failed";
+
+    fn build_chat_runtime(
+        chat_family_settings: ChatFamilySettings,
+        model_directory_path: PathBuf,
+        model_configuration: WorkerAutoregressiveModelConfiguration,
+    ) -> Result<ChatRuntimeParts, String> {
+        let ChatFamilySettings {
+            effective_mlx_memory_ceiling_bytes,
+            mlx_buffer_cache_limit_bytes,
+            astro_ssd_prompt_cache_config,
+            astro_ssd_prompt_cache_enabled,
+            neural_engine_program_directory: _,
+            performance_attribution_enabled,
+            decode_astro_expert_cache_policy: _,
+            performance_attribution_log_path: _,
+            requested_parallel_slots: _,
+        } = chat_family_settings;
+        ::prism_ternary::start_prism_ternary_chat(::prism_ternary::PrismTernaryChatStart {
+            model_directory: model_directory_path,
+            model_id: model_configuration.model_id,
+            active_memory_limit_bytes: effective_mlx_memory_ceiling_bytes,
+            mlx_buffer_cache_limit_bytes,
+            maximum_context_tokens: model_configuration.maximum_context_tokens,
+            maximum_output_tokens: model_configuration.maximum_output_tokens,
+            chunking: model_configuration.chunking,
+            performance_attribution_enabled,
+            astro_ssd_prompt_cache: astro_ssd_prompt_cache_enabled
+                .then_some(astro_ssd_prompt_cache_config),
+        })
+        .map(prism_ternary_runtime_parts)
+        .map_err(prism_ternary_failure_reason)
+    }
+}
+
+#[cfg(feature = "family-prism-ternary")]
+fn prism_ternary_runtime_parts(
+    startup: ::prism_ternary::PrismTernaryChatStartup,
+) -> ChatRuntimeParts {
+    ChatRuntimeParts {
+        generation_processor: ChatGenerationProcessor::PrismTernary(Box::new(
+            startup.generation_processor,
+        )),
+        inference_engine: boxed_chat_engine(startup.inference_engine),
+        engine_placement: EnginePlacement::CompleteResidencyFits,
+    }
+}
+
+#[cfg(feature = "family-prism-ternary")]
+fn prism_ternary_failure_reason(
+    startup_error: ::prism_ternary::PrismTernaryStartupError,
+) -> String {
     startup_error.to_string()
 }

@@ -1,6 +1,5 @@
 mod artifact;
 mod artifact_helpers;
-mod artifact_inventory;
 #[cfg(test)]
 mod artifact_public_reason_tests;
 pub mod atlas_artifact;
@@ -8,7 +7,6 @@ pub mod atlas_expert_layer_plans;
 pub mod dense_mtp_head_sidecar;
 #[cfg(any(test, feature = "test-support"))]
 pub mod dense_mtp_head_test_support;
-mod folded_ternary_artifact;
 mod memory_geometry_measurements;
 pub mod moe_mtp_head_tensor_spec;
 mod optiq_metadata_validation;
@@ -52,7 +50,8 @@ pub use qwen_format::artifacts::qwen3_5_resident_language_tensor_profiles;
 #[cfg(any(test, feature = "test-support"))]
 pub use qwen_format::artifacts::shard_index_test_support;
 pub use qwen_format::artifacts::{
-    MAXIMUM_INDEX_BYTES, Qwen3_5ArtifactError, Qwen3_5ShardIndex, dense_tensor_spec,
-    qwen3_5_language_tensor_profiles, qwen4_exp_tensor_spec, tensor_spec,
+    MAXIMUM_INDEX_BYTES, Qwen3_5ArtifactError, Qwen3_5ShardIndex, build_index_tensor_inventory,
+    dense_tensor_spec, qwen3_5_language_tensor_profiles, qwen4_exp_tensor_spec,
+    source_id_by_file_name, tensor_spec,
 };
 pub use validated_artifact::ValidatedQwen3_5Artifact;

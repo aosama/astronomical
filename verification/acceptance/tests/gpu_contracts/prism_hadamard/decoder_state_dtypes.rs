@@ -34,7 +34,7 @@ fn should_save_attention_state_in_the_precision_the_forward_produces() {
         .expect("the shared core reads the prompt");
 
     let expected_dtype_by_tensor_name = shared_core
-        .astro_decoder_state_cache_layout()
+        .astro_decoder_state_cache_layout
         .sequence_tensor_layouts()
         .into_iter()
         .map(|persisted_tensor_layout| {

@@ -46,6 +46,7 @@ dependencies = [
  "memory-policy",
  "safetensors",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tracing",
@@ -100,6 +101,7 @@ dependencies = [
  "model-serving",
  "native-build",
  "ngram-database-contract",
+ "prism-ternary",
  "qwen35",
  "qwen4-ngram-compiler",
  "qwen4-ngram-store",
@@ -1780,6 +1782,7 @@ dependencies = [
  "modernbert",
  "ngram-database-contract",
  "phonon",
+ "prism-ternary",
  "qwen-image-21",
  "qwen35",
  "qwen4-ngram-compiler",
@@ -2078,6 +2081,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-ternary"
+version = "0.2.184"
+dependencies = [
+ "artifact-validation",
+ "chat-protocol",
+ "engine-core",
+ "ipc-protocol",
+ "memory-policy",
+ "metal-kernel-declarations",
+ "mlx-bridge",
+ "model-primitives",
+ "prism-hadamard",
+ "qwen-format",
+ "runtime-integration",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+ "test-harness",
+ "text-generation",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2122,7 +2150,6 @@ dependencies = [
  "memory-policy",
  "mlx-bridge",
  "model-primitives",
- "prism-hadamard",
  "qwen-core",
  "qwen-model-core",
  "qwen4-flash-next",
@@ -2154,7 +2181,6 @@ dependencies = [
  "mlx-bridge",
  "model-discovery",
  "model-primitives",
- "prism-hadamard",
  "qwen-format",
  "qwen4-ngram-store",
  "runtime-integration",
@@ -2259,7 +2285,6 @@ dependencies = [
  "model-primitives",
  "neural-engine",
  "neural-engine-runtime",
- "prism-hadamard",
  "qwen-core",
  "runtime-integration",
  "serde_json",
@@ -2283,7 +2308,6 @@ dependencies = [
  "memory-policy",
  "mlx-bridge",
  "model-primitives",
- "prism-hadamard",
  "qwen-backbone",
  "qwen-core",
  "qwen-model-core",

@@ -27,11 +27,8 @@ mod key_positions;
 mod persistence;
 mod slot_memory;
 
-use std::any::Any;
-use std::collections::HashMap;
-
 use mlx_bridge::MlxArray;
-use runtime_integration::{MlxRuntime, MlxRuntimeError};
+use runtime_integration::MlxRuntimeError;
 use text_generation::RequestDecoderStateStack;
 use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
 
@@ -115,53 +112,25 @@ impl FamilyDecoderState for Inkling2RequestMemory {
         }))
     }
 
-    fn astro_ssd_prompt_cache_sequence_tensors(
-        &self,
-        runtime: &MlxRuntime,
-        block_start_tokens: usize,
-        block_end_tokens: usize,
-    ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
-        self.sequence_tensors(
-            runtime,
-            token_position(block_start_tokens)?..token_position(block_end_tokens)?,
-        )
-    }
-
-    fn astro_ssd_prompt_cache_boundary_tensors(
-        &self,
-        runtime: &MlxRuntime,
-    ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
-        self.boundary_tensors(runtime)
-    }
-
-    fn restore_astro_ssd_prompt_cache_sequence(
-        &mut self,
-        runtime: &MlxRuntime,
-        sequence_blocks: &[HashMap<String, MlxArray>],
-        restored_token_count: usize,
-    ) -> Result<(), MlxRuntimeError> {
-        self.restore_sequence(
-            runtime,
-            sequence_blocks,
-            token_position(restored_token_count)?,
-        )
-    }
-
-    fn absorb_astro_ssd_prompt_cache_boundary(
-        &mut self,
-        runtime: &MlxRuntime,
-        boundary_tensors: &HashMap<String, MlxArray>,
-    ) -> Result<(), MlxRuntimeError> {
-        self.absorb_boundary(runtime, boundary_tensors)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
+    text_generation::impl_family_decoder_state_persistence!(
+        sequence_tensors: |self, runtime, block_start_tokens, block_end_tokens| {
+            self.sequence_tensors(
+                runtime,
+                token_position(block_start_tokens)?..token_position(block_end_tokens)?,
+            )
+        },
+        boundary_tensors: |self, runtime| self.boundary_tensors(runtime),
+        restore_sequence: |self, runtime, sequence_blocks, restored_token_count| {
+            self.restore_sequence(
+                runtime,
+                sequence_blocks,
+                token_position(restored_token_count)?,
+            )
+        },
+        absorb_boundary: |self, runtime, boundary_tensors| {
+            self.absorb_boundary(runtime, boundary_tensors)
+        },
+    );
 }
 
 /// A token count as MLX indexes it.

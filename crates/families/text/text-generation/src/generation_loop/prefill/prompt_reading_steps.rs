@@ -21,16 +21,10 @@ use crate::astro_ssd_prompt_cache_capture::{
     capture_astro_ssd_prompt_cache_partial_tail_block,
 };
 use crate::decoder_state::RequestDecoderStateStack;
-use crate::engine_errors::{
-    fatal_engine_error, fatal_runtime_error, mlx_active_memory_bytes_exceed_u64_range_error,
-    mlx_buffer_cache_bytes_exceed_u64_range_error, mlx_peak_memory_bytes_exceed_u64_range_error,
-};
+use crate::engine_errors::{fatal_engine_error, mlx_active_memory_bytes_exceed_u64_range_error};
 use crate::engine_request::TextEngineRequest;
 use crate::memory::telemetry::MlxMemoryTelemetry;
-use crate::{
-    AstroSsdPromptCacheBoundaryCheckpoint, GeneratedToken, InferenceEngineError,
-    PerformanceOperation,
-};
+use crate::{AstroSsdPromptCacheBoundaryCheckpoint, GeneratedToken, InferenceEngineError};
 use engine_core::astro_ssd_prompt_cache::{
     ResolvedPrefillChunkSpan, resolve_prompt_prefill_chunk_span,
 };
@@ -206,19 +200,16 @@ where
     let model = engine.execution_core().loaded_model()?;
     let memory_snapshot_before_cleanup = model.memory_snapshot_for_telemetry().ok();
     let cleanup_started_at = Instant::now();
-    active_request
-        .performance_attribution
-        .measure_operation(
-            PerformanceOperation::MlxBufferCacheCleanup,
-            |_performance_attribution| {
-                model
-                    .runtime()
-                    .synchronize_gpu_stream_and_reclaim_mlx_buffer_cache_above_threshold(
-                        MLX_BUFFER_CACHE_RECLAIM_THRESHOLD_BYTES,
-                    )
-            },
-        )
-        .map_err(fatal_runtime_error)?;
+    crate::astro_ssd_prompt_cache_capture::measure_mlx_buffer_cache_cleanup(
+        active_request,
+        || {
+            model
+                .runtime()
+                .synchronize_gpu_stream_and_reclaim_mlx_buffer_cache_above_threshold(
+                    MLX_BUFFER_CACHE_RECLAIM_THRESHOLD_BYTES,
+                )
+        },
+    )?;
     let memory_snapshot_after_cleanup = model.memory_snapshot_for_telemetry().ok();
     tracing::info!(
         request_id = request_id.value(),
@@ -278,6 +269,35 @@ where
         prefill_chunk_elapsed_millis,
         "completed synchronous prompt-processing chunk"
     );
+    prefill_progress_event(
+        model,
+        active_request,
+        mlx_memory_snapshot,
+        prefill_token_count as u32,
+        prefill_chunk_elapsed_millis,
+        stretch_timing.forward_chunk_elapsed_millis,
+        u32::try_from(prefill_token_count).map_err(|_| {
+            fatal_engine_error("completed_prefill_chunk_tokens exceeds the u32 range")
+        })?,
+        neural_engine_chunk,
+        None,
+    )
+}
+
+/// Builds a `GeneratedToken::PrefillProgress` event with consistent memory
+/// telemetry, residency claim, and `astro_ssd_prompt_cache` diagnostics.
+#[allow(clippy::too_many_arguments)]
+pub fn prefill_progress_event<Model: TextModel, RequestExtension>(
+    model: &Model,
+    active_request: &TextEngineRequest<RequestExtension>,
+    mlx_memory_snapshot: Option<MlxMemorySnapshot>,
+    processed_token_count: u32,
+    elapsed_millis: u64,
+    forward_prefill_chunk_elapsed_millis: u64,
+    completed_prefill_chunk_tokens: u32,
+    neural_engine_chunk: Option<NeuralEngineChunkReport>,
+    prompt_layer_progress: Option<ipc_protocol::WorkerPromptLayerProgress>,
+) -> Result<GeneratedToken, InferenceEngineError> {
     let mlx_memory_telemetry = match mlx_memory_snapshot {
         Some(mlx_memory_snapshot) => Some(prefill_mlx_memory_telemetry_from_snapshot(
             model,
@@ -290,12 +310,10 @@ where
         .as_ref()
         .and_then(|telemetry| telemetry.expert_residency_telemetry());
     Ok(GeneratedToken::PrefillProgress {
-        processed_token_count: prefill_token_count as u32,
-        elapsed_millis: prefill_chunk_elapsed_millis,
-        forward_prefill_chunk_elapsed_millis: stretch_timing.forward_chunk_elapsed_millis,
-        completed_prefill_chunk_tokens: u32::try_from(prefill_token_count).map_err(|_| {
-            fatal_engine_error("completed_prefill_chunk_tokens exceeds the u32 range")
-        })?,
+        processed_token_count,
+        elapsed_millis,
+        forward_prefill_chunk_elapsed_millis,
+        completed_prefill_chunk_tokens,
         mlx_memory_telemetry,
         expert_residency_telemetry,
         expert_memory_mode: Some(model.observed_expert_memory_mode()),
@@ -304,7 +322,7 @@ where
             .astro_ssd_prompt_cache_diagnostics
             .clone(),
         neural_engine_chunk,
-        prompt_layer_progress: None,
+        prompt_layer_progress,
     })
 }
 
@@ -319,28 +337,11 @@ pub fn prefill_mlx_memory_telemetry_from_snapshot<Model: TextModel>(
         .map_err(mlx_active_memory_bytes_exceed_u64_range_error)?;
     let active_memory_breakdown =
         model.active_memory_breakdown(request_decoder_state, 0, active_memory_bytes, 0);
-    let mlx_buffer_cache_bytes = u64::try_from(mlx_memory_snapshot.mlx_buffer_cache_bytes())
-        .map_err(mlx_buffer_cache_bytes_exceed_u64_range_error)?;
-    let peak_memory_bytes = u64::try_from(mlx_memory_snapshot.peak_memory_bytes())
-        .map_err(mlx_peak_memory_bytes_exceed_u64_range_error)?;
-    Ok(MlxMemoryTelemetry::new(
-        active_memory_bytes,
-        mlx_buffer_cache_bytes,
-        peak_memory_bytes,
+    crate::generation_loop::lifecycle::generation_finalization_steps::in_flight_mlx_memory_telemetry(
+        model,
+        &mlx_memory_snapshot,
         active_memory_breakdown,
     )
-    // The claim derives from the breakdown of this exact reading so the
-    // progress pair cannot straddle a change of expert memory mode (issue #337).
-    .with_expert_residency_telemetry(
-        model.expert_residency_telemetry_for_breakdown(&active_memory_breakdown),
-    )
-    // Issue #510: the prompt progress sample carries the same utilization
-    // split, composed from the memory governor's accounts.
-    .with_memory_ceiling_utilization(
-        model
-            .memory_ceiling_utilization_for_breakdown(active_memory_bytes, active_memory_breakdown),
-    )
-    .with_memory_ledger_reading(model.latest_memory_ledger_reading()))
 }
 
 #[cfg(test)]

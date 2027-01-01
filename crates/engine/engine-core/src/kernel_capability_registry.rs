@@ -258,6 +258,40 @@ static FORCED_WORKER_VERDICTS_FOR_TESTS: OnceLock<WorkerKernelCapabilities> = On
 #[cfg(feature = "direct-mlx")]
 static WORKER_PROCESS_KERNEL_CAPABILITIES: OnceLock<WorkerKernelCapabilities> = OnceLock::new();
 
+#[cfg(feature = "direct-mlx")]
+static FAMILY_SUPPLEMENTAL_VERDICTS: OnceLock<
+    std::sync::Mutex<HashMap<CustomMetalKernelFamily, CustomKernelVerdict>>,
+> = OnceLock::new();
+
+/// Checks and caches one family-owned custom Metal kernel probe independently
+/// of the shared once-per-process worker verdict table so hot-swapping between
+/// isolated families never masks a family's kernel behind an earlier family's
+/// probe run.
+#[cfg(feature = "direct-mlx")]
+pub fn is_family_custom_kernel_supported(
+    probe: &dyn CustomMetalKernelProbe,
+    performance_attribution: &mut PerformanceAttribution,
+) -> bool {
+    let family = probe.family();
+    if let Some(forced_verdicts) = FORCED_WORKER_VERDICTS_FOR_TESTS.get() {
+        return forced_verdicts.is_custom_kernel_supported(family);
+    }
+    if let Some(worker_verdicts) = WORKER_PROCESS_KERNEL_CAPABILITIES.get() {
+        let verdict = worker_verdicts.verdict(family);
+        if verdict != CustomKernelVerdict::Unsupported(KernelUnsupportedReason::Unprobed) {
+            return verdict == CustomKernelVerdict::Supported;
+        }
+    }
+    let cache = FAMILY_SUPPLEMENTAL_VERDICTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Some(cached) = cache.lock().unwrap().get(&family).cloned() {
+        return cached == CustomKernelVerdict::Supported;
+    }
+    let fresh = WorkerKernelCapabilities::probe_custom_kernels(&[probe], performance_attribution);
+    let verdict = fresh.verdict(family);
+    cache.lock().unwrap().insert(family, verdict.clone());
+    verdict == CustomKernelVerdict::Supported
+}
+
 /// The verdicts this worker process already holds, without probing: `None`
 /// until a model load has probed. For reporting what the probes decided.
 #[cfg(feature = "direct-mlx")]

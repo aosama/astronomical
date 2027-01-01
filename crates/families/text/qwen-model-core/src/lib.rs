@@ -24,7 +24,6 @@ pub mod shared_execution;
 
 #[cfg(feature = "direct-mlx")]
 pub(crate) use ::artifact_validation;
-pub use ::prism_hadamard as prism_hadamard_qwen35;
 #[cfg(feature = "direct-mlx")]
 use artifact_validation::*;
 #[cfg(feature = "direct-mlx")]

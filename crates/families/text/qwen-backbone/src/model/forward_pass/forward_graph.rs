@@ -83,23 +83,27 @@ impl Qwen3_5Model {
     /// Qwen4 / Flash-Next's n-gram shard reads asynchronously before Layer 0
     /// builds or executes so Layer 1's NVMe I/O overlaps with Layer 0 on
     /// decode, speculative verification, and chunked prefill.
+    pub(in crate::model) fn ready_ngram_table_for_prefetch(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::qwen4_exp::ngram_table::NgramTable>> {
+        let architecture = self.config.qwen4_exp_architecture()?;
+        let ngram_table =
+            crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::ngram_table(&self.base)?;
+        self.sync_ngram_macos_file_cache_policy();
+        if architecture.ngram_layer_index == 0 {
+            return None;
+        }
+        Some(ngram_table)
+    }
+
     fn issue_forward_ngram_prefetch(
         &self,
         token_count: i32,
         request_decoder_state: &mut RequestDecoderStateStack,
     ) {
-        let Some(architecture) = self.config.qwen4_exp_architecture() else {
+        let Some(ngram_table) = self.ready_ngram_table_for_prefetch() else {
             return;
         };
-        let Some(ngram_table) =
-            crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::ngram_table(&self.base)
-        else {
-            return;
-        };
-        self.sync_ngram_macos_file_cache_policy();
-        if architecture.ngram_layer_index == 0 {
-            return;
-        }
         let Ok(expected_token_count) = usize::try_from(token_count) else {
             return;
         };

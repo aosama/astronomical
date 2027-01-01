@@ -5,7 +5,7 @@
 //! (issue #2595). Reads file
 //! headers only; no weight is loaded.
 
-use model_serving::Qwen3_5ArtifactValidator;
+use prism_ternary::PrismTernaryArtifactValidator;
 
 use super::support::pack_directory;
 
@@ -14,13 +14,11 @@ const MAXIMUM_OUTPUT_TOKENS: u32 = 4_096;
 #[test]
 #[ignore = "reads an installed folded ternary pack; run through cargo test-prism-hadamard-direct with model_directory configured"]
 fn should_validate_a_folded_ternary_pack_as_a_shared_core_artifact() {
-    let validated_artifact = Qwen3_5ArtifactValidator::new()
+    let validated_artifact = PrismTernaryArtifactValidator::new()
         .validate(pack_directory(), MAXIMUM_OUTPUT_TOKENS)
-        .expect("the shared core validates the folded pack");
+        .expect("prism-ternary validates the folded pack");
 
-    let hadamard_contract = validated_artifact
-        .hadamard_contract()
-        .expect("the folded pack carries its rotation contract");
+    let hadamard_contract = validated_artifact.hadamard_contract();
     let config = validated_artifact.config();
     assert_eq!(config.layer_count(), declared_layer_count());
     assert!(hadamard_contract.is_inverse("language_model.model.embed_tokens.weight"));

@@ -41,26 +41,6 @@ pub struct Qwen3_5DraftTreeVerification {
     context_offset: i32,
 }
 
-impl TreeLayerRows {
-    /// Appends every array retained for post-verification commit so a streamed
-    /// dense layer's async submission evaluates them before its reusable weight
-    /// slot is overwritten by a later layer.
-    pub fn append_evaluation_arrays<'rows>(&'rows self, arrays: &mut Vec<&'rows MlxArray>) {
-        match self {
-            Self::LinearAttention {
-                mixed_queries_keys_values,
-                keys,
-                decays,
-                deltas,
-            } => arrays.extend([mixed_queries_keys_values, keys, decays, deltas]),
-            Self::FullAttention {
-                rotated_keys,
-                transposed_values,
-            } => arrays.extend([rotated_keys, transposed_values]),
-        }
-    }
-}
-
 /// What one layer's step over the tree's rows is given.
 pub struct TreeLayerStep<'pass> {
     /// `[1, rows, hidden]`: the rows as the layer before left them.

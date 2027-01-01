@@ -25,7 +25,7 @@ impl Qwen3_5ModelBase {
         attention_head_dimension: i32,
         attention_projection_head_dimension: i32,
     ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
-        // Share one signed Hadamard rotation (and fused group sums when
+        // Share one `ProjectionInput` (with memoized group sums when
         // register-ordered) across Q, K, and V since all three read the same
         // normalized input tensor.
         let shared_input = self.shared_projection_source(hidden_states);

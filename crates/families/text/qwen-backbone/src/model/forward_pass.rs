@@ -13,8 +13,6 @@ pub(in crate::model) mod forward;
 #[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod forward_attribution;
 #[cfg(feature = "direct-mlx")]
-pub(in crate::model) mod forward_attribution_generation;
-#[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod forward_graph;
 #[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod forward_layer_weights;

@@ -180,8 +180,9 @@ impl Qwen3_5Model {
             &manifest,
             &weights,
         ) {
-            performance_attribution.record_counter(
-                PerformanceCounter::ExpertResidencyReadThroughSeatedCompletePayloadBytes,
+            crate::model::expert_paging::expert_reuse::record_read_through_seated_payload(
+                performance_attribution,
+                true,
                 manifest.payload_byte_count,
             );
         }
@@ -292,7 +293,6 @@ impl Qwen3_5Model {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
         let layer_index = routed_layer_input.layer_index;
-        let selected_indices = routed_layer_input.selected_indices;
         let held_prompt_expert_layer = self.prompt_expert_pages_in_hand.held_layer.borrow();
         let Some(held_layer) = held_prompt_expert_layer
             .as_ref()
@@ -300,13 +300,8 @@ impl Qwen3_5Model {
         else {
             return Ok(None);
         };
-        let expert_capacity = held_layer.manifest.expert_ids.len();
-        self.defer_expert_demand(layer_index, expert_capacity, selected_indices);
-        performance_attribution.record_counter(
-            PerformanceCounter::RetainedRouteAssignmentMissCount,
-            u64::try_from(selected_indices.element_count()).unwrap_or(u64::MAX),
-        );
-        self.forward_moe_paged_with_performance_attribution(
+        self.run_complete_expert_layer_page(
+            layer_index,
             routed_layer_input,
             &held_layer.weights,
             &held_layer.manifest,
@@ -314,6 +309,31 @@ impl Qwen3_5Model {
             performance_attribution,
         )
         .map(Some)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::model) fn run_complete_expert_layer_page(
+        &self,
+        layer_index: usize,
+        routed_layer_input: &RoutedLayerInput<'_>,
+        weights: &Qwen3_5PagedExpertWeights,
+        manifest: &QuantizedExpertPageManifest,
+        expert_ids: &[usize],
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let selected_indices = routed_layer_input.selected_indices;
+        self.defer_expert_demand(layer_index, manifest.expert_ids.len(), selected_indices);
+        performance_attribution.record_counter(
+            PerformanceCounter::RetainedRouteAssignmentMissCount,
+            u64::try_from(selected_indices.element_count()).unwrap_or(u64::MAX),
+        );
+        self.forward_moe_paged_with_performance_attribution(
+            routed_layer_input,
+            weights,
+            manifest,
+            expert_ids,
+            performance_attribution,
+        )
     }
 }
 

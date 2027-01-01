@@ -123,20 +123,12 @@ const fn should_take_tiled_routed_experts(assignment_count: usize, expert_count:
 /// (`TILED_WEIGHT_BITS`); `None` for any other packing, which keeps MLX's
 /// route. Whether this GPU proved that width is the kernels' own refusal.
 fn tiled_expert_stack_of(affine_weights: &Qwen3_5AffineWeights) -> Option<ExpertStack<'_>> {
-    match affine_weights {
-        Qwen3_5AffineWeights::Quantized {
-            packed_weight,
-            quantization_scales,
-            quantization_biases,
-            quantization_bits,
-            quantization_group_size: 64,
-        } if TILED_WEIGHT_BITS.contains(quantization_bits) => Some(ExpertStack {
-            packed_weight,
-            scales: quantization_scales,
-            biases: quantization_biases,
-        }),
-        _ => None,
-    }
+    let view = affine_weights.as_quantized()?;
+    (view.group_size == 64 && TILED_WEIGHT_BITS.contains(&view.bits)).then_some(ExpertStack {
+        packed_weight: view.packed_weight,
+        scales: view.scales,
+        biases: view.biases,
+    })
 }
 
 fn tiled_kernel_error(projection_error: SortedExpertProjectionError) -> TextExecutionError {

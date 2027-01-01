@@ -5,9 +5,9 @@ use runtime_integration::MlxRuntime;
 
 use super::{
     CustomMetalKernelProbe, WorkerKernelCapabilities, gated_delta_probes, gdn_tree_prework_probe,
-    prism_hadamard_probes, quantized_kv_attention_probe, row_batched_matmul_probe,
-    sorted_expert_matmul_probe, sorted_expert_shared_combination_probe,
-    sorted_expert_tiled_matmul_probe, sorted_expert_weighted_sum_probe,
+    quantized_kv_attention_probe, row_batched_matmul_probe, sorted_expert_matmul_probe,
+    sorted_expert_shared_combination_probe, sorted_expert_tiled_matmul_probe,
+    sorted_expert_weighted_sum_probe,
 };
 use crate::performance_attribution::PerformanceAttribution;
 
@@ -32,7 +32,6 @@ fn qwen3_5_family_probes(runtime: &MlxRuntime) -> Vec<Box<dyn CustomMetalKernelP
     ));
     family_probes.extend(gated_delta_probes::capability_probes(runtime));
     family_probes.extend(gdn_tree_prework_probe::capability_probes(runtime));
-    family_probes.extend(prism_hadamard_probes::capability_probes(runtime));
     family_probes.extend(quantized_kv_attention_probe::capability_probes(runtime));
     family_probes.extend(row_batched_matmul_probe::capability_probes(runtime));
     family_probes.extend(sorted_expert_matmul_probe::capability_probes(runtime));

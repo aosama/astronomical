@@ -10,7 +10,7 @@ use crate::expert_streaming::AstroExpertCache;
 use crate::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use crate::model::Qwen3_5Model;
 use crate::{
-    PerformanceAttribution, PerformanceCounter, should_commit_mandatory_routed_page,
+    PerformanceAttribution, should_commit_mandatory_routed_page,
     should_commit_multi_token_union_as_complete_layer, should_seed_partial_layer_on_prefill_read,
 };
 use engine_core::expert_paging::QuantizedExpertPageManifest;
@@ -64,12 +64,11 @@ impl Qwen3_5Model {
                 streamed_payload_bytes = streamed_manifest.payload_byte_count,
                 "multi-token union offered to retained ownership",
             );
-            if seated {
-                performance_attribution.record_counter(
-                    PerformanceCounter::ExpertResidencyReadThroughSeatedCompletePayloadBytes,
-                    streamed_manifest.payload_byte_count,
-                );
-            }
+            super::expert_reuse::record_read_through_seated_payload(
+                performance_attribution,
+                seated,
+                streamed_manifest.payload_byte_count,
+            );
         } else if should_seed_partial_layer_on_prefill_read(
             route_token_count,
             production_default_paging,

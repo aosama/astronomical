@@ -6,13 +6,10 @@
 //! `Qwen3_5AffineWeights`, which expert stacks share: code that only ever
 //! sees expert stacks never has to know a converted weight exists.
 
-use std::rc::Rc;
-
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
-use crate::model_math::hadamard_rotation::HadamardRotation;
 use crate::row_batched_matmul::{RegisterOrderedFormat, RegisterOrderedWeight, RestoredMlxRows};
 
 /// A dense projection: its weights, and the module name the artifact
@@ -34,41 +31,9 @@ pub enum Qwen3_5ProjectionStorage {
     /// order. It replaces the bound arrays, so every row count of it
     /// multiplies through the register-ordered matmul, prompt chunks included.
     RegisterOrdered(RegisterOrderedWeight),
-    /// A folded ternary pack's module: its weights were rotated offline, so
-    /// its input goes through the pack's signed block Hadamard rotation
-    /// before MLX's affine matmul.
-    HadamardRotated(HadamardRotatedWeights),
-    /// A folded ternary pack's 2-bit group-128 (or 4-bit group-64) module
-    /// converted into register order, keeping its signed block Hadamard
-    /// rotation so the input is rotated before the register-ordered matmul.
-    HadamardRotatedRegisterOrdered(HadamardRotatedRegisterOrderedWeights),
     /// Consumed into a sibling-concatenated projection on the owning weight
     /// block; its original arrays were dropped so memory is not duplicated.
     FusedIntoParent,
-}
-
-/// A module stored in a rotated basis, and the rotation its input takes.
-#[derive(Debug)]
-pub struct HadamardRotatedWeights {
-    pub weights: Qwen3_5AffineWeights,
-    /// The rotation at this module's input width, shared by every module
-    /// of that width.
-    pub rotation: Rc<HadamardRotation>,
-}
-
-/// Dequantized output-head rows paired with their optional input-side
-/// `HadamardRotation` when the projection is stored in a rotated basis.
-pub struct DequantizedProjectionRows {
-    pub rows: MlxArray,
-    pub rotation: Option<Rc<HadamardRotation>>,
-}
-
-/// A rotated module whose quantized weights have been converted into register
-/// order, retaining the shared input rotation.
-#[derive(Debug)]
-pub struct HadamardRotatedRegisterOrderedWeights {
-    pub weight: RegisterOrderedWeight,
-    pub rotation: Rc<HadamardRotation>,
 }
 
 impl Qwen3_5DenseProjection {
@@ -88,35 +53,25 @@ impl Qwen3_5DenseProjection {
         match &self.storage {
             Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(bound_weights),
             Qwen3_5ProjectionStorage::RegisterOrdered(_)
-            | Qwen3_5ProjectionStorage::HadamardRotated(_)
-            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
             | Qwen3_5ProjectionStorage::FusedIntoParent => None,
         }
     }
 
-    /// The affine weights as stored, rotated basis included: what decides
-    /// the dtypes the projection's products take. None once converted.
+    /// The affine weights as stored. None once converted or fused.
     pub fn stored_affine_weights(&self) -> Option<&Qwen3_5AffineWeights> {
         match &self.storage {
             Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(bound_weights),
-            Qwen3_5ProjectionStorage::HadamardRotated(rotated) => Some(&rotated.weights),
             Qwen3_5ProjectionStorage::RegisterOrdered(_)
-            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
             | Qwen3_5ProjectionStorage::FusedIntoParent => None,
         }
     }
 
     /// The scale/bias parameter dtype when this projection is stored in
-    /// register order (plain or Hadamard-rotated).
+    /// register order.
     pub fn register_ordered_parameter_dtype(&self) -> Option<mlx_bridge::MlxDtype> {
         match &self.storage {
             Qwen3_5ProjectionStorage::RegisterOrdered(converted) => Some(converted.parameter_dtype),
-            Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => {
-                Some(rotated.weight.parameter_dtype)
-            }
-            Qwen3_5ProjectionStorage::Bound(_)
-            | Qwen3_5ProjectionStorage::HadamardRotated(_)
-            | Qwen3_5ProjectionStorage::FusedIntoParent => None,
+            Qwen3_5ProjectionStorage::Bound(_) | Qwen3_5ProjectionStorage::FusedIntoParent => None,
         }
     }
 
@@ -126,27 +81,21 @@ impl Qwen3_5DenseProjection {
         match &mut self.storage {
             Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(bound_weights),
             Qwen3_5ProjectionStorage::RegisterOrdered(_)
-            | Qwen3_5ProjectionStorage::HadamardRotated(_)
-            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
             | Qwen3_5ProjectionStorage::FusedIntoParent => None,
         }
     }
 
-    pub fn append_array_references<'weights>(&'weights self, arrays: &mut Vec<&'weights MlxArray>) {
+    pub fn append_array_references<'weights>(
+        &'weights self,
+        arrays: &mut Vec<&'weights mlx_bridge::MlxArray>,
+    ) {
         match &self.storage {
             Qwen3_5ProjectionStorage::RegisterOrdered(converted) => {
                 arrays.push(&converted.codes);
                 arrays.push(&converted.scale_bias_words);
             }
-            Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => {
-                arrays.push(&rotated.weight.codes);
-                arrays.push(&rotated.weight.scale_bias_words);
-            }
             Qwen3_5ProjectionStorage::Bound(bound_weights) => {
                 bound_weights.append_array_references(arrays);
-            }
-            Qwen3_5ProjectionStorage::HadamardRotated(rotated) => {
-                rotated.weights.append_array_references(arrays);
             }
             Qwen3_5ProjectionStorage::FusedIntoParent => {}
         }
@@ -176,54 +125,9 @@ impl Qwen3_5DenseProjection {
         bound_rows_dequantized(runtime, self.bound()?, row_ids)
     }
 
-    /// The output rows `row_ids`, dequantized, `[row_ids.len(), input]`, paired
-    /// with the input-side `Rc<HadamardRotation>` whenever the rows live in a
-    /// rotated basis (callers must rotate activations before multiplying).
-    pub fn dequantized_rows_with_rotation(
-        &self,
-        runtime: &MlxRuntime,
-        row_ids: &[i32],
-    ) -> Option<Result<DequantizedProjectionRows, MlxRuntimeError>> {
-        match &self.storage {
-            Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(
-                bound_rows_dequantized(runtime, bound_weights, row_ids)?.map(|rows| {
-                    DequantizedProjectionRows {
-                        rows,
-                        rotation: None,
-                    }
-                }),
-            ),
-            Qwen3_5ProjectionStorage::RegisterOrdered(converted) => Some(
-                converted_rows_dequantized(runtime, converted, row_ids).map(|rows| {
-                    DequantizedProjectionRows {
-                        rows,
-                        rotation: None,
-                    }
-                }),
-            ),
-            Qwen3_5ProjectionStorage::HadamardRotated(rotated) => Some(
-                bound_rows_dequantized(runtime, &rotated.weights, row_ids)?.map(|rows| {
-                    DequantizedProjectionRows {
-                        rows,
-                        rotation: Some(Rc::clone(&rotated.rotation)),
-                    }
-                }),
-            ),
-            Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => Some(
-                converted_rows_dequantized(runtime, &rotated.weight, row_ids).map(|rows| {
-                    DequantizedProjectionRows {
-                        rows,
-                        rotation: Some(Rc::clone(&rotated.rotation)),
-                    }
-                }),
-            ),
-            Qwen3_5ProjectionStorage::FusedIntoParent => None,
-        }
-    }
-
     /// Returns a zero-copy view over output rows `[start_row .. start_row + row_count)`
-    /// for `Bound` or `HadamardRotated` weights. Returns `Ok(None)` when the
-    /// projection is register-ordered, already fused, or bounds are invalid.
+    /// for `Bound` weights. Returns `Ok(None)` when the projection is
+    /// register-ordered, already fused, or bounds are invalid.
     pub fn slice_bound_output_rows(
         &self,
         runtime: &MlxRuntime,
@@ -244,21 +148,7 @@ impl Qwen3_5DenseProjection {
                         .map(|weights| Self::named(&sliced_name, weights)),
                 )
             }
-            Qwen3_5ProjectionStorage::HadamardRotated(rotated) => Ok(slice_affine_output_rows(
-                runtime,
-                &rotated.weights,
-                start_row,
-                end_row,
-            )?
-            .map(|weights| Self {
-                module_name: sliced_name,
-                storage: Qwen3_5ProjectionStorage::HadamardRotated(HadamardRotatedWeights {
-                    weights,
-                    rotation: Rc::clone(&rotated.rotation),
-                }),
-            })),
             Qwen3_5ProjectionStorage::RegisterOrdered(_)
-            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
             | Qwen3_5ProjectionStorage::FusedIntoParent => Ok(None),
         }
     }

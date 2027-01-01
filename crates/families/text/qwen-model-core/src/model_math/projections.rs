@@ -1,4 +1,4 @@
-//! Dense projections, sibling fusion, Hadamard rotations, and forward tensor contracts.
+//! Dense projections, sibling fusion, and forward tensor contracts.
 
 #[cfg(feature = "direct-mlx")]
 pub mod dense_projection;
@@ -8,9 +8,5 @@ pub mod forward_contract;
 mod full_attention_qkv_fusion;
 #[cfg(feature = "direct-mlx")]
 pub mod fused_projections;
-#[cfg(feature = "direct-mlx")]
-pub mod hadamard_rotation;
-#[cfg(feature = "direct-mlx")]
-pub mod signed_rotation_kernel;
 #[cfg(feature = "direct-mlx")]
 pub mod tensor_slicing;

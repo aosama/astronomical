@@ -3,7 +3,6 @@
 //! invariant linear-attention scales.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use mlx_bridge::{MlxDtype, MlxMetalKernel};
 use runtime_integration::{MlxRuntime, MlxSafetensors};
@@ -14,7 +13,6 @@ use crate::artifacts::{
 };
 use crate::configuration::Qwen3_5Config;
 use crate::kernel_capability;
-use crate::model_math::folded_ternary_weights::FoldedTernaryRotations;
 use crate::model_math::weights::{Qwen3_5Weights, WeightBindingDtype, bound_dtype_of};
 use crate::neural_engine::neural_engine_vision_tower::{
     QwenNeuralEngineVisionTower, QwenVisionTowerBackend,
@@ -32,9 +30,6 @@ pub struct BoundLanguageArtifact {
     pub weights: Qwen3_5Weights,
     pub vision_model: Option<QwenVisionTowerBackend>,
     pub ane_prefill_sidecar: Option<crate::artifacts::ValidatedQwenAnePrefillSidecar>,
-    /// A folded ternary pack's rotations, already applied to `weights`, for
-    /// the layers the dense layer streamer reads later; `None` otherwise.
-    pub folded_ternary_rotations: Option<Rc<FoldedTernaryRotations>>,
 }
 
 /// Binds the language artifact with every tensor exactly as stored, as the
@@ -124,7 +119,6 @@ pub fn bind_language_artifact_with_flash_next(
     >,
 ) -> Result<BoundLanguageArtifact, TextExecutionError> {
     let config = validated_artifact.config().clone();
-    let hadamard_contract = validated_artifact.hadamard_contract().cloned();
     let vision_config = validated_artifact.vision_config().cloned();
     let ane_vision_sidecar = validated_artifact.ane_vision_sidecar().cloned();
     let ane_prefill_sidecar = validated_artifact.ane_prefill_sidecar().cloned();
@@ -163,31 +157,29 @@ pub fn bind_language_artifact_with_flash_next(
             )
         },
     )?;
-    let ((weights, folded_ternary_rotations), vision_model) = performance_attribution
-        .measure_operation(
-            PerformanceOperation::ModelTensorBinding,
-            |_performance_attribution| -> Result<_, TextExecutionError> {
-                let bound_weights = bind_language_weights(
-                    runtime,
-                    &config,
-                    (&shard_index, model_shards),
-                    weight_binding_dtype,
-                    hadamard_contract.as_ref(),
-                    flash_next_binder,
-                )?;
-                let vision_model = bind_vision_model(
-                    runtime,
-                    &config,
-                    &shard_index,
-                    vision_config.as_ref(),
-                    vision_binding,
-                    ane_vision_sidecar,
-                    sidecar_vision_model,
-                    embedded_vision_shard_files,
-                )?;
-                Ok((bound_weights, vision_model))
-            },
-        )?;
+    let (weights, vision_model) = performance_attribution.measure_operation(
+        PerformanceOperation::ModelTensorBinding,
+        |_performance_attribution| -> Result<_, TextExecutionError> {
+            let bound_weights = bind_language_weights(
+                runtime,
+                &config,
+                (&shard_index, model_shards),
+                weight_binding_dtype,
+                flash_next_binder,
+            )?;
+            let vision_model = bind_vision_model(
+                runtime,
+                &config,
+                &shard_index,
+                vision_config.as_ref(),
+                vision_binding,
+                ane_vision_sidecar,
+                sidecar_vision_model,
+                embedded_vision_shard_files,
+            )?;
+            Ok((bound_weights, vision_model))
+        },
+    )?;
     Ok(BoundLanguageArtifact {
         config,
         shard_index,
@@ -195,37 +187,27 @@ pub fn bind_language_artifact_with_flash_next(
         weights,
         vision_model,
         ane_prefill_sidecar,
-        folded_ternary_rotations,
     })
 }
 
-/// Binds the language weights, and gives a folded ternary pack's modules
-/// their rotations and float16 auxiliaries.
+/// Binds the language weights from validated model shards.
 fn bind_language_weights(
     runtime: &MlxRuntime,
     config: &Qwen3_5Config,
     (shard_index, model_shards): (&Qwen3_5ShardIndex, Vec<MlxSafetensors>),
     weight_binding_dtype: WeightBindingDtype,
-    hadamard_contract: Option<&crate::prism_hadamard_qwen35::hadamard::HadamardContract>,
     flash_next_binder: Option<
         &dyn crate::model_math::flash_next_attachments::FlashNextWeightBinder,
     >,
-) -> Result<(Qwen3_5Weights, Option<Rc<FoldedTernaryRotations>>), TextExecutionError> {
-    let mut weights = Qwen3_5Weights::bind_from_model_shards_with_flash_next(
+) -> Result<Qwen3_5Weights, TextExecutionError> {
+    Qwen3_5Weights::bind_from_model_shards_with_flash_next(
         runtime,
         config,
         shard_index,
         model_shards,
         weight_binding_dtype,
         flash_next_binder,
-    )?;
-    let Some(hadamard_contract) = hadamard_contract else {
-        return Ok((weights, None));
-    };
-    let folded_ternary_rotations =
-        FoldedTernaryRotations::from_contract(runtime, hadamard_contract, config)?;
-    folded_ternary_rotations.apply_to_model(runtime, &mut weights)?;
-    Ok((weights, Some(Rc::new(folded_ternary_rotations))))
+    )
 }
 
 /// Takes the language shard files out of the validated artifact and maps each

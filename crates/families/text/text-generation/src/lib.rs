@@ -30,6 +30,7 @@ pub mod engine_request_test_support;
 pub mod execution_error;
 #[cfg(feature = "direct-mlx")]
 pub mod generation_loop;
+pub mod layers;
 #[cfg(feature = "direct-mlx")]
 pub mod model;
 pub mod request;
@@ -44,7 +45,9 @@ use engine_core::*;
 #[allow(unused_imports)]
 use model_primitives::*;
 
-pub use chat_family_contract::{ChatFamilySettings, ModelFamilyInferenceEngine, boxed_chat_engine};
+pub use chat_family_contract::{
+    ChatFamilySettings, ModelFamilyInferenceEngine, TextChatStartCommon, boxed_chat_engine,
+};
 #[cfg(feature = "direct-mlx")]
 pub use decoder_state::{
     AstroSsdPromptCacheBoundaryCheckpoint, AstroSsdPromptCacheBoundaryCheckpointCollector,

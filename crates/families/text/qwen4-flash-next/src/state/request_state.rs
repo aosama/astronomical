@@ -6,9 +6,8 @@
 //! checkpointed and restored with the rest of the request whenever a prompt
 //! chunk is retried, and it counts toward the request's memory.
 
-use std::any::Any;
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use mlx_bridge::{MlxArray, MlxDtype};
@@ -374,38 +373,18 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
         }))
     }
 
-    fn astro_ssd_prompt_cache_sequence_tensors(
-        &self,
-        runtime: &MlxRuntime,
-        block_start_tokens: usize,
-        block_end_tokens: usize,
-    ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
-        persistence::extract_sequence_tensors(self, runtime, block_start_tokens, block_end_tokens)
-    }
-
-    fn astro_ssd_prompt_cache_boundary_tensors(
-        &self,
-        runtime: &MlxRuntime,
-    ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
-        persistence::extract_boundary_tensors(self, runtime)
-    }
-
-    fn restore_astro_ssd_prompt_cache_sequence(
-        &mut self,
-        runtime: &MlxRuntime,
-        sequence_blocks: &[HashMap<String, MlxArray>],
-        restored_token_count: usize,
-    ) -> Result<(), MlxRuntimeError> {
-        persistence::restore_sequence_tensors(self, runtime, sequence_blocks, restored_token_count)
-    }
-
-    fn absorb_astro_ssd_prompt_cache_boundary(
-        &mut self,
-        runtime: &MlxRuntime,
-        boundary_tensors: &HashMap<String, MlxArray>,
-    ) -> Result<(), MlxRuntimeError> {
-        persistence::absorb_boundary_tensors(self, runtime, boundary_tensors)
-    }
+    text_generation::impl_family_decoder_state_persistence!(
+        sequence_tensors: |self, runtime, block_start_tokens, block_end_tokens| {
+            persistence::extract_sequence_tensors(self, runtime, block_start_tokens, block_end_tokens)
+        },
+        boundary_tensors: |self, runtime| persistence::extract_boundary_tensors(self, runtime),
+        restore_sequence: |self, runtime, sequence_blocks, restored_token_count| {
+            persistence::restore_sequence_tensors(self, runtime, sequence_blocks, restored_token_count)
+        },
+        absorb_boundary: |self, runtime, boundary_tensors| {
+            persistence::absorb_boundary_tensors(self, runtime, boundary_tensors)
+        },
+    );
 
     fn capture_turn_checkpoint(
         &self,
@@ -428,14 +407,6 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
             .as_ref()
             .and_then(|session_handle| session_handle.try_borrow().ok())
             .is_some_and(|session| session.has_offloaded_layer(layer_index as u16))
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
     }
 }
 

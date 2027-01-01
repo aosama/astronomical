@@ -1,7 +1,6 @@
-//! Converts dense 4-bit group-64 and 2-bit group-128 projections (including
-//! Hadamard-rotated folded ternary projections) held in memory into register
-//! order and multiplies them through the register-ordered matmul: the output
-//! head and the decoder layers a model keeps
+//! Converts dense 4-bit group-64 and 2-bit group-128 projections held in
+//! memory into register order and multiplies them through the register-ordered
+//! matmul: the output head and the decoder layers a model keeps
 //! (`Qwen3_5TextModel::convert_projections_to_register_order`).
 //!
 //! Measured over the 27B's 64 layers on an M5 Pro, the converted projections
@@ -11,10 +10,7 @@
 //! step keeps MLX's layout. This is the layout TensorFold's engine serves the
 //! Qwen 27B from on chips with matrix units.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::MlxArray;
 
 use crate::kernel_capability::worker_process_kernel_capabilities;
 use crate::model::Qwen3_5ModelBase;
@@ -23,15 +19,13 @@ use crate::model_math::decoder_layer_weights::{
     Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
     Qwen3_5DecoderLayerWeights,
 };
-use crate::model_math::dense_projection::{
-    HadamardRotatedRegisterOrderedWeights, Qwen3_5DenseProjection, Qwen3_5ProjectionStorage,
-};
-use crate::model_math::hadamard_rotation::HadamardRotation;
+use crate::model_math::dense_projection::{Qwen3_5DenseProjection, Qwen3_5ProjectionStorage};
 use crate::performance_attribution::PerformanceAttribution;
+use model_primitives::row_batched_matmul::PlainRegisterOrderedInputCache;
+
 use crate::row_batched_matmul::{
-    ProjectionInput, REGISTER_ORDERED_ROWS_PER_DISPATCH, RegisterOrderedFormat,
-    RegisterOrderedWeight, RowBatchedMatmulKernels, RowBatchedProjectionError,
-    register_ordered_matmul_any_rows, register_ordered_projection,
+    ProjectionInput, RegisterOrderedFormat, RegisterOrderedWeight, RowBatchedMatmulKernels,
+    RowBatchedProjectionError, register_ordered_matmul_any_rows, register_ordered_projection,
 };
 use runtime_integration::MlxRuntimeError;
 use text_generation::execution_error::TextExecutionError;
@@ -139,103 +133,10 @@ impl Qwen3_5ModelBase {
             })
     }
 
-    /// Computes both the signed Hadamard rotation and the per-group sums in
-    /// one Metal launch when `activations` fit one register-ordered dispatch
-    /// and the fused kernel is available and eligible.
-    pub fn prepare_fused_rotated_projection_input(
-        &self,
-        activations: &MlxArray,
-        rotation: &HadamardRotation,
-        format: RegisterOrderedFormat,
-        parameter_dtype: MlxDtype,
-    ) -> Result<Option<ProjectionInput>, TextExecutionError> {
-        let Some(kernels) = self
-            .optional_accelerators
-            .register_ordered_matmul_kernels
-            .as_ref()
-        else {
-            return Ok(None);
-        };
-        let rows_shape = activations.shape();
-        if rows_shape.is_empty() {
-            return Ok(None);
-        }
-        let row_count: i32 = rows_shape[..rows_shape.len() - 1].iter().product();
-        if !(1..=REGISTER_ORDERED_ROWS_PER_DISPATCH).contains(&row_count) {
-            return Ok(None);
-        }
-        let matched_activations;
-        let input_rows = if activations.dtype() == parameter_dtype {
-            activations
-        } else {
-            matched_activations = self.runtime.astype(activations, parameter_dtype)?;
-            &matched_activations
-        };
-        let padded_row_count = 16 * ((row_count + 15) / 16);
-        let row_dimensions = kernels.row_dimensions(&self.runtime, row_count, padded_row_count)?;
-        let Some((rotated, group_sums)) = rotation.rotate_with_group_sums(
-            &self.runtime,
-            self.optional_accelerators
-                .signed_hadamard_rotation_kernel
-                .as_ref(),
-            input_rows,
-            &row_dimensions,
-            padded_row_count,
-            format.group_size(),
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(ProjectionInput::from_precomputed(
-            rotated,
-            group_sums,
-            row_dimensions,
-            format,
-        )))
-    }
-
-    /// Prepares per-group sums once for non-Hadamard register-ordered sibling
-    /// projections when `activations` fit one multi-row dispatch (`2..=128`).
-    pub fn prepare_plain_register_ordered_input(
-        &self,
-        activations: &MlxArray,
-        format: RegisterOrderedFormat,
-        parameter_dtype: MlxDtype,
-    ) -> Result<Option<ProjectionInput>, TextExecutionError> {
-        let Some(kernels) = self
-            .optional_accelerators
-            .register_ordered_matmul_kernels
-            .as_ref()
-        else {
-            return Ok(None);
-        };
-        let rows_shape = activations.shape();
-        if rows_shape.is_empty() {
-            return Ok(None);
-        }
-        let row_count: i32 = rows_shape[..rows_shape.len() - 1].iter().product();
-        // Single-row decode computes group sums inline without a separate launch;
-        // >128 rows take the prefill path.
-        if !(2..=REGISTER_ORDERED_ROWS_PER_DISPATCH).contains(&row_count) {
-            return Ok(None);
-        }
-        let matched_activations;
-        let input_rows = if activations.dtype() == parameter_dtype {
-            activations
-        } else {
-            matched_activations = self.runtime.astype(activations, parameter_dtype)?;
-            &matched_activations
-        };
-        let prepared =
-            ProjectionInput::prepare_for_format(&self.runtime, kernels, input_rows, format)
-                .map_err(projection_failure)?;
-        Ok(Some(prepared))
-    }
-
     /// Wraps `activations` so sibling projections sharing this normalized
-    /// input reuse one signed Hadamard rotation (and one `ProjectionInput`
-    /// with memoized group sums when register-ordered) instead of repeating
-    /// the transform or group-sum pass per sibling (#3177).
+    /// input reuse one `ProjectionInput` with memoized group sums when
+    /// register-ordered instead of repeating the group-sum pass per sibling
+    /// (#3177).
     pub fn shared_projection_source<'model>(
         &'model self,
         activations: &'model MlxArray,
@@ -245,16 +146,13 @@ impl Qwen3_5ModelBase {
 }
 
 /// One normalized activation tensor shared across sibling projections (such as
-/// `gate` + `up`, `q` + `k` + `v`, or DeltaNet `qkv` + `z`). Reuses the signed
-/// Hadamard rotation across siblings for every row count, and reuses the fused
-/// rotation-plus-group-sums `ProjectionInput` across register-ordered siblings
-/// within one dispatch.
+/// `gate` + `up`, `q` + `k` + `v`, or DeltaNet `qkv` + `z`). Reuses the
+/// group-sum `ProjectionInput` across register-ordered siblings within one
+/// dispatch.
 pub struct SharedProjectionSource<'model> {
     model: &'model Qwen3_5ModelBase,
     activations: &'model MlxArray,
-    rotated_input: RefCell<Option<(usize, MlxArray)>>,
-    prepared_input: RefCell<Option<(usize, RegisterOrderedFormat, MlxDtype, ProjectionInput)>>,
-    plain_prepared_input: RefCell<Option<(RegisterOrderedFormat, MlxDtype, ProjectionInput)>>,
+    plain_cache: PlainRegisterOrderedInputCache,
 }
 
 impl<'model> SharedProjectionSource<'model> {
@@ -262,9 +160,7 @@ impl<'model> SharedProjectionSource<'model> {
         Self {
             model,
             activations,
-            rotated_input: RefCell::new(None),
-            prepared_input: RefCell::new(None),
-            plain_prepared_input: RefCell::new(None),
+            plain_cache: PlainRegisterOrderedInputCache::new(),
         }
     }
 
@@ -272,20 +168,13 @@ impl<'model> SharedProjectionSource<'model> {
         self.activations
     }
 
-    /// Projects the shared activation through `projection`, reusing any prior
-    /// sibling's signed Hadamard rotation and (when eligible) group sums.
+    /// Projects the shared activation through `projection`, reusing prepared
+    /// group sums across register-ordered siblings.
     pub fn project(
         &self,
         projection: &Qwen3_5DenseProjection,
     ) -> Result<MlxArray, TextExecutionError> {
         Ok(match &projection.storage {
-            Qwen3_5ProjectionStorage::HadamardRotated(rotated) => {
-                let rotated_rows = self.rotated_for(&rotated.rotation)?;
-                self.model.bound_linear(&rotated_rows, &rotated.weights)?
-            }
-            Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => {
-                self.project_rotated_register_ordered(rotated)?
-            }
             Qwen3_5ProjectionStorage::Bound(bound_weights) => {
                 self.model.bound_linear(self.activations, bound_weights)?
             }
@@ -304,80 +193,10 @@ impl<'model> SharedProjectionSource<'model> {
         &self,
         weight: &RegisterOrderedWeight,
     ) -> Result<MlxArray, TextExecutionError> {
-        let key = (weight.format, weight.parameter_dtype);
-        if let Some((stored_format, stored_dtype, prepared)) =
-            self.plain_prepared_input.borrow().as_ref()
-            && (*stored_format, *stored_dtype) == key
-        {
-            return self
-                .model
-                .register_ordered_prepared_projection(prepared, weight);
-        }
-        if let Some(prepared) = self.model.prepare_plain_register_ordered_input(
-            self.activations,
-            weight.format,
-            weight.parameter_dtype,
-        )? {
-            let output = self
-                .model
-                .register_ordered_prepared_projection(&prepared, weight)?;
-            *self.plain_prepared_input.borrow_mut() = Some((key.0, key.1, prepared));
-            return Ok(output);
-        }
-        self.model
-            .register_ordered_projection(self.activations, weight)
-    }
-
-    fn project_rotated_register_ordered(
-        &self,
-        rotated: &HadamardRotatedRegisterOrderedWeights,
-    ) -> Result<MlxArray, TextExecutionError> {
-        let prepared_input_key = (
-            Rc::as_ptr(&rotated.rotation) as usize,
-            rotated.weight.format,
-            rotated.weight.parameter_dtype,
-        );
-        if let Some((stored_ptr, stored_format, stored_dtype, prepared)) =
-            self.prepared_input.borrow().as_ref()
-            && (*stored_ptr, *stored_format, *stored_dtype) == prepared_input_key
-        {
-            return self
-                .model
-                .register_ordered_prepared_projection(prepared, &rotated.weight);
-        }
-        if let Some(prepared) = self.model.prepare_fused_rotated_projection_input(
-            self.activations,
-            &rotated.rotation,
-            rotated.weight.format,
-            rotated.weight.parameter_dtype,
-        )? {
-            let output = self
-                .model
-                .register_ordered_prepared_projection(&prepared, &rotated.weight)?;
-            *self.prepared_input.borrow_mut() = Some((
-                prepared_input_key.0,
-                prepared_input_key.1,
-                prepared_input_key.2,
-                prepared,
-            ));
-            return Ok(output);
-        }
-        let rotated_rows = self.rotated_for(&rotated.rotation)?;
-        self.model
-            .register_ordered_projection(&rotated_rows, &rotated.weight)
-    }
-
-    fn rotated_for(&self, rotation: &Rc<HadamardRotation>) -> Result<MlxArray, TextExecutionError> {
-        let rotation_ptr = Rc::as_ptr(rotation) as usize;
-        if let Some((stored_ptr, rotated_rows)) = self.rotated_input.borrow().as_ref()
-            && *stored_ptr == rotation_ptr
-        {
-            return Ok(rotated_rows.retain()?);
-        }
-        let rotated = self.model.rotate_activations(rotation, self.activations)?;
-        let rotated_array = rotated.activations().retain()?;
-        *self.rotated_input.borrow_mut() = Some((rotation_ptr, rotated_array.retain()?));
-        Ok(rotated_array)
+        let kernels = self.model.require_register_ordered_kernels()?;
+        self.plain_cache
+            .project(&self.model.runtime, kernels, self.activations, weight)
+            .map_err(projection_failure)
     }
 }
 
@@ -449,10 +268,10 @@ pub(crate) fn layer_projections<'layer>(
 }
 
 /// Replaces `projection` with its register-ordered copy when the kernel
-/// reads its packing (4-bit group-64 bf16 or 2-bit group-128 fp16/bf16),
-/// including Hadamard-rotated folded ternary projections: 1 when converted,
-/// 0 when left as it was. A projection narrower than a 32-column tile, such
-/// as the 27B's 48-wide DeltaNet gates, converts padded with zero columns.
+/// reads its packing (4-bit group-64 bf16 or 2-bit group-128 fp16/bf16):
+/// 1 when converted, 0 when left as it was. A projection narrower than a
+/// 32-column tile, such as the 27B's 48-wide DeltaNet gates, converts padded
+/// with zero columns.
 pub(crate) fn convert_projection_to_register_order(
     runtime: &runtime_integration::MlxRuntime,
     kernels: &RowBatchedMatmulKernels,
@@ -463,19 +282,9 @@ pub(crate) fn convert_projection_to_register_order(
 
 fn extract_convertible_weights(
     storage: &Qwen3_5ProjectionStorage,
-) -> Option<(
-    &Qwen3_5AffineWeights,
-    RegisterOrderedFormat,
-    Option<Rc<HadamardRotation>>,
-)> {
-    let (affine_weights, rotation) = match storage {
-        Qwen3_5ProjectionStorage::Bound(bound_weights) => (bound_weights, None),
-        Qwen3_5ProjectionStorage::HadamardRotated(rotated) => {
-            (&rotated.weights, Some(Rc::clone(&rotated.rotation)))
-        }
-        Qwen3_5ProjectionStorage::RegisterOrdered(_)
-        | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
-        | Qwen3_5ProjectionStorage::FusedIntoParent => return None,
+) -> Option<(&Qwen3_5AffineWeights, RegisterOrderedFormat)> {
+    let Qwen3_5ProjectionStorage::Bound(affine_weights) = storage else {
+        return None;
     };
     let Qwen3_5AffineWeights::Quantized {
         quantization_bits,
@@ -487,7 +296,7 @@ fn extract_convertible_weights(
     };
     let format =
         RegisterOrderedFormat::from_quantization(*quantization_bits, *quantization_group_size)?;
-    Some((affine_weights, format, rotation))
+    Some((affine_weights, format))
 }
 
 fn convert_one(
@@ -495,23 +304,14 @@ fn convert_one(
     kernels: &RowBatchedMatmulKernels,
     projection: &mut Qwen3_5DenseProjection,
 ) -> Result<usize, TextExecutionError> {
-    let Some((affine_weights, format, rotation)) = extract_convertible_weights(&projection.storage)
-    else {
+    let Some((affine_weights, format)) = extract_convertible_weights(&projection.storage) else {
         return Ok(0);
     };
     let Some(converted) = convert_affine_weights(runtime, kernels, affine_weights, format)? else {
         return Ok(0);
     };
     runtime.evaluate_arrays(&[&converted.codes, &converted.scale_bias_words])?;
-    projection.storage = match rotation {
-        Some(rotation) => Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(
-            HadamardRotatedRegisterOrderedWeights {
-                weight: converted,
-                rotation,
-            },
-        ),
-        None => Qwen3_5ProjectionStorage::RegisterOrdered(converted),
-    };
+    projection.storage = Qwen3_5ProjectionStorage::RegisterOrdered(converted);
     Ok(1)
 }
 
@@ -578,12 +378,6 @@ impl Qwen3_5DenseProjection {
             }
             Qwen3_5ProjectionStorage::RegisterOrdered(converted) => {
                 model.register_ordered_projection(activations, converted)
-            }
-            Qwen3_5ProjectionStorage::HadamardRotated(rotated) => {
-                model.hadamard_rotated_linear(activations, rotated)
-            }
-            Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => {
-                model.hadamard_rotated_register_ordered_linear(activations, rotated)
             }
             Qwen3_5ProjectionStorage::FusedIntoParent => Err(TextExecutionError::InvalidInput {
                 description: "a projection fused into its sibling group cannot be invoked individually",

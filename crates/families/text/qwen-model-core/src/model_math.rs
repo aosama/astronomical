@@ -86,10 +86,6 @@ pub use projections::forward_contract;
 #[cfg(feature = "direct-mlx")]
 pub use projections::fused_projections;
 #[cfg(feature = "direct-mlx")]
-pub use projections::hadamard_rotation;
-#[cfg(feature = "direct-mlx")]
-pub use projections::signed_rotation_kernel;
-#[cfg(feature = "direct-mlx")]
 pub use projections::tensor_slicing;
 #[cfg(feature = "direct-mlx")]
 pub use weight_storage::compressed_lexicon;
@@ -97,8 +93,6 @@ pub use weight_storage::compressed_lexicon;
 pub use weight_storage::decoder_layer_weights;
 #[cfg(feature = "direct-mlx")]
 pub use weight_storage::flash_next_attachments;
-#[cfg(feature = "direct-mlx")]
-pub use weight_storage::folded_ternary_weights;
 #[cfg(feature = "direct-mlx")]
 pub use weight_storage::streamed_layer_binding;
 #[cfg(feature = "direct-mlx")]

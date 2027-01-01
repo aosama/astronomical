@@ -47,22 +47,7 @@ use crate::{AstroDecoderStateCacheState, PerformanceAttribution};
 /// saves about 13 ms a round at 65,536 keys.
 pub const ROW_EXACT_TREE_ATTENTION_MINIMUM_CONTEXT_TOKENS: i32 = 2_048;
 
-/// What one layer's tree pass leaves for the round's commit.
-pub enum TreeLayerRows {
-    LinearAttention {
-        /// [1, rows, conv channels]: each row's convolution input.
-        mixed_queries_keys_values: MlxArray,
-        keys: MlxArray,
-        decays: MlxArray,
-        deltas: MlxArray,
-    },
-    FullAttention {
-        /// [1, key-value heads, rows, features], already in the KV state
-        /// after the context; the commit rewrites the kept rows in order.
-        rotated_keys: MlxArray,
-        transposed_values: MlxArray,
-    },
-}
+pub use text_generation::layers::TreeLayerRows;
 
 impl Qwen3_5ModelBase {
     /// Declares and configures Gated DeltaNet draft-tree verification for a

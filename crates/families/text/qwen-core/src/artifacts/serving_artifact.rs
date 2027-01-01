@@ -10,15 +10,15 @@ use crate::vision::Qwen3_5ImageProcessor;
 
 impl TextServingArtifact for ValidatedQwen3_5Artifact {
     fn model_id(&self) -> &str {
-        ValidatedQwen3_5Artifact::model_id(self)
+        self.core.model_id()
     }
 
     fn revision(&self) -> &str {
-        ValidatedQwen3_5Artifact::revision(self)
+        self.core.revision()
     }
 
     fn total_payload_bytes(&self) -> u64 {
-        ValidatedQwen3_5Artifact::total_payload_bytes(self)
+        self.core.total_payload_bytes()
     }
 
     fn shard_count(&self) -> usize {

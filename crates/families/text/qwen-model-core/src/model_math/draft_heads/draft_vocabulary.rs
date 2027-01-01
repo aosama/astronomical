@@ -21,7 +21,6 @@
 //! its whole output head as before.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use engine_core::speculative_decoding::dflash_drafter::StaticShortlistLookup;
@@ -31,10 +30,7 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::model::register_ordered_projections::convert_projection_to_register_order;
 use crate::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
-use crate::model_math::dense_projection::{
-    HadamardRotatedWeights, Qwen3_5DenseProjection, Qwen3_5ProjectionStorage,
-};
-use crate::model_math::hadamard_rotation::HadamardRotation;
+use crate::model_math::dense_projection::{Qwen3_5DenseProjection, Qwen3_5ProjectionStorage};
 
 /// The ranked token strings, most frequent first.
 const RANKED_CODE_TOKENS_DOCUMENT: &str = include_str!(concat!(
@@ -221,10 +217,10 @@ pub fn expand_shortlist_with_bpe_base_tokens_up_to(
     token_ids
 }
 
-/// The rows of `output_head` for `token_ids`, gathered from a bound,
-/// register-ordered, or Hadamard-rotated output head (converting narrowed
-/// 4-bit group-64 or 2-bit group-128 heads back to register order when
-/// `register_ordered_kernels` is supplied).
+/// The rows of `output_head` for `token_ids`, gathered from a bound or
+/// register-ordered output head (converting narrowed 4-bit group-64 or 2-bit
+/// group-128 heads back to register order when `register_ordered_kernels` is
+/// supplied).
 pub fn gather_draft_vocabulary(
     runtime: &MlxRuntime,
     output_head: &Qwen3_5DenseProjection,
@@ -293,24 +289,10 @@ fn gather_narrowed_projection(
 ) -> Result<Option<Qwen3_5DenseProjection>, MlxRuntimeError> {
     match &output_head.storage {
         Qwen3_5ProjectionStorage::Bound(bound_weights) => {
-            gather_from_bound(runtime, bound_weights, signed_token_ids, None)
+            gather_from_bound(runtime, bound_weights, signed_token_ids)
         }
         Qwen3_5ProjectionStorage::RegisterOrdered(converted) => {
-            gather_from_register_ordered(runtime, converted, signed_token_ids, None)
-        }
-        Qwen3_5ProjectionStorage::HadamardRotated(rotated) => gather_from_bound(
-            runtime,
-            &rotated.weights,
-            signed_token_ids,
-            Some(Rc::clone(&rotated.rotation)),
-        ),
-        Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => {
-            gather_from_register_ordered(
-                runtime,
-                &rotated.weight,
-                signed_token_ids,
-                Some(Rc::clone(&rotated.rotation)),
-            )
+            gather_from_register_ordered(runtime, converted, signed_token_ids)
         }
         Qwen3_5ProjectionStorage::FusedIntoParent => Ok(None),
     }
@@ -320,7 +302,6 @@ fn gather_from_register_ordered(
     runtime: &MlxRuntime,
     converted: &RegisterOrderedWeight,
     signed_token_ids: &[i32],
-    rotation: Option<Rc<HadamardRotation>>,
 ) -> Result<Option<Qwen3_5DenseProjection>, MlxRuntimeError> {
     let restored = converted
         .restored_rows(runtime, signed_token_ids)
@@ -332,14 +313,16 @@ fn gather_from_register_ordered(
         quantization_bits: converted.format.bits(),
         quantization_group_size: converted.format.group_size(),
     };
-    Ok(Some(wrap_draft_head_projection(gathered_weights, rotation)))
+    Ok(Some(Qwen3_5DenseProjection::named(
+        DRAFT_OUTPUT_HEAD_MODULE_NAME,
+        gathered_weights,
+    )))
 }
 
 fn gather_from_bound(
     runtime: &MlxRuntime,
     bound_weights: &Qwen3_5AffineWeights,
     signed_token_ids: &[i32],
-    rotation: Option<Rc<HadamardRotation>>,
 ) -> Result<Option<Qwen3_5DenseProjection>, MlxRuntimeError> {
     let row_indices = runtime.array_from_i32(signed_token_ids, &[signed_token_ids.len() as i32])?;
     let gathered_weights = match bound_weights {
@@ -360,23 +343,10 @@ fn gather_from_bound(
             weight: runtime.take_axis(weight, &row_indices, 0)?,
         },
     };
-    Ok(Some(wrap_draft_head_projection(gathered_weights, rotation)))
-}
-
-fn wrap_draft_head_projection(
-    weights: Qwen3_5AffineWeights,
-    rotation: Option<Rc<HadamardRotation>>,
-) -> Qwen3_5DenseProjection {
-    match rotation {
-        Some(rotation) => Qwen3_5DenseProjection {
-            module_name: DRAFT_OUTPUT_HEAD_MODULE_NAME.to_owned(),
-            storage: Qwen3_5ProjectionStorage::HadamardRotated(HadamardRotatedWeights {
-                weights,
-                rotation,
-            }),
-        },
-        None => Qwen3_5DenseProjection::named(DRAFT_OUTPUT_HEAD_MODULE_NAME, weights),
-    }
+    Ok(Some(Qwen3_5DenseProjection::named(
+        DRAFT_OUTPUT_HEAD_MODULE_NAME,
+        gathered_weights,
+    )))
 }
 
 fn restoration_failure(

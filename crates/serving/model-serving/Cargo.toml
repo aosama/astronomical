@@ -23,6 +23,7 @@ workspace = true
 # `--no-default-features --features direct-mlx,family-<name>` (issue #2994).
 default = [
     "family-qwen35",
+    "family-prism-ternary",
     "family-qwen4-ngram",
     "family-bonsai-ane",
     "family-inkling2",
@@ -37,6 +38,7 @@ default = [
     "family-modernbert",
 ]
 family-qwen35 = ["dep:qwen35"]
+family-prism-ternary = ["dep:prism-ternary"]
 family-qwen4-ngram = ["dep:qwen4-ngram-compiler"]
 family-bonsai-ane = ["dep:bonsai-ane"]
 family-inkling2 = ["dep:inkling2"]
@@ -53,6 +55,7 @@ direct-mlx = [
     "text-generation/direct-mlx",
     "decision-models/direct-mlx",
     "qwen35?/direct-mlx",
+    "prism-ternary?/direct-mlx",
     "qwen4-ngram-compiler?/direct-mlx",
     "inkling2?/direct-mlx",
     "artifact-validation/direct-mlx",
@@ -86,6 +89,7 @@ engine-core = { path = "../../engine/engine-core" }
 # The text generation shell and its optional text families.
 text-generation = { path = "../../families/text/text-generation" }
 qwen35 = { path = "../../families/text/qwen35", optional = true }
+prism-ternary = { path = "../../families/text/prism-ternary", optional = true }
 qwen4-ngram-compiler = { path = "../../families/text/qwen4-ngram-compiler", optional = true }
 bonsai-ane = { path = "../../families/text/bonsai-ane", optional = true }
 inkling2 = { path = "../../families/text/inkling2", optional = true }

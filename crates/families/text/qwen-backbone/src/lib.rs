@@ -10,7 +10,6 @@ pub mod expert_streaming;
 #[cfg(feature = "direct-mlx")]
 pub mod model;
 
-pub use ::prism_hadamard as prism_hadamard_qwen35;
 pub use qwen_core::artifacts::{
     Qwen3_5ArtifactError, Qwen3_5ArtifactValidationError, Qwen3_5ArtifactValidator,
     ValidatedQwen3_5Artifact,

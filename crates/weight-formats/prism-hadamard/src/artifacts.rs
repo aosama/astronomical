@@ -9,7 +9,6 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 #[cfg(feature = "direct-mlx")]
@@ -200,18 +199,7 @@ fn required_file_profile(file_name: &str) -> RequiredFileProfile {
     }
 }
 
-/// Derives a hex revision from the config bytes (zero-padded to at least 12
-/// characters), matching the repository's convention so `astro_ssd_prompt_cache` keys change
-/// when packs change.
-pub fn derive_revision_from_config_bytes(config_bytes: &[u8]) -> String {
-    let mut sha256_hasher = Sha256::new();
-    sha256_hasher.update(config_bytes);
-    let config_hash = sha256_hasher.finalize();
-    format!(
-        "{:012x}",
-        u64::from_be_bytes(config_hash[..8].try_into().unwrap_or([0u8; 8]))
-    )
-}
+pub use artifact_validation::derive_revision_from_config_bytes;
 
 /// A cause-preserving failure while validating a folded ternary pack.
 #[derive(Debug, Error)]

@@ -112,6 +112,7 @@ impl LazyTreeAttentionMask {
 /// Builds the host `[rows, context + rows]` additive visibility buffer so host
 /// unit tests can verify mask geometry alongside GPU materialization tests.
 #[must_use]
+#[cfg(test)]
 pub(crate) fn build_additive_tree_mask_values(
     tree_rows: &TreeRows,
     context_offset: usize,
@@ -132,22 +133,7 @@ pub(crate) fn build_additive_tree_mask_values(
     additive_mask_values
 }
 
-fn build_additive_tree_mask_array(
-    runtime: &MlxRuntime,
-    tree_rows: &TreeRows,
-    context_offset: i32,
-    activation_dtype: MlxDtype,
-) -> Result<MlxArray, TextExecutionError> {
-    let row_count = tree_rows.row_count();
-    let context_column_count = context_offset as usize;
-    let additive_mask_values = build_additive_tree_mask_values(tree_rows, context_column_count);
-    let mask_shape = [row_count as i32, (context_column_count + row_count) as i32];
-    let float32_mask = runtime.array_from_f32(&additive_mask_values, &mask_shape)?;
-    if activation_dtype == MlxDtype::Float32 {
-        return Ok(float32_mask);
-    }
-    Ok(runtime.astype(&float32_mask, activation_dtype)?)
-}
+use text_generation::layers::full_attention_layer::build_additive_tree_mask_array;
 
 #[cfg(test)]
 #[path = "lazy_tree_attention_mask_tests.rs"]

@@ -117,20 +117,12 @@ impl TokenRowRouting<'_> {
 pub(in crate::model) fn expert_stack_of(
     affine_weights: &Qwen3_5AffineWeights,
 ) -> Option<ExpertStack<'_>> {
-    match affine_weights {
-        Qwen3_5AffineWeights::Quantized {
-            packed_weight,
-            quantization_scales,
-            quantization_biases,
-            quantization_bits: 4,
-            quantization_group_size: 64,
-        } => Some(ExpertStack {
-            packed_weight,
-            scales: quantization_scales,
-            biases: quantization_biases,
-        }),
-        _ => None,
-    }
+    let view = affine_weights.as_quantized()?;
+    (view.group_size == 64 && view.bits == 4).then_some(ExpertStack {
+        packed_weight: view.packed_weight,
+        scales: view.scales,
+        biases: view.biases,
+    })
 }
 
 /// A shape or packing the kernel does not take: the chunk keeps MLX's route.
