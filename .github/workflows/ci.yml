@@ -1500,7 +1500,7 @@ jobs:
           # which nextest extracts from the archive before the first test
           # starts; its digest was pinned into these binaries at compile time.
           export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/nextest-extract/target/debug/Resources/share/mlx/mlx.metallib"
-          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ ((matrix.test_slice - 1) % 2) + 1 }}/2"
+          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ ((matrix.test_slice == 1 || matrix.test_slice == 3) && '1') || '2' }}/2"
 
   integration-tests:
     name: Integration, REST and end-to-end tests
