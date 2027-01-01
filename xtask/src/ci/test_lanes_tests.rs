@@ -124,4 +124,22 @@ fn should_build_lean_unit_lib_archive_without_daemon_executables() {
                 .to_owned()
         )
     );
+    assert_eq!(
+        lane_alias_text("compile-ci-unit-lib", &lane_declarations),
+        Some("test --no-fail-fast -p core -p engine --lib".to_owned())
+    );
+    assert_eq!(
+        lane_alias_text("compile-ci-integration", &lane_declarations),
+        Some(
+            "test --no-fail-fast -p core -p engine --test integration_tests --test hardware_journeys --test rest_api_tests --test e2e"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        lane_alias_text("nextest-archive-integration", &lane_declarations),
+        Some(
+            "nextest archive --profile ci --archive-file target/nextest-archives/integration.tar.zst -p core -p engine --test integration_tests --test hardware_journeys"
+                .to_owned()
+        )
+    );
 }

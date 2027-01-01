@@ -219,9 +219,9 @@ fn should_provision_after_checkout_and_before_every_direct_xtask_command() {
         }
     }
     assert_eq!(
-        provisioning_job_count, 4,
-        "the classifier, the contracts lane, the notices lane and the macOS build \
-         provision the binary"
+        provisioning_job_count, 5,
+        "the classifier, the contracts lane, the notices lane, the macOS integration build \
+         and the macOS unit build provision the binary"
     );
 }
 

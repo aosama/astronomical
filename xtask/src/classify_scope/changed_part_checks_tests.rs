@@ -44,6 +44,58 @@ fn should_run_only_the_check_whose_part_changed() {
             ..ChangedPartChecks::none()
         }
     );
+    let memory_policy_only = checks_for(&["crates/foundation/memory-policy/src/lib.rs"]);
+    assert_eq!(
+        memory_policy_only,
+        ChangedPartChecks {
+            expert_cache_replay: true,
+            ..ChangedPartChecks::none()
+        }
+    );
+    assert!(
+        !memory_policy_only.is_any_required(),
+        "expert_cache_replay runs on Linux config-contracts and must not open macOS neural-engine"
+    );
+}
+
+#[test]
+fn should_skip_macos_xtask_tests_for_linux_only_workflow_contracts_but_keep_unknown_tests_fail_safe()
+ {
+    for linux_only_xtask_test in [
+        "xtask/tests/workflow_structural_contract.rs",
+        "xtask/tests/workflow_lane_split_contract.rs",
+        "xtask/tests/contract_support/workflow_yaml.rs",
+        "xtask/tests/github_actions_cache_owner_assertions.rs",
+        "xtask/tests/archived_metallib_assertions.rs",
+        "xtask/tests/selected_integration_step_assertions.rs",
+        "xtask/tests/integration_classify_scope_journeys.rs",
+        "xtask/tests/cargo_alias_nested_config_contract.rs",
+        "xtask/tests/integration_source_size_journeys.rs",
+    ] {
+        let checks = checks_for(&[linux_only_xtask_test]);
+        assert_eq!(
+            checks,
+            ChangedPartChecks::none(),
+            "{linux_only_xtask_test} runs on Ubuntu config-contracts and must not boot macOS neural-engine"
+        );
+        assert!(!checks.is_any_required());
+    }
+    for macos_or_unknown_xtask_path in [
+        "xtask/Cargo.toml",
+        "xtask/src/main.rs",
+        "xtask/tests/integration_gh_shim_journeys.rs",
+        "xtask/tests/disposable_target_retirement_contract.rs",
+        "xtask/tests/brand_new_unclassified_journey.rs",
+    ] {
+        assert_eq!(
+            checks_for(&[macos_or_unknown_xtask_path]),
+            ChangedPartChecks {
+                xtask_tests: true,
+                ..ChangedPartChecks::none()
+            },
+            "{macos_or_unknown_xtask_path} must still run macOS xtask tests"
+        );
+    }
 }
 
 #[test]
@@ -125,11 +177,16 @@ fn should_publish_one_line_a_check_and_whether_any_is_needed() {
             "xtask_tests_required=true",
             "test_fixture_tests_required=false",
             "changed_part_checks_required=true",
+            "expert_cache_replay_required=false",
         ]
     );
     assert_eq!(
         output_lines(ChangedPartChecks::none())[3],
         "changed_part_checks_required=false"
+    );
+    assert_eq!(
+        output_lines(ChangedPartChecks::none())[4],
+        "expert_cache_replay_required=false"
     );
 }
 
@@ -174,6 +231,16 @@ fn should_run_the_checks_of_the_crates_a_lockfile_change_reaches() {
         }),
         ChangedPartChecks {
             xtask_tests: true,
+            ..ChangedPartChecks::none()
+        }
+    );
+    assert_eq!(
+        lockfile_change_reaching(LockfileReach {
+            memory_policy: true,
+            ..LockfileReach::nothing()
+        }),
+        ChangedPartChecks {
+            expert_cache_replay: true,
             ..ChangedPartChecks::none()
         }
     );

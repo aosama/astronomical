@@ -10,6 +10,7 @@
 mod archived_metallib_assertions;
 mod contract_support;
 mod selected_integration_step_assertions;
+mod xtask_test_target_coverage_assertions;
 
 use archived_metallib_assertions::assert_unit_lane_reads_the_metallib_from_its_archive;
 use contract_support::{
@@ -44,52 +45,57 @@ const TIER_LANES: [(&str, &str, &str); 2] = [
 fn build_job_packs_one_archive_per_tier_lane() {
     let workflow = workflow_contract();
     let build_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
-    let archive_step = find_step_by_name(&build_steps, "Archive test binaries");
-    let archive_text = run_text_of(archive_step, "archive-test-binaries");
-    // Each archive alias runs through test impact selection, which narrows
-    // its packages and skips an archive no selected package fills.
+    let unit_build_steps = steps_of(required_job(&workflow, "unit-build"), "unit-build");
+    let archive_text = run_text_of(
+        find_step_by_name(&build_steps, "Archive test binaries"),
+        "archive-test-binaries",
+    );
+    let unit_archive_text = run_text_of(
+        find_step_by_name(&unit_build_steps, "Archive test binaries"),
+        "unit-archive-test-binaries",
+    );
     for archive_alias in [
-        "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" nextest-archive-unit-lib",
         "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" nextest-archive-integration",
         "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" nextest-archive-rest-api",
         "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" nextest-archive-e2e",
     ] {
         assert!(
             archive_text.contains(archive_alias),
-            "the archive step lost {archive_alias}"
+            "missing {archive_alias}"
         );
     }
-    // The build job no longer executes tests: a cargo test or nextest run
-    // line here would mean the monolith crept back.
     assert!(
-        !archive_text.contains("cargo test ")
-            && !archive_text.contains("cargo nextest-integration"),
-        "the build job still executes tests instead of only building and archiving"
+        unit_archive_text
+            .contains("--package-slice \"${{ matrix.build_slice }}/2\" nextest-archive-unit-lib"),
+        "unit-build archive step lost sharded nextest-archive-unit-lib"
     );
-    for upload_name in [
-        "Upload unit test archive",
-        "Upload integration test archive",
-        "Upload REST test archive",
-        "Upload E2E test archive",
+    for checked_text in [archive_text, unit_archive_text] {
+        assert!(
+            !checked_text.contains("cargo test ")
+                && !checked_text.contains("cargo nextest-integration"),
+            "a build job executes tests instead of only building and archiving"
+        );
+    }
+    for (steps, upload_name) in [
+        (&unit_build_steps, "Upload unit test archive"),
+        (&build_steps, "Upload integration test archive"),
+        (&build_steps, "Upload REST test archive"),
+        (&build_steps, "Upload E2E test archive"),
     ] {
-        let upload_step = find_step_by_name(&build_steps, upload_name);
-        let upload_configuration = upload_step
+        let upload_configuration = find_step_by_name(steps, upload_name)
             .get("with")
             .expect("an archive upload must configure its inputs");
         assert_eq!(
             required_text(upload_configuration, "if-no-files-found", upload_name),
-            "error",
-            "{upload_name} must fail when the archive is missing"
+            "error"
         );
         assert_eq!(
             required_u64(upload_configuration, "retention-days", upload_name),
-            1,
-            "{upload_name} archives are transient and must expire quickly"
+            1
         );
         assert_eq!(
             required_u64(upload_configuration, "compression-level", upload_name),
-            0,
-            "{upload_name} payload is already zstd-compressed"
+            0
         );
     }
 }
@@ -180,10 +186,12 @@ fn every_tier_lane_applies_its_kind_and_archive_filters() {
         "the unit lane lost its lib-kind filter or lean unit-lib archive"
     );
     let build_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
+    let unit_build_steps = steps_of(required_job(&workflow, "unit-build"), "unit-build");
     assert_unit_lane_reads_the_metallib_from_its_archive(
         &unit_steps,
         unit_text,
         &build_steps,
+        &unit_build_steps,
         &nextest_configuration_text(),
     );
     let integration_steps = steps_of(
@@ -286,7 +294,7 @@ fn should_accept_only_exact_three_component_nextest_pins() {
 fn should_provision_cargo_nextest_through_one_sha_pinned_verified_install_action() {
     let workflow = workflow_contract();
     let mut first_provision_reference: Option<(String, String)> = None;
-    for job_id in ["rust-core", "unit-tests", "integration-tests"] {
+    for job_id in ["rust-core", "unit-build", "unit-tests", "integration-tests"] {
         let job_steps = steps_of(required_job(&workflow, job_id), job_id);
         let provision_step = find_step_by_name(&job_steps, "Provision pinned cargo-nextest");
         let provision_reference = assert_verified_nextest_provisioning(provision_step, job_id);
@@ -352,27 +360,32 @@ fn should_compile_and_archive_every_lane_with_one_package_list() {
     assert!(compile_packages.contains(&"rest-contract".to_owned()));
     assert!(compile_packages.contains(&"astronomical-e2e".to_owned()));
     for archive_alias in [
+        "compile-ci-integration",
+        "compile-ci-unit-lib",
         "nextest-archive-unit-lib",
         "nextest-archive-integration",
         "nextest-archive-rest-api",
         "nextest-archive-e2e",
     ] {
-        assert_eq!(
-            lane_of_alias(archive_alias),
-            compile_lane,
-            "{archive_alias} must carry the compile step's package list"
-        );
+        assert_eq!(lane_of_alias(archive_alias), compile_lane);
     }
     let workflow = workflow_contract();
     let compile_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
-    let compile_step = find_step_by_name(&compile_steps, "Compile integration lane tests");
-    let compile_text = run_text_of(compile_step, "compile-integration");
-    assert!(
-        compile_text.contains(
-            "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" test-integration --timings --no-run --test rest_api_tests --test e2e"
-        ),
-        "the integration, REST and E2E lanes must compile in one command"
+    let compile_text = run_text_of(
+        find_step_by_name(&compile_steps, "Compile integration lane tests"),
+        "compile-integration",
     );
+    assert!(compile_text.contains(
+        "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" compile-ci-integration --timings --no-run"
+    ));
+    let unit_compile_steps = steps_of(required_job(&workflow, "unit-build"), "unit-build");
+    let unit_compile_text = run_text_of(
+        find_step_by_name(&unit_compile_steps, "Compile unit lane tests"),
+        "compile-unit",
+    );
+    assert!(unit_compile_text.contains(
+        "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" --package-slice \"${{ matrix.build_slice }}/2\" compile-ci-unit-lib --timings --no-run"
+    ));
 }
 
 /// The lane a lane alias builds its command from, read from the lane table
@@ -435,48 +448,48 @@ fn packages_in_lane(lane_name: &str) -> Vec<String> {
     package_names
 }
 
-/// Both compile with their own features, so they rebuild crates. In the build job
-/// every test lane would wait on them, and removing them outright would lose the proof
-/// that the daemon builds as a release does and the fixture library's tests. The
-/// daemon builds alone on demand (`workflow_dispatch`), and every crate is
-/// checked alone beside it without consuming a nightly macOS runner slot; the
-/// fixture tests run beside the build job when the fixture library changes.
+/// Standalone daemon and per-crate checks compile with their own features, so
+/// they run on demand in `standalone-daemon-build.yml` rather than blocking the
+/// PR build job; shared fixture unit tests run alongside in `neural-engine`.
 #[test]
 fn should_keep_the_standalone_builds_out_of_the_build_job() {
     let workflow = workflow_contract();
     let standalone_daemon_workflow = contract_support::standalone_daemon_workflow_contract();
     let standalone_triggers = triggers_of(&standalone_daemon_workflow);
     assert!(standalone_triggers.get("workflow_dispatch").is_some());
-    assert!(
-        standalone_triggers.get("schedule").is_none(),
-        "standalone-daemon-build.yml must stay on-demand without a schedule"
-    );
+    assert!(standalone_triggers.get("schedule").is_none());
     let standalone_daemon_steps = steps_of(
         required_job(&standalone_daemon_workflow, "standalone-daemon"),
         "standalone-daemon",
     );
-    let daemon_step = find_step_by_name(
-        &standalone_daemon_steps,
-        "Build the daemon on its own features",
-    );
     assert!(
-        run_text_of(daemon_step, "daemon-standalone-build")
-            .contains("cargo build --locked --bins -p astronomical-daemon")
+        run_text_of(
+            find_step_by_name(
+                &standalone_daemon_steps,
+                "Build the daemon on its own features"
+            ),
+            "daemon-standalone-build",
+        )
+        .contains("cargo build --locked --bins -p astronomical-daemon")
     );
-    let native_archive_step = find_step_by_name(
-        &standalone_daemon_steps,
-        "Provision verified native dependencies",
+    let native_archive_run = run_text_of(
+        find_step_by_name(
+            &standalone_daemon_steps,
+            "Provision verified native dependencies",
+        ),
+        "native-archive-provisioning",
     );
-    let native_archive_run = run_text_of(native_archive_step, "native-archive-provisioning");
     assert!(native_archive_run.contains("cargo xtask bootstrap-native-dependencies"));
     assert!(native_archive_run.contains("cargo xtask provision-bindgen-headers"));
-    let crate_check_step = find_step_by_name(
-        &standalone_daemon_steps,
-        "Check each crate on its own features",
-    );
     assert!(
-        run_text_of(crate_check_step, "crates-alone-check")
-            .contains("cargo xtask check-crates-alone")
+        run_text_of(
+            find_step_by_name(
+                &standalone_daemon_steps,
+                "Check each crate on its own features"
+            ),
+            "crates-alone-check",
+        )
+        .contains("cargo xtask check-crates-alone")
     );
     let parallel_steps = steps_of(required_job(&workflow, "neural-engine"), "neural-engine");
     let fixture_step = find_step_by_name(&parallel_steps, "Run the shared test-fixture unit tests");
@@ -507,189 +520,4 @@ fn should_keep_the_standalone_builds_out_of_the_build_job() {
         Some("detect-changes"),
         "waiting on the build job would put these back on the critical path"
     );
-}
-
-fn workflow_contract_targets(xtask_manifest_text: &str) -> Vec<&str> {
-    let mut contract_targets = Vec::new();
-    for manifest_line in xtask_manifest_text.lines() {
-        let Some(after_name) = manifest_line.strip_prefix("name = \"") else {
-            continue;
-        };
-        let target_name = after_name.trim_end_matches('"');
-        if target_name.starts_with("workflow_") && target_name.ends_with("_contract") {
-            contract_targets.push(target_name);
-        }
-    }
-    contract_targets
-}
-
-fn contract_targets_missing_from_lane<'a>(
-    contract_targets: &[&'a str],
-    lane_text: &str,
-) -> Vec<&'a str> {
-    let mut missing_targets = Vec::new();
-    for contract_target in contract_targets {
-        if !lane_runs_test_target(lane_text, contract_target) {
-            missing_targets.push(*contract_target);
-        }
-    }
-    missing_targets
-}
-
-/// Line by line, so a commented-out invocation does not count as running the
-/// target, and word by word, so `--test foo` never counts as `--test foo_bar`
-/// while one command may name several targets.
-fn lane_runs_test_target(lane_text: &str, test_target: &str) -> bool {
-    for lane_line in lane_text.lines() {
-        let trimmed_line = lane_line.trim();
-        if !trimmed_line.starts_with('#') && line_names_test_target(trimmed_line, test_target) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Whether one uncommented line passes `--test test_target`.
-fn line_names_test_target(lane_line: &str, test_target: &str) -> bool {
-    let line_words: Vec<&str> = lane_line.split_whitespace().collect();
-    for word_pair in line_words.windows(2) {
-        if word_pair[0] == "--test" && word_pair[1] == test_target {
-            return true;
-        }
-    }
-    false
-}
-
-#[test]
-fn should_count_a_target_named_among_several_but_never_a_longer_one() {
-    let lane_text = "cargo test --locked -p xtask --bin xtask --test first_journeys --test second_journeys\n# cargo test --test commented_journeys";
-    assert!(lane_runs_test_target(lane_text, "first_journeys"));
-    assert!(lane_runs_test_target(lane_text, "second_journeys"));
-    assert!(
-        !lane_runs_test_target(lane_text, "first"),
-        "a prefix of a named target is not that target"
-    );
-    assert!(!lane_runs_test_target(lane_text, "commented_journeys"));
-}
-
-/// The lane names its targets one by one, so a new contract passes locally and then
-/// never runs in CI. That happened to the xtask binary contract.
-#[test]
-fn should_run_every_workflow_contract_on_the_config_lane() {
-    let xtask_manifest_text =
-        std::fs::read_to_string(contract_support::repository_root().join("xtask/Cargo.toml"))
-            .expect("the xtask manifest should be readable");
-    let contract_targets = workflow_contract_targets(&xtask_manifest_text);
-    assert!(contract_targets.contains(&"workflow_xtask_binary_contract"));
-    let workflow = workflow_contract();
-    let lane_steps = steps_of(
-        required_job(&workflow, "config-contracts"),
-        "config-contracts",
-    );
-    let lane_step = find_step_by_name(&lane_steps, "Run workflow contracts");
-    let lane_text = run_text_of(lane_step, "config-contracts");
-    assert_eq!(
-        contract_targets_missing_from_lane(&contract_targets, lane_text),
-        Vec::<&str>::new()
-    );
-}
-
-#[test]
-fn should_report_a_contract_the_lane_leaves_out() {
-    let contract_targets = ["workflow_listed_contract", "workflow_forgotten_contract"];
-    assert_eq!(
-        contract_targets_missing_from_lane(
-            &contract_targets,
-            "cargo test --test workflow_listed_contract\n"
-        ),
-        vec!["workflow_forgotten_contract"]
-    );
-}
-
-#[test]
-fn should_not_count_a_commented_out_contract_as_running() {
-    assert!(!lane_runs_test_target(
-        "# cargo test --test workflow_listed_contract\n",
-        "workflow_listed_contract"
-    ));
-    assert!(lane_runs_test_target(
-        "  cargo test --locked -p xtask --test workflow_listed_contract",
-        "workflow_listed_contract"
-    ));
-}
-
-#[test]
-fn should_read_only_workflow_contracts_from_the_manifest() {
-    let manifest_text = "name = \"xtask\"\n\
-                         name = \"integration_gh_shim_journeys\"\n\
-                         name = \"workflow_listed_contract\"\n";
-    assert_eq!(
-        workflow_contract_targets(manifest_text),
-        vec!["workflow_listed_contract"]
-    );
-}
-
-/// Only `[[test]]` sections: the package and any binary also have a `name` line.
-fn xtask_test_targets(xtask_manifest_text: &str) -> Vec<&str> {
-    let mut test_targets = Vec::new();
-    let mut is_in_test_section = false;
-    for manifest_line in xtask_manifest_text.lines() {
-        if manifest_line.starts_with('[') {
-            is_in_test_section = manifest_line.trim() == "[[test]]";
-            continue;
-        }
-        if !is_in_test_section {
-            continue;
-        }
-        if let Some(after_name) = manifest_line.strip_prefix("name = \"") {
-            test_targets.push(after_name.trim_end_matches('"'));
-        }
-    }
-    test_targets
-}
-
-/// `autotests = false` means a target runs only where a lane names it, so a new one
-/// passes locally and then never runs in CI. Five targets sat like that.
-#[test]
-fn should_run_every_xtask_test_target_in_ci() {
-    let xtask_manifest_text =
-        std::fs::read_to_string(contract_support::repository_root().join("xtask/Cargo.toml"))
-            .expect("the xtask manifest should be readable");
-    let test_targets = xtask_test_targets(&xtask_manifest_text);
-    assert!(test_targets.contains(&"integration_gh_shim_journeys"));
-    let workflow = workflow_contract();
-    let config_steps = steps_of(
-        required_job(&workflow, "config-contracts"),
-        "config-contracts",
-    );
-    let config_step = find_step_by_name(&config_steps, "Run workflow contracts");
-    let repository_contracts_step =
-        find_step_by_name(&config_steps, "Run Rust repository contracts");
-    let neural_engine_steps = steps_of(required_job(&workflow, "neural-engine"), "neural-engine");
-    let xtask_tests_step =
-        find_step_by_name(&neural_engine_steps, "Run the xtask unit and journey tests");
-    let lanes_text = format!(
-        "{}\n{}\n{}",
-        run_text_of(config_step, "config-contracts"),
-        run_text_of(repository_contracts_step, "repository-contracts"),
-        run_text_of(xtask_tests_step, "xtask-unit-tests")
-    );
-    assert_eq!(
-        contract_targets_missing_from_lane(&test_targets, &lanes_text),
-        Vec::<&str>::new()
-    );
-}
-
-#[test]
-fn should_read_only_test_sections_from_the_manifest() {
-    let manifest_text = "[package]\nname = \"xtask\"\n\n\
-                         [[bin]]\nname = \"xtask\"\n\n\
-                         [[test]]\nname = \"listed_journeys\"\npath = \"tests/listed.rs\"\n";
-    assert_eq!(xtask_test_targets(manifest_text), vec!["listed_journeys"]);
-}
-
-#[test]
-fn should_find_no_test_targets_in_a_manifest_without_test_sections() {
-    let manifest_text = "[package]\nname = \"xtask\"\n";
-    assert_eq!(xtask_test_targets(manifest_text), Vec::<&str>::new());
 }

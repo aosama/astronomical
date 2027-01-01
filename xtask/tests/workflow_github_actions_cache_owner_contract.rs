@@ -197,6 +197,15 @@ fn github_actions_cache_owners_are_disjoint_composite_users() {
     let mut restored_paths: Vec<String> = Vec::new();
     assert_composite_github_actions_cache_owner(
         &verification_steps,
+        "rust-toolchain-cache",
+        &[
+            "~/.rustup/toolchains/nightly-20*",
+            "~/.rustup/update-hashes/nightly-20*",
+        ],
+        &mut restored_paths,
+    );
+    assert_composite_github_actions_cache_owner(
+        &verification_steps,
         "cargo-downloads-cache",
         &["~/.cargo/registry", "~/.cargo/git"],
         &mut restored_paths,
@@ -256,6 +265,39 @@ fn github_actions_cache_owners_are_disjoint_composite_users() {
         restored_paths.len(),
         deduplicated_paths.len(),
         "github_actions_cache owners overlap paths"
+    );
+}
+
+#[test]
+fn should_keep_config_contracts_github_actions_cache_owners_disjoint() {
+    let workflow = workflow_contract();
+    let contracts_steps = steps_of(
+        required_job(&workflow, "config-contracts"),
+        "config-contracts",
+    );
+    let mut contracts_restored_paths = Vec::new();
+    assert_composite_github_actions_cache_owner(
+        &contracts_steps,
+        "rust-toolchain-cache",
+        &[
+            "~/.rustup/toolchains/nightly-20*",
+            "~/.rustup/update-hashes/nightly-20*",
+        ],
+        &mut contracts_restored_paths,
+    );
+    assert_composite_github_actions_cache_owner(
+        &contracts_steps,
+        "cargo-downloads-cache",
+        &["~/.cargo/registry", "~/.cargo/git"],
+        &mut contracts_restored_paths,
+    );
+    let mut deduplicated_contracts_paths = contracts_restored_paths.clone();
+    deduplicated_contracts_paths.sort();
+    deduplicated_contracts_paths.dedup();
+    assert_eq!(
+        contracts_restored_paths.len(),
+        deduplicated_contracts_paths.len(),
+        "config-contracts github_actions_cache owners overlap paths"
     );
 }
 
@@ -441,6 +483,10 @@ fn should_flag_only_sccache_key_lines_without_the_tool_pin_hash() {
 fn should_rotate_every_sccache_key_with_the_tool_pin_manifest() {
     let workflow = workflow_contract();
     let mut inspected_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
+    inspected_steps.extend(steps_of(
+        required_job(&workflow, "unit-build"),
+        "unit-build",
+    ));
     let linux_workflow = linux_workspace_workflow_contract();
     inspected_steps.extend(steps_of(
         required_job(&linux_workflow, "linux-mlx"),
@@ -469,8 +515,8 @@ fn should_rotate_every_sccache_key_with_the_tool_pin_manifest() {
         }
     }
     assert_eq!(
-        inspected_key_line_count, 10,
-        "expected the restore key, two fallbacks, the budget key, and the save key on both the macOS build and the nightly Linux MLX workspace"
+        inspected_key_line_count, 13,
+        "expected restore + two fallbacks on unit-build and restore + two fallbacks + budget + save on both rust-core and nightly Linux MLX"
     );
 }
 

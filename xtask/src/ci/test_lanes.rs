@@ -35,6 +35,18 @@ pub(crate) const LANE_COMMANDS: &[LaneCommand] = &[
         target_words: "--lib --test integration_tests --test hardware_journeys",
     },
     LaneCommand {
+        alias_name: "compile-ci-integration",
+        lane_name: "integration",
+        leading_words: "test --no-fail-fast",
+        target_words: "--test integration_tests --test hardware_journeys --test rest_api_tests --test e2e",
+    },
+    LaneCommand {
+        alias_name: "compile-ci-unit-lib",
+        lane_name: "integration",
+        leading_words: "test --no-fail-fast",
+        target_words: "--lib",
+    },
+    LaneCommand {
         alias_name: "nextest-integration",
         lane_name: "nextest",
         leading_words: "nextest run --no-fail-fast",
@@ -50,7 +62,7 @@ pub(crate) const LANE_COMMANDS: &[LaneCommand] = &[
         alias_name: "nextest-archive-integration",
         lane_name: "integration",
         leading_words: "nextest archive --profile ci --archive-file target/nextest-archives/integration.tar.zst",
-        target_words: "--lib --test integration_tests --test hardware_journeys",
+        target_words: "--test integration_tests --test hardware_journeys",
     },
     LaneCommand {
         alias_name: "nextest-archive-rest-api",

@@ -24,7 +24,8 @@ use serde_yaml::Value;
 // falling back to the image's moving default.
 const PINNED_XCODE_ACTION: &str = "./.github/actions/assert-pinned-xcode";
 const PINNED_XCODE_STEP_NAME: &str = "Assert pinned Xcode toolchain";
-const MACOS_TOOLCHAIN_JOB_IDS: [&str; 3] = ["rust-core", "swift-node", "neural-engine"];
+const MACOS_TOOLCHAIN_JOB_IDS: [&str; 4] =
+    ["rust-core", "unit-build", "swift-node", "neural-engine"];
 /// A token only the resolution script uses; seeing it in a job's own run
 /// text means an inline copy of the shared action came back.
 const PINNED_XCODE_SCRIPT_MARKER: &str = "xcode_bundle_candidate";

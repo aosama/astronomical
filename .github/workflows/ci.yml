@@ -76,8 +76,10 @@ jobs:
       # other run is `all`. The three flags say which macOS Rust lanes run.
       rust_test_selection: ${{ steps.classify.outputs.rust_test_selection }}
       rust_core_required: ${{ steps.classify.outputs.rust_core_required }}
+      integration_contracts_required: ${{ steps.classify.outputs.integration_contracts_required }}
       rest_contracts_required: ${{ steps.classify.outputs.rest_contracts_required }}
       e2e_journeys_required: ${{ steps.classify.outputs.e2e_journeys_required }}
+      unit_slice_2_required: ${{ steps.classify.outputs.unit_slice_2_required }}
       # False only on a default-branch push whose exact tree already passed
       # on its pull request and that runs to publish entries of the
       # `github_actions_cache`: the build runs, the lanes that only run tests
@@ -89,6 +91,7 @@ jobs:
       xtask_tests_required: ${{ steps.classify.outputs.xtask_tests_required }}
       test_fixture_tests_required: ${{ steps.classify.outputs.test_fixture_tests_required }}
       changed_part_checks_required: ${{ steps.classify.outputs.changed_part_checks_required }}
+      expert_cache_replay_required: ${{ steps.classify.outputs.expert_cache_replay_required }}
       head_tree_id: ${{ steps.head-tree.outputs.tree_id }}
       xtask_binary_uploaded: ${{ steps.upload-xtask-binary.outcome == 'success' && 'true' || 'false' }}
     steps:
@@ -200,6 +203,19 @@ jobs:
         uses: ./.github/actions/assert-pinned-xcode
         with:
           xcode-version: ${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}
+      # Cache only the pinned dated nightly toolchain (never the preinstalled
+      # stable toolchain on the runner image) so warm runs skip downloading
+      # ~250 MiB of components from static.rust-lang.org.
+      - name: Restore pinned Rust toolchain from the github_actions_cache
+        id: rust-toolchain-cache
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: rust-toolchain
+          path: |
+            ~/.rustup/toolchains/nightly-20*
+            ~/.rustup/update-hashes/nightly-20*
+          key: astronomical-v2-rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
       # The Swift toolchain identity is resolved in swift-node instead: this
       # job no longer compiles Swift, and GitHub Actions does not share
       # GITHUB_ENV across jobs.
@@ -389,6 +405,10 @@ jobs:
           # and skips CMake, so native and Rust compilation never overlap on
           # the small hosted runners.
           xtask prewarm-native-build --profile core
+          if [ -f "$NATIVE_BUILD_ENTRY_DIRECTORY/share/mlx/mlx.metallib" ]; then
+            mkdir -p target/debug/Resources/share/mlx
+            cp "$NATIVE_BUILD_ENTRY_DIRECTORY/share/mlx/mlx.metallib" target/debug/Resources/share/mlx/mlx.metallib
+          fi
           [ -f "$ASTRONOMICAL_NATIVE_BUILD_STATUS_FILE" ] || {
             printf '%s\n' 'Error: native build status was not published' >&2
             exit 1
@@ -419,14 +439,10 @@ jobs:
           tail -f "$ASTRONOMICAL_NATIVE_BUILD_PROGRESS_FILE" &
           progress_tail_pid=$!
           trap 'kill "$progress_tail_pid" 2>/dev/null || true' EXIT
-          # One selection for the integration, REST and E2E lanes, because cargo
-          # unifies features per command: separate commands rebuilt 49 crates with
-          # different features, about 36 of this step's 108 seconds. The archive
-          # aliases carry the same package list, so packing them compiles nothing.
-          # This also builds the daemon and fixture workers the E2E journeys spawn.
-          # The selection narrows the alias's packages and test targets to the
-          # pull request's affected packages; `all` runs the alias unchanged.
-          xtask selected-cargo --selection "$RUST_TEST_SELECTION" test-integration --timings --no-run --test rest_api_tests --test e2e
+          # Compiles only the integration, REST and E2E test targets (plus
+          # daemon/worker binaries). Inline `--lib` unit-test harnesses (56% of
+          # total uncached compile work) compile in parallel in `unit-build`.
+          xtask selected-cargo --selection "$RUST_TEST_SELECTION" compile-ci-integration --timings --no-run
         timeout-minutes: 12
       - name: Classify native build result
         id: native-build-result
@@ -444,18 +460,11 @@ jobs:
             *) printf 'Error: unsupported native build status: %s\n' "$native_build_status" >&2; exit 1 ;;
           esac
           printf '[native-build-result] status=%s\n' "$native_build_status"
-      # The compiled test binaries and the daemon executables the journeys
-      # launch are packed into portable nextest archives (one per tier lane)
-      # and uploaded for the per-tier test jobs below: those jobs check out
-      # the source, download one archive, and run their filters without
-      # recompiling (issue #1553 phase 2b). The archive aliases carry the
-      # same package selections the compile step built.
       - name: Archive test binaries
         env:
           RUST_TEST_SELECTION: ${{ needs.detect-changes.outputs.rust_test_selection || 'all' }}
         run: |
           mkdir -p target/nextest-archives
-          xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-unit-lib
           xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-integration
           xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-rest-api
           xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-e2e
@@ -465,20 +474,8 @@ jobs:
         run: xtask ci-build-summary
         timeout-minutes: 1
 
-      # The clippy function-length budget is pre-commit territory only
-      # (policy, 2026-10-31). The complexity and duplication ratchets run in
-      # the hooks and again on the Linux config-contracts lane as a backstop;
-      # the macOS cargo-crap step that lived here cost 13 seconds of the
-      # critical path, 10 of them installing the tool.
-      - name: Upload unit test archive
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nextest-archive-unit-lib
-          path: target/nextest-archives/unit-lib.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
       - name: Upload integration test archive
+        if: ${{ needs.detect-changes.outputs.integration_contracts_required != 'false' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-archive-integration
@@ -510,6 +507,17 @@ jobs:
       # Test execution moved to the per-tier jobs below; the repository
       # contract scripts run in the config-contracts lane (issue #1553), and
       # the tier pyramid is a local tool (cargo xtask tier-pyramid).
+      - name: Save pinned Rust toolchain to the github_actions_cache
+        id: rust-toolchain-cache-save
+        if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch && steps.rust-toolchain-cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: save
+          owner: rust-toolchain
+          path: |
+            ~/.rustup/toolchains/nightly-20*
+            ~/.rustup/update-hashes/nightly-20*
+          key: astronomical-v2-rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
       - name: Save cargo downloads to the github_actions_cache
         id: cargo-downloads-cache-save
         if: ${{ !cancelled() && steps.cargo-downloads-cache.outputs.cache-hit != 'true' }}
@@ -919,6 +927,30 @@ jobs:
         uses: ./.github/actions/provision-xtask
         with:
           prebuilt-artifact-name: ${{ needs.detect-changes.outputs.xtask_binary_uploaded == 'true' && 'xtask-binary-linux-x64' || '' }}
+      - name: Restore pinned Rust toolchain from the github_actions_cache
+        id: rust-toolchain-cache
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: rust-toolchain
+          path: |
+            ~/.rustup/toolchains/nightly-20*
+            ~/.rustup/update-hashes/nightly-20*
+          key: astronomical-v2-rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+      - name: Restore cargo downloads from the github_actions_cache
+        id: cargo-downloads-cache
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: cargo-downloads
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       # The pinned toolchain file makes rustup provision the exact nightly
       # rustfmt contributors run locally before the check executes, so a
       # formatting failure is never a version disagreement between the
@@ -1007,7 +1039,7 @@ jobs:
       # in pure Rust on Linux (no GPU, sub-second) so miss-rate and
       # prefetch-policy regressions fail PRs deterministically.
       - name: Run deterministic astro_expert_cache replay gate
-        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
+        if: ${{ needs.detect-changes.outputs.expert_cache_replay_required == 'true' }}
         run: |
           cargo test --locked -p memory-policy --lib -- astro_expert_cache_model
         timeout-minutes: 3
@@ -1058,6 +1090,28 @@ jobs:
       - name: Report compiler cache use
         if: ${{ always() && needs.detect-changes.outputs.rust_contracts_required == 'true' }}
         run: sccache --show-stats || true
+      - name: Save pinned Rust toolchain to the github_actions_cache
+        id: rust-toolchain-cache-save
+        if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch && needs.detect-changes.outputs.rust_contracts_required == 'true' && steps.rust-toolchain-cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: save
+          owner: rust-toolchain
+          path: |
+            ~/.rustup/toolchains/nightly-20*
+            ~/.rustup/update-hashes/nightly-20*
+          key: astronomical-v2-rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+      - name: Save cargo downloads to the github_actions_cache
+        id: cargo-downloads-cache-save
+        if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch && needs.detect-changes.outputs.rust_contracts_required == 'true' && steps.cargo-downloads-cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: save
+          owner: cargo-downloads
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
       # These read files only, so they run on every change, toolchain or not.
       - name: Run file contracts
         run: |
@@ -1217,9 +1271,189 @@ jobs:
   # (nextest's slice partition deals tests out round-robin so slow GPU tests
   # spread evenly across all four slices). The matrix stays one job to the
   # verdict, like the Linux lane's two architectures.
+  # Parallel unit-test compilation across two snake-balanced package slices
+  # (#3757): inline `--lib` unit-test harnesses account for 56% of uncached
+  # compile time, so two dedicated 3-vCPU builders compile them in parallel
+  # with `rust-core` (read-only cache restores, zero cache-save contention) and
+  # skip completely on default-branch publishing-only pushes.
+  unit-build:
+    name: macOS unit build
+    if: ${{ always() && (needs.detect-changes.result != 'success' || (needs.detect-changes.outputs.rust_core_required == 'true' && needs.detect-changes.outputs.rust_test_runs_required != 'false')) }}
+    needs: detect-changes
+    runs-on: xcode-27
+    concurrency:
+      group: macos-unit-build-${{ matrix.build_slice }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: false
+    timeout-minutes: 12
+    env:
+      SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        build_slice: [1, 2]
+    steps:
+      - name: Configure native build progress
+        run: |
+          printf 'ASTRONOMICAL_NATIVE_BUILD_PROGRESS_FILE=%s/astronomical-native-build-progress\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          : > "$RUNNER_TEMP/astronomical-native-build-progress"
+      - name: Require successful change classification
+        if: ${{ needs.detect-changes.result != 'success' }}
+        run: |
+          printf '%s\n' 'Error: required macOS verification could not classify the changed content' >&2
+          exit 1
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Assert pinned Xcode toolchain
+        uses: ./.github/actions/assert-pinned-xcode
+        with:
+          xcode-version: ${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}
+      - name: Restore pinned Rust toolchain from the github_actions_cache
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: rust-toolchain
+          path: |
+            ~/.rustup/toolchains/nightly-20*
+            ~/.rustup/update-hashes/nightly-20*
+          key: astronomical-v2-rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+      - name: Restore cargo downloads from the github_actions_cache
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: cargo-downloads
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Provision the xtask binary
+        uses: ./.github/actions/provision-xtask
+      - name: Compute the native build identity github_actions_cache key
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          native_identity_file="$RUNNER_TEMP/astronomical-native-identity"
+          xtask native-fingerprint --explain --target aarch64-apple-darwin --profile core > "$native_identity_file"
+          native_build_identity="$(tr -d '[:space:]' < "$native_identity_file")"
+          native_build_store_directory="$HOME/Library/Caches/Astronomical/native-builds"
+          native_store_schema_version="$(tr -d '[:space:]' < crates/foundation/native-build/src/native-build-store-schema-version)"
+          native_build_entry_directory="$native_build_store_directory/v$native_store_schema_version/entries/$native_build_identity"
+          {
+            printf 'NATIVE_BUILD_IDENTITY=%s\n' "$native_build_identity"
+            printf 'NATIVE_BUILD_ENTRY_DIRECTORY=%s\n' "$native_build_entry_directory"
+            printf 'ASTRONOMICAL_NATIVE_BUILD_STORE_DIR=%s\n' "$native_build_store_directory"
+            printf 'ASTRONOMICAL_NATIVE_BUILD_STATUS_FILE=%s/astronomical-native-build-status\n' "$RUNNER_TEMP"
+            printf 'ASTRONOMICAL_NEURAL_ENGINE_BRIDGE_CACHE_DIR=%s\n' "$HOME/Library/Caches/Astronomical/neural-engine-bridge"
+            printf 'SCCACHE_DIR=%s\n' "$HOME/Library/Caches/Astronomical/sccache"
+            printf '%s\n' 'RUSTC_WRAPPER=sccache'
+            printf '%s\n' 'CARGO_PROFILE_DEV_DEBUG=0'
+            printf '%s\n' 'CARGO_PROFILE_TEST_DEBUG=0'
+            printf 'SCCACHE_CACHE_SIZE=%s\n' "700M"
+            printf '%s\n' 'CARGO_INCREMENTAL=0'
+          } >> "$GITHUB_ENV"
+      - name: Restore native archives from the github_actions_cache
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: native-archives
+          path: ~/Library/Caches/Astronomical/native-dependencies
+          key: astronomical-v2-native-archives-${{ runner.os }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**') }}
+      - name: Restore the native build from the github_actions_cache
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: native-build
+          path: ${{ env.NATIVE_BUILD_ENTRY_DIRECTORY }}
+          key: astronomical-v2-native-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_BUILD_IDENTITY }}
+      - name: Restore Neural Engine native bridge from the github_actions_cache
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: neural-engine-bridge
+          path: ~/Library/Caches/Astronomical/neural-engine-bridge
+          key: astronomical-v2-neural-engine-bridge-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('crates/hardware/neural-engine/build.rs', 'crates/hardware/neural-engine/native/**') }}
+      - name: Restore sccache from the github_actions_cache
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: sccache
+          path: ~/Library/Caches/Astronomical/sccache
+          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-700m
+          restore-keys: |
+            astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-
+      - name: Provision pinned cargo-nextest
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-nextest@0.9.154
+          fallback: none
+      - name: Provision verified native dependencies
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        run: xtask bootstrap-native-dependencies
+      - name: Set maximum parallel build jobs
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        run: |
+          printf 'CARGO_BUILD_JOBS=%s\n' "$(sysctl -n hw.logicalcpu)" >> "$GITHUB_ENV"
+          printf 'ASTRONOMICAL_NATIVE_BUILD_JOBS=%s\n' "$(sysctl -n hw.logicalcpu)" >> "$GITHUB_ENV"
+      - name: Build native library
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          xtask prewarm-native-build --profile core
+          if [ -f "$NATIVE_BUILD_ENTRY_DIRECTORY/share/mlx/mlx.metallib" ]; then
+            mkdir -p target/debug/Resources/share/mlx
+            cp "$NATIVE_BUILD_ENTRY_DIRECTORY/share/mlx/mlx.metallib" target/debug/Resources/share/mlx/mlx.metallib
+          fi
+        timeout-minutes: 10
+      - name: Compile unit lane tests
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        shell: bash
+        env:
+          RUST_TEST_SELECTION: ${{ needs.detect-changes.outputs.rust_test_selection || 'all' }}
+        run: |
+          set -euo pipefail
+          xtask selected-cargo --selection "$RUST_TEST_SELECTION" --package-slice "${{ matrix.build_slice }}/2" compile-ci-unit-lib --timings --no-run
+        timeout-minutes: 10
+      - name: Archive test binaries
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        env:
+          RUST_TEST_SELECTION: ${{ needs.detect-changes.outputs.rust_test_selection || 'all' }}
+        run: |
+          mkdir -p target/nextest-archives
+          xtask selected-cargo --selection "$RUST_TEST_SELECTION" --package-slice "${{ matrix.build_slice }}/2" nextest-archive-unit-lib
+        timeout-minutes: 4
+      - name: Publish CI build performance summary
+        if: ${{ always() && (matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false') }}
+        run: xtask ci-build-summary
+        timeout-minutes: 1
+      - name: Upload unit test archive
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive-unit-lib-${{ matrix.build_slice }}
+          path: target/nextest-archives/unit-lib.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Print sccache statistics
+        if: ${{ always() && (matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false') }}
+        run: sccache --show-stats || true
+
   unit-tests:
     name: Unit tests
-    needs: [detect-changes, rust-core]
+    needs: [detect-changes, unit-build]
     # Left out only when the classifier says these exact bytes already passed
     # and the run exists to publish (`rust_test_runs_required`). An answer
     # that is missing keeps the lane, and the implicit success() still skips
@@ -1244,11 +1478,13 @@ jobs:
           tool: cargo-nextest@0.9.154
           fallback: none
       - name: Download unit test archive
+        if: ${{ matrix.test_slice <= 2 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nextest-archive-unit-lib
+          name: nextest-archive-unit-lib-${{ (matrix.test_slice <= 2 && '1') || '2' }}
           path: ${{ runner.temp }}/nextest-archive
       - name: Run Unit tests from the build archive
+        if: ${{ matrix.test_slice <= 2 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
         env:
           # A narrowed archive may hold no test of this lane's kind; a full
           # run still fails on zero tests, which would mean a broken archive.
@@ -1264,7 +1500,7 @@ jobs:
           # which nextest extracts from the archive before the first test
           # starts; its digest was pinned into these binaries at compile time.
           export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/nextest-extract/target/debug/Resources/share/mlx/mlx.metallib"
-          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ matrix.test_slice }}/4"
+          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ ((matrix.test_slice - 1) % 2) + 1 }}/2"
 
   integration-tests:
     name: Integration, REST and end-to-end tests
@@ -1288,11 +1524,13 @@ jobs:
           tool: cargo-nextest@0.9.154
           fallback: none
       - name: Download integration test archive
+        if: ${{ !cancelled() && needs.detect-changes.outputs.integration_contracts_required != 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-archive-integration
           path: ${{ runner.temp }}/nextest-archive
       - name: Run Integration tests from the build archive
+        if: ${{ !cancelled() && needs.detect-changes.outputs.integration_contracts_required != 'false' }}
         env:
           # A narrowed archive may hold no test of this lane's kind; a full
           # run still fails on zero tests, which would mean a broken archive.
@@ -1415,6 +1653,26 @@ jobs:
         uses: ./.github/actions/assert-pinned-xcode
         with:
           xcode-version: ${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}
+      - name: Restore pinned Rust toolchain from the github_actions_cache
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: rust-toolchain
+          path: |
+            ~/.rustup/toolchains/nightly-20*
+            ~/.rustup/update-hashes/nightly-20*
+          key: astronomical-v2-rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+      - name: Restore cargo downloads from the github_actions_cache
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: cargo-downloads
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       # The prebuilt, digest-verified release through the same pinned action
       # the lanes use for nextest: `cargo xtask install-verification-tools`
       # would first compile xtask cold, which costs more than this whole lane
@@ -1555,7 +1813,7 @@ jobs:
   # a lane skipped for any other reason fails the gate.
   verdict:
     name: CI verdict
-    needs: [detect-changes, rust-core, unit-tests, integration-tests, neural-engine, swift-node, config-contracts, notices-freshness, catalog-check, opencode-plugin]
+    needs: [detect-changes, rust-core, unit-build, unit-tests, integration-tests, neural-engine, swift-node, config-contracts, notices-freshness, catalog-check, opencode-plugin]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -1574,6 +1832,7 @@ jobs:
           changed_part_checks_required="${{ needs.detect-changes.outputs.changed_part_checks_required }}"
           rust_test_runs_required="${{ needs.detect-changes.outputs.rust_test_runs_required }}"
           rust_core_result="${{ needs.rust-core.result }}"
+          unit_build_result="${{ needs.unit-build.result }}"
           unit_tests_result="${{ needs.unit-tests.result }}"
           integration_tests_result="${{ needs.integration-tests.result }}"
           neural_engine_result="${{ needs.neural-engine.result }}"
@@ -1592,7 +1851,7 @@ jobs:
           # affected packages the lane does not test.
           lane_left_out_by_selection() {
             case "$1" in
-              rust-core|unit-tests|integration-tests) [ "$rust_core_required" = "false" ] ;;
+              rust-core|unit-build|unit-tests|integration-tests) [ "$rust_core_required" = "false" ] ;;
               # The lane's four checks each follow one part of the repository;
               # it does not start when the change touches none of them.
               neural-engine) [ "$changed_part_checks_required" = "false" ] ;;
@@ -1604,7 +1863,7 @@ jobs:
           # really ran and succeeded.
           tests_already_passed_on_this_tree() {
             case "$1" in
-              unit-tests|integration-tests) [ "$rust_test_runs_required" = "false" ] && [ "$rust_core_result" = "success" ] ;;
+              unit-build|unit-tests|integration-tests) [ "$rust_test_runs_required" = "false" ] && [ "$rust_core_result" = "success" ] ;;
               *) return 1 ;;
             esac
           }
@@ -1612,7 +1871,7 @@ jobs:
           if [ "$macos_verification_required" != "true" ]; then
             macos_lanes_may_skip=true
           fi
-          for lane_result_pair in "rust-core:$rust_core_result" "unit-tests:$unit_tests_result" "integration-tests:$integration_tests_result" "neural-engine:$neural_engine_result" "swift-node:$swift_node_result"; do
+          for lane_result_pair in "rust-core:$rust_core_result" "unit-build:$unit_build_result" "unit-tests:$unit_tests_result" "integration-tests:$integration_tests_result" "neural-engine:$neural_engine_result" "swift-node:$swift_node_result"; do
             lane_name="${lane_result_pair%%:*}"
             lane_result="${lane_result_pair##*:}"
             case "$lane_result" in

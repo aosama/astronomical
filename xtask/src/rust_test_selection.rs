@@ -16,6 +16,7 @@
 mod cargo_config_edit;
 mod external_reads;
 mod narrowed_alias;
+mod package_slicing;
 mod selection;
 mod workspace_graph;
 
@@ -26,6 +27,8 @@ mod external_reads_tests;
 #[cfg(test)]
 mod narrowed_alias_tests;
 #[cfg(test)]
+mod package_slicing_tests;
+#[cfg(test)]
 mod selection_tests;
 #[cfg(test)]
 pub(crate) mod workspace_graph_tests;
@@ -35,6 +38,7 @@ use std::path::Path;
 use std::process::Command;
 
 pub(crate) use narrowed_alias::{alias_arguments, narrowed_alias_arguments, whole_alias_arguments};
+use package_slicing::{PackageSlice, slice_packages_by_weight};
 pub(crate) use selection::{RustTestSelection, is_beneath_one_of, readers_of, select_rust_tests};
 pub(crate) use workspace_graph::WorkspaceGraph;
 
@@ -42,6 +46,8 @@ pub(crate) use workspace_graph::WorkspaceGraph;
 const REST_CONTRACTS_PACKAGE: &str = "astronomical-daemon";
 /// The package whose `e2e` target the end-to-end lane runs.
 const E2E_JOURNEYS_PACKAGE: &str = "astronomical-e2e";
+/// Integration test target names compiled for `integration.tar.zst`.
+const INTEGRATION_ARCHIVE_TARGETS: &[&str] = &["integration_tests", "hardware_journeys"];
 
 /// Which macOS Rust lanes a run needs, from the classifier's verdict and the
 /// selection.
@@ -49,27 +55,69 @@ const E2E_JOURNEYS_PACKAGE: &str = "astronomical-e2e";
 pub(crate) struct RustLaneRequirements {
     /// The macOS build and the unit and integration lanes that use its archive.
     pub rust_core: bool,
+    pub integration_contracts: bool,
     pub rest_contracts: bool,
     pub e2e_journeys: bool,
+    pub unit_slice_2: bool,
+}
+
+pub(crate) fn rust_lane_requirements_for(
+    repository_root: &Path,
+    macos_verification_required: bool,
+    rust_test_selection: &RustTestSelection,
+) -> RustLaneRequirements {
+    let workspace_graph = workspace_metadata(repository_root)
+        .ok()
+        .and_then(|metadata| WorkspaceGraph::from_metadata(&metadata, repository_root).ok());
+    rust_lane_requirements(
+        macos_verification_required,
+        rust_test_selection,
+        workspace_graph.as_ref(),
+    )
 }
 
 pub(crate) fn rust_lane_requirements(
     macos_verification_required: bool,
     rust_test_selection: &RustTestSelection,
+    workspace_graph: Option<&WorkspaceGraph>,
 ) -> RustLaneRequirements {
-    let (rust_core, rest_contracts, e2e_journeys) = match rust_test_selection {
-        RustTestSelection::All { .. } => (true, true, true),
-        RustTestSelection::Packages(package_names) => (
-            !package_names.is_empty(),
-            package_names.contains(REST_CONTRACTS_PACKAGE),
-            package_names.contains(E2E_JOURNEYS_PACKAGE),
-        ),
-    };
+    let (rust_core, integration_contracts, rest_contracts, e2e_journeys, unit_slice_2) =
+        match rust_test_selection {
+            RustTestSelection::All { .. } => (true, true, true, true, true),
+            RustTestSelection::Packages(package_names) => (
+                !package_names.is_empty(),
+                selection_has_integration_targets(package_names, workspace_graph),
+                package_names.contains(REST_CONTRACTS_PACKAGE),
+                package_names.contains(E2E_JOURNEYS_PACKAGE),
+                package_names.len() >= 2,
+            ),
+        };
     RustLaneRequirements {
         rust_core: macos_verification_required && rust_core,
+        integration_contracts: macos_verification_required && integration_contracts,
         rest_contracts: macos_verification_required && rest_contracts,
         e2e_journeys: macos_verification_required && e2e_journeys,
+        unit_slice_2: macos_verification_required && unit_slice_2,
     }
+}
+
+fn selection_has_integration_targets(
+    package_names: &BTreeSet<String>,
+    workspace_graph: Option<&WorkspaceGraph>,
+) -> bool {
+    let Some(workspace_graph) = workspace_graph else {
+        return !package_names.is_empty();
+    };
+    package_names.iter().any(|package_name| {
+        workspace_graph
+            .packages
+            .get(package_name)
+            .is_some_and(|package| {
+                INTEGRATION_ARCHIVE_TARGETS
+                    .iter()
+                    .any(|target_name| package.test_target_names.contains(*target_name))
+            })
+    })
 }
 
 /// The alias whose package list is the set of packages the macOS lanes test.
@@ -210,45 +258,20 @@ pub(crate) fn selection_from_output_value(output_value: &str) -> RustTestSelecti
     }
 }
 
-/// `cargo xtask selected-cargo --selection VALUE ALIAS [ARGUMENT ...]`:
-/// runs the alias narrowed to the selection, or says why it runs nothing.
+struct SelectedCargoArguments<'a> {
+    selection_value: &'a str,
+    package_slice: Option<PackageSlice>,
+    alias_name: &'a str,
+    extra_arguments: &'a [String],
+}
+
+/// `cargo xtask selected-cargo --selection VALUE [--package-slice K/N] ALIAS [ARGUMENT ...]`:
+/// runs the alias narrowed to the selection (and optional balanced slice), or says why it runs nothing.
 pub fn run_selected_cargo(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
-    let [
-        selection_flag,
-        selection_value,
-        alias_name,
-        extra_arguments @ ..,
-    ] = arguments
-    else {
-        return Err(format!(
-            "{STATUS_PREFIX} usage: cargo xtask selected-cargo --selection all|none|PACKAGES ALIAS [ARGUMENT ...]"
-        ));
-    };
-    if selection_flag != "--selection" {
-        return Err(format!(
-            "{STATUS_PREFIX} expected --selection, got {selection_flag}"
-        ));
-    }
-    let rust_test_selection = selection_from_output_value(selection_value);
-    let cargo_arguments = match &rust_test_selection {
-        RustTestSelection::All { .. } => {
-            let alias_text = read_alias_text(repository_root, alias_name)?;
-            Some(whole_alias_arguments(&alias_text, extra_arguments))
-        }
-        RustTestSelection::Packages(package_names) => {
-            let workspace_graph = WorkspaceGraph::from_metadata(
-                &workspace_metadata(repository_root)?,
-                repository_root,
-            )?;
-            let alias_text = read_alias_text(repository_root, alias_name)?;
-            narrowed_alias_arguments(
-                &alias_text,
-                extra_arguments,
-                package_names,
-                &workspace_graph,
-            )
-        }
-    };
+    let parsed_arguments = parse_selected_cargo_arguments(arguments)?;
+    let cargo_arguments = resolve_selected_cargo_arguments(repository_root, &parsed_arguments)?;
+    let alias_name = parsed_arguments.alias_name;
+    let selection_value = parsed_arguments.selection_value;
     let Some(cargo_arguments) = cargo_arguments else {
         eprintln!(
             "{STATUS_PREFIX} alias={alias_name} status=skipped reason=no-selected-package-has-these-targets"
@@ -257,6 +280,96 @@ pub fn run_selected_cargo(repository_root: &Path, arguments: &[String]) -> Resul
     };
     eprintln!("{STATUS_PREFIX} alias={alias_name} status=start selection={selection_value}");
     run_cargo(repository_root, &cargo_arguments)
+}
+
+fn resolve_selected_cargo_arguments(
+    repository_root: &Path,
+    parsed_arguments: &SelectedCargoArguments<'_>,
+) -> Result<Option<Vec<String>>, String> {
+    let rust_test_selection = selection_from_output_value(parsed_arguments.selection_value);
+    let alias_text = read_alias_text(repository_root, parsed_arguments.alias_name)?;
+    if matches!(rust_test_selection, RustTestSelection::All { .. })
+        && parsed_arguments.package_slice.is_none()
+    {
+        return Ok(Some(whole_alias_arguments(
+            &alias_text,
+            parsed_arguments.extra_arguments,
+        )));
+    }
+    let workspace_graph =
+        WorkspaceGraph::from_metadata(&workspace_metadata(repository_root)?, repository_root)?;
+    let effective_packages = effective_selected_packages(
+        repository_root,
+        &rust_test_selection,
+        parsed_arguments.package_slice,
+        &workspace_graph,
+    )?;
+    Ok(narrowed_alias_arguments(
+        &alias_text,
+        parsed_arguments.extra_arguments,
+        &effective_packages,
+        &workspace_graph,
+    ))
+}
+
+fn effective_selected_packages(
+    repository_root: &Path,
+    selection: &RustTestSelection,
+    package_slice: Option<PackageSlice>,
+    workspace_graph: &WorkspaceGraph,
+) -> Result<BTreeSet<String>, String> {
+    let base_packages = match selection {
+        RustTestSelection::All { .. } => lane_package_names(repository_root)?,
+        RustTestSelection::Packages(package_names) => package_names.clone(),
+    };
+    Ok(match package_slice {
+        Some(slice) => {
+            slice_packages_by_weight(&base_packages, workspace_graph, repository_root, slice)
+        }
+        None => base_packages,
+    })
+}
+
+fn selected_cargo_usage_error() -> String {
+    format!(
+        "{STATUS_PREFIX} usage: cargo xtask selected-cargo --selection all|none|PACKAGES [--package-slice K/N] ALIAS [ARGUMENT ...]"
+    )
+}
+
+fn parse_selected_cargo_arguments(
+    arguments: &[String],
+) -> Result<SelectedCargoArguments<'_>, String> {
+    let [selection_flag, selection_value, rest @ ..] = arguments else {
+        return Err(selected_cargo_usage_error());
+    };
+    if selection_flag != "--selection" {
+        return Err(format!(
+            "{STATUS_PREFIX} expected --selection, got {selection_flag}"
+        ));
+    }
+    if rest.first().map(String::as_str) == Some("--package-slice") {
+        let [_, slice_text, alias_name, extra_arguments @ ..] = rest else {
+            return Err(selected_cargo_usage_error());
+        };
+        let package_slice = PackageSlice::parse(slice_text)
+            .map_err(|problem| format!("{STATUS_PREFIX} {problem}"))?;
+        Ok(SelectedCargoArguments {
+            selection_value,
+            package_slice: Some(package_slice),
+            alias_name,
+            extra_arguments,
+        })
+    } else {
+        let [alias_name, extra_arguments @ ..] = rest else {
+            return Err(selected_cargo_usage_error());
+        };
+        Ok(SelectedCargoArguments {
+            selection_value,
+            package_slice: None,
+            alias_name,
+            extra_arguments,
+        })
+    }
 }
 
 fn run_cargo(repository_root: &Path, cargo_arguments: &[String]) -> Result<(), String> {

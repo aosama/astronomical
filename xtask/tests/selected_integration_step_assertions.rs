@@ -9,7 +9,11 @@ use serde_yaml::Value;
 /// lane, each only when test impact selection holds its package; a missing
 /// flag (a failed classification) keeps it running, and `!cancelled()` lets
 /// it report after an earlier group of tests failed.
-const SELECTED_INTEGRATION_STEPS: [(&str, &str); 2] = [
+const SELECTED_INTEGRATION_STEPS: [(&str, &str); 3] = [
+    (
+        "Run Integration tests from the build archive",
+        "${{ !cancelled() && needs.detect-changes.outputs.integration_contracts_required != 'false' }}",
+    ),
     (
         "Run REST contracts from the build archive",
         "${{ !cancelled() && needs.detect-changes.outputs.rest_contracts_required != 'false' }}",
