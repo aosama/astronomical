@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use model_discovery::families::qwen35::{
+use model_discovery::families::qwen4_hybrid::{
     QWEN_ANE_VISION_MANIFEST_FILE_NAME, QwenAneVisionAttentionTiling, QwenAneVisionManifest,
-    QwenAneVisionWeightEncoding, discover_qwen3_5_model,
+    QwenAneVisionWeightEncoding, discover_qwen4_hybrid_model,
 };
 use serde_json::{Map, Value, json};
 
@@ -321,7 +321,7 @@ fn should_package_hybrid_qwen4_model_stripping_dedicated_vision_shard_and_paddin
     );
 
     let discovered =
-        discover_qwen3_5_model(output.path(), "qwen4-hybrid").expect("hybrid model discovers");
+        discover_qwen4_hybrid_model(output.path(), "qwen4-hybrid").expect("hybrid model discovers");
     let model_discovery::ModelCapabilities::Chat(caps) = discovered.capabilities else {
         panic!("expected chat capabilities");
     };

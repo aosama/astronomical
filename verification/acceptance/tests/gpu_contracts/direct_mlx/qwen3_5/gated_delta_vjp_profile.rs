@@ -12,8 +12,8 @@ use std::rc::Rc;
 use mlx_bridge::{MlxArray, MlxArrayVector, MlxCError, MlxClosure, vjp_of_closure};
 use mlx_performance_profiler::{MeasuredJob, ReportLocation, measure_job};
 use model_primitives::synthetic_weights_test_support::shakespeare_values;
-use qwen35::qwen3_5_core::model_math::differentiable_gated_delta::DifferentiableGatedDelta;
-use qwen35::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
+use qwen4_hybrid::qwen3_5_core::model_math::differentiable_gated_delta::DifferentiableGatedDelta;
+use qwen4_hybrid::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::serial;
 

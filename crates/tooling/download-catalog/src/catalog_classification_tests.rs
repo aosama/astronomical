@@ -9,6 +9,7 @@ fn should_read_every_family_the_registry_names() {
     for family_identifier in [
         "qwen3_5",
         "qwen3_5_moe",
+        "qwen4_hybrid",
         "prism_hadamard_qwen35",
         "flux2_klein",
         "qwen_image_21",

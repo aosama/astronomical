@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use model_discovery::families::qwen35::{
+use model_discovery::families::qwen4_hybrid::{
     DEFAULT_QWEN_ANE_MIXER_OUT_TILE_TOKENS, QwenAnePrefillWeightEncoding,
 };
 use neural_engine::documents::w8a8_linear_projection::DEFAULT_CONTRACTION_PART_WIDTH;

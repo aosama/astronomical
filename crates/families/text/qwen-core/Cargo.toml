@@ -1,6 +1,6 @@
 [package]
 name = "qwen-core"
-description = "Shared Qwen 3.5 / Qwen 4 configuration, artifact validation, quantization profiles, decoder layouts, text stack, and vision processor."
+description = "Retired legacy support crate placeholder (removed in Phase 12, #3733); Qwen4 artifact logic moved to qwen4-hybrid."
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -10,56 +10,12 @@ version.workspace = true
 
 [package.metadata.astronomical]
 family-role = "support"
-test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
-direct-mlx-lane-feature = "direct-mlx"
+test-lanes = []
 
 [lints]
 workspace = true
 
 [features]
 default = []
-direct-mlx = [
-    "qwen-format/direct-mlx",
-    "text-generation/direct-mlx",
-    "dep:runtime-integration",
-    "dep:mlx-bridge",
-    "engine-core/direct-mlx",
-    "model-primitives/direct-mlx",
-    "artifact-validation/direct-mlx",
-]
-test-support = ["dep:test-harness", "qwen-format/test-support"]
-
-[dependencies]
-artifact-validation = { path = "../../../foundation/artifact-validation" }
-chat-protocol = { path = "../../../foundation/chat-protocol" }
-config = { path = "../../../foundation/config" }
-engine-core = { path = "../../../engine/engine-core" }
-expert-atlas = { path = "../../../weight-formats/expert-atlas" }
-ipc-protocol = { path = "../../../contracts/ipc-protocol" }
-memory-policy = { path = "../../../foundation/memory-policy" }
-mlx-bridge = { workspace = true, optional = true }
-model-discovery = { path = "../../../foundation/model-discovery" }
-model-primitives = { path = "../../../engine/model-primitives" }
-qwen-format = { path = "../qwen-format" }
-qwen4-ngram-store = { path = "../../../foundation/qwen4-ngram-store" }
-runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
-test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"], optional = true }
-text-generation = { path = "../text-generation" }
-base64.workspace = true
-fancy-regex.workspace = true
-image.workspace = true
-safetensors.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
-thiserror.workspace = true
-tokenizers.workspace = true
-tracing.workspace = true
-
-[dev-dependencies]
-ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
-model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }
-test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"] }
-text-generation = { path = "../text-generation", features = ["test-support"] }
-serial_test.workspace = true
-tempfile = "=3.27.0"
+direct-mlx = []
+test-support = []

@@ -32,7 +32,7 @@ fn should_discover_all_live_default_world_and_isolated_mlx_crates_from_workspace
         "model-primitives",
         "engine-core",
         "model-serving",
-        "qwen35",
+        "qwen4-hybrid",
         "inkling2",
         "flux2-klein",
         "clef",

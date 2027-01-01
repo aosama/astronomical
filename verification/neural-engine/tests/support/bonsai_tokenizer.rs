@@ -7,7 +7,7 @@
 
 use ipc_protocol::RequestId;
 use ipc_protocol::chat_command_test_support::single_user_turn_command;
-use qwen35::{Qwen3_5ArtifactValidator, Qwen3_5Tokenizer, ValidatedQwen3_5Artifact};
+use qwen4_hybrid::{Qwen3_5ArtifactValidator, Qwen3_5Tokenizer, ValidatedQwen3_5Artifact};
 use test_harness::test_run::TestRunContext;
 
 const CODING_FIXTURE: &str =

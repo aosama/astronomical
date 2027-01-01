@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use model_discovery::families::qwen35::{
+use model_discovery::families::qwen4_hybrid::{
     DEFAULT_QWEN_ANE_MIXER_OUT_TILE_TOKENS, QWEN_ANE_PREFILL_MANIFEST_FILE_NAME,
     QwenAnePrefillManifest, QwenAnePrefillWeightEncoding,
 };

@@ -3,6 +3,7 @@ mod artifact_traits;
 pub mod dense_tensor_spec;
 #[cfg(feature = "direct-mlx")]
 mod dtype_validation;
+pub mod memory_geometry;
 pub mod moe_mtp_head_tensor_spec;
 pub mod quantized_expert_layer_plan;
 pub mod qwen4_exp_tensor_spec;
@@ -24,6 +25,7 @@ pub use artifact_traits::QwenFormatArtifact;
 pub use artifact_traits::QwenVisionSidecarArtifact;
 #[cfg(feature = "direct-mlx")]
 pub use dtype_validation::bound_dtype_matches_profile;
+pub use memory_geometry::{QwenMemoryGeometryError, measure_qwen_moe_memory_geometry};
 pub use quantized_expert_layer_plan::{
     build_quantized_expert_layer_plan, build_quantized_expert_layer_plan_with_stored_names,
     build_quantized_expert_layer_plan_with_stored_names_and_safetensors_header_cache,

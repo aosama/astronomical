@@ -15,19 +15,19 @@ use neural_engine::documents::shared_expert::{
     SharedExpertBuildOptions, SharedExpertLayerWeights, SharedExpertShape,
     shared_expert_multifunction_package,
 };
-use qwen35::qwen3_5_core::model::attention::attention_in_engine::{
+use qwen4_hybrid::qwen3_5_core::model::attention::attention_in_engine::{
     AneOverlapTileRequest, AttentionInEngine, FullAttentionInRequest,
 };
-use qwen35::qwen3_5_core::model::attention::shared_expert_engine::SharedExpertOverlapEngine;
-use qwen35::qwen3_5_core::model_math::decoder_layer_weights::{
+use qwen4_hybrid::qwen3_5_core::model::attention::shared_expert_engine::SharedExpertOverlapEngine;
+use qwen4_hybrid::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights, Qwen3_5FullAttentionWeights,
     Qwen3_5LinearAttentionWeights,
 };
-use qwen35::qwen3_5_core::neural_engine::neural_engine_attention_in_offload::{
+use qwen4_hybrid::qwen3_5_core::neural_engine::neural_engine_attention_in_offload::{
     NeuralEngineAttentionInOffload, NeuralEngineAttnGateOverlap,
 };
-use qwen35::qwen4_exp::layer_weights::flash_next_layer_weights;
-use qwen35::{Qwen3_5TextModel, Qwen4ExpModelBaseExt as _};
+use qwen4_hybrid::qwen4_exp::layer_weights::flash_next_layer_weights;
+use qwen4_hybrid::{Qwen3_5TextModel, Qwen4ExpModelBaseExt as _};
 
 use super::parity_harness::read_mlx_reference_f32;
 use super::qwen4_phase0_model::{
@@ -135,8 +135,8 @@ fn cosine_mlx(runtime: &runtime_integration::MlxRuntime, a: &MlxArray, b: &MlxAr
 
 fn advance_one_qwen4_moe_layer(
     model: &Qwen3_5TextModel,
-    moe: &qwen35::qwen3_5_text::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights,
-    ff_read: &qwen35::qwen4_exp::hyper_connection::LaneRead,
+    moe: &qwen4_hybrid::qwen3_5_text::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights,
+    ff_read: &qwen4_hybrid::qwen4_exp::hyper_connection::LaneRead,
     layer_index: usize,
 ) -> MlxArray {
     let mut attr = model_primitives::PerformanceAttribution::disabled();
@@ -148,7 +148,7 @@ fn advance_one_qwen4_moe_layer(
             expert_pager,
             layer_index,
             true,
-            qwen35::Qwen3_5MoEPagedExecutionMode::ProductionDefault,
+            qwen4_hybrid::Qwen3_5MoEPagedExecutionMode::ProductionDefault,
             &mut attr,
         )
         .expect("GPU MoE");

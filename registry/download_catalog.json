@@ -629,7 +629,7 @@
         {
             "huggingface_id": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
             "revision": "1818a053e7a73515b84be7661dd628c4db7e375f",
-            "family": "qwen3_5",
+            "family": "qwen4_hybrid",
             "approximate_size_bytes": 35221034290,
             "approximate_memory_bytes": 23737005436,
             "minimum_memory_bytes": 4923864730,
@@ -646,7 +646,7 @@
         {
             "huggingface_id": "ahmedihamdy/Qwen4-35B-A3B-oQ4e-vision-DFLASH2",
             "revision": "18cb2850e4329f70e6b2d48f8e86eb9d02b006ca",
-            "family": "qwen3_5",
+            "family": "qwen4_hybrid",
             "approximate_size_bytes": 35626578549,
             "approximate_memory_bytes": 24142219539,
             "minimum_memory_bytes": 5329078833,
@@ -663,7 +663,7 @@
         {
             "huggingface_id": "ahmedihamdy/Qwen4-35B-A3B-Unsloth-4bit-vision-DFLASH2",
             "revision": "0fc6e8a0ef8a5e907f73dcd9a7143815bd17b97d",
-            "family": "qwen3_5",
+            "family": "qwen4_hybrid",
             "approximate_size_bytes": 35882794204,
             "approximate_memory_bytes": 25183121446,
             "minimum_memory_bytes": 5571728408,
@@ -680,7 +680,7 @@
         {
             "huggingface_id": "ahmedihamdy/Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
             "revision": "dfb5c5ffc769e32bcb571fdb08a61c7f95c935ec",
-            "family": "qwen3_5",
+            "family": "qwen4_hybrid",
             "approximate_size_bytes": 36480209201,
             "approximate_memory_bytes": 24289978950,
             "minimum_memory_bytes": 5571728408,
@@ -697,7 +697,7 @@
         {
             "huggingface_id": "mlx-community/Qwen4-35B-A3B-oQ6e-mtp",
             "revision": "d60cd0314fde847dc6e2eae7ed757006fefbb7ed",
-            "family": "qwen3_5",
+            "family": "qwen4_hybrid",
             "approximate_size_bytes": 48722679606,
             "approximate_memory_bytes": 31446842214,
             "minimum_memory_bytes": 5476726426,
@@ -714,7 +714,7 @@
         {
             "huggingface_id": "mlx-community/Qwen3.8-Flash-Next-4bit-mtp",
             "revision": "825df623302aeebc434f44ca9122827b04f9a0f1",
-            "family": "qwen3_5",
+            "family": "qwen4_hybrid",
             "approximate_size_bytes": 113273816235,
             "approximate_memory_bytes": 113273816235,
             "minimum_memory_bytes": 5729056792,

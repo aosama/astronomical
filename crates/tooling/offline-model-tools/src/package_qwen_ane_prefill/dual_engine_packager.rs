@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use model_discovery::families::qwen35::{
+use model_discovery::families::qwen4_hybrid::{
     QwenAneAttentionInSliceManifest, QwenAneAttnGateSliceManifest, QwenAnePrefillWeightEncoding,
     QwenAneSharedExpertSliceManifest,
 };

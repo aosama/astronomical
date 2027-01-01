@@ -1,5 +1,6 @@
 [package]
 name = "qwen35"
+description = "Retired legacy family crate placeholder (removed in Phase 12, #3733); replaced by qwen35-dense, qwen35-moe, prism-ternary, and qwen4-hybrid."
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -7,55 +8,12 @@ repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
-# The test lanes this package runs in. `cargo xtask lane-cargo` builds each
-# lane's command from these declarations (issue #2473, Step 6), so no alias
-# lists packages by hand; an empty list says the package is in no lane.
 [package.metadata.astronomical]
-test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
-direct-mlx-lane-feature = "direct-mlx"
+test-lanes = []
 
 [lints]
 workspace = true
 
 [features]
 default = []
-direct-mlx = ["qwen-core/direct-mlx", "qwen-model-core/direct-mlx", "qwen4-flash-next/direct-mlx", "qwen-backbone/direct-mlx", "text-generation/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "engine-core/direct-mlx", "model-primitives/direct-mlx"]
-
-# The Qwen 3.5 family (issue #2340). One-way edge: nothing here may depend on
-# model-serving or on the decision models above it;
-# `cargo xtask check-architecture` enforces the serving edge.
-[dependencies]
-config = { path = "../../../foundation/config" }
-engine-core = { path = "../../../engine/engine-core" }
-model-primitives = { path = "../../../engine/model-primitives" }
-# The shared Qwen configuration, artifact, text, and vision foundation (issue #3430).
-qwen-core = { path = "../qwen-core" }
-# The shared Qwen 3.5 GPU model math, Qwen3_5ModelBase, and kernel capability probes (issue #3430).
-qwen-model-core = { path = "../qwen-model-core" }
-# Flash-Next / Qwen 4 architectural layer (hyper-connections, PLE n-gram, sparse attention, offload) (issue #3430).
-qwen4-flash-next = { path = "../qwen4-flash-next" }
-# Shared Qwen 3.5 / Qwen 4 streaming text model backbone (issue #3430).
-qwen-backbone = { path = "../qwen-backbone" }
-# The text shell: the generation loop this family plugs its engines into.
-text-generation = { path = "../text-generation" }
-ipc-protocol = { path = "../../../contracts/ipc-protocol" }
-memory-policy = { path = "../../../foundation/memory-policy" }
-runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
-mlx-bridge = { workspace = true, optional = true }
-thiserror.workspace = true
-tokio.workspace = true
-tracing.workspace = true
-
-[dev-dependencies]
-artifact-validation = { path = "../../../foundation/artifact-validation" }
-qwen-core = { path = "../qwen-core", features = ["test-support"] }
-ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
-text-generation = { path = "../text-generation", features = ["test-support"] }
-model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }
-test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"] }
-libc.workspace = true
-# start_paused virtual time for #[tokio::test(start_paused = true)] bodies.
-tokio = { workspace = true, features = ["test-util"] }
-# The GPU tests sample the process-global MLX allocator, so they serialize.
-serial_test.workspace = true
-tempfile = "=3.27.0"
+direct-mlx = []

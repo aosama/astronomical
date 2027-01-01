@@ -27,6 +27,7 @@ pub mod phonon;
 pub mod prism_ternary;
 pub mod qwen35;
 pub mod qwen35_moe;
+pub mod qwen4_hybrid;
 pub mod qwen_image_21;
 mod registered_model_families;
 pub mod whisper;
@@ -73,11 +74,14 @@ pub use qwen_image_21::{
     QwenImage21DirectoryVerificationError, discover_qwen_image_21_model,
     verify_qwen_image_21_model_directory,
 };
+pub use qwen4_hybrid::{
+    QWEN4_EXP_MODEL_TYPE, QWEN4_HYBRID_FAMILY_DESCRIPTION, QWEN4_HYBRID_MODEL_FAMILY,
+    QWEN4_MOE_DEFAULT_REASONING_EFFORT, QWEN4_MOE_MODEL_TYPE, QWEN4_MOE_REASONING_EFFORTS,
+    discover_qwen4_hybrid_model, is_qwen4_moe_config,
+};
 pub use qwen35::{
     MINIMUM_SERVABLE_CONTEXT_WINDOW_TOKENS, QWEN3_5_FAMILY_DESCRIPTION, QWEN3_5_MODEL_FAMILY,
-    QWEN4_HYBRID_TRANSITIONAL_FAMILY_DESCRIPTION, QWEN4_HYBRID_TRANSITIONAL_MODEL_FAMILY,
-    context_window_tokens, discover_qwen3_5_model, discover_qwen4_hybrid_transitional_model,
-    required_shard_file_names,
+    context_window_tokens, discover_qwen3_5_model, required_shard_file_names,
 };
 pub use qwen35_moe::{
     QWEN3_5_MOE_FAMILY_DESCRIPTION, QWEN3_5_MOE_MODEL_FAMILY, discover_qwen3_5_moe_model,

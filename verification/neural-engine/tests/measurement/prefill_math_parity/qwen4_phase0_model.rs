@@ -7,16 +7,16 @@ use std::time::{Duration, Instant};
 use engine_core::AstroDecoderStateCacheState;
 use mlx_bridge::{MlxArray, MlxCompiledSwiGlu};
 use model_primitives::PerformanceAttribution;
-use qwen35::qwen3_5_core::model_math::decoder_layer_weights::{
+use qwen4_hybrid::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
     Qwen3_5DecoderLayerWeights,
 };
-use qwen35::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
-use qwen35::qwen3_5_text::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
-use qwen35::qwen4_exp::layer_weights::{FlashNextLayerWeights, flash_next_layer_weights};
-use qwen35::qwen4_exp::request_state::layer_and_qwen4_exp_state;
-use qwen35::qwen4_exp::sparse_attention::SparseAttentionIndexerForwardOptions;
-use qwen35::{
+use qwen4_hybrid::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
+use qwen4_hybrid::qwen3_5_text::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
+use qwen4_hybrid::qwen4_exp::layer_weights::{FlashNextLayerWeights, flash_next_layer_weights};
+use qwen4_hybrid::qwen4_exp::request_state::layer_and_qwen4_exp_state;
+use qwen4_hybrid::qwen4_exp::sparse_attention::SparseAttentionIndexerForwardOptions;
+use qwen4_hybrid::{
     Qwen3_5ArtifactValidator, Qwen3_5MoEPagedExecutionMode, Qwen3_5TextModel, Qwen3_5Tokenizer,
     Qwen4ExpModelBaseExt as _, RequestDecoderStateStack, TextModelChunkingConfiguration,
 };
@@ -110,7 +110,7 @@ pub(super) fn load_qwen4_audit_model() -> LoadedQwen4AuditModel {
 fn configure_qwen4_audit_residency(model: &mut Qwen3_5TextModel) {
     model
         .materialize_target_weights_with(
-            qwen35::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+            qwen4_hybrid::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
         )
         .expect("materialize target weights");
     model.open_memory_governor();
@@ -231,7 +231,7 @@ pub(super) fn run_qwen4_layer_attention_prefix(
 ) -> (
     MlxArray,
     MlxArray,
-    qwen35::qwen4_exp::hyper_connection::LaneRead,
+    qwen4_hybrid::qwen4_exp::hyper_connection::LaneRead,
 ) {
     let architecture = model
         .config
@@ -288,8 +288,8 @@ fn dispatch_qwen4_attention_block(
     layer_weights: &Qwen3_5DecoderLayerWeights,
     flash_next: &FlashNextLayerWeights,
     layer_state: &mut AstroDecoderStateCacheState,
-    qwen4_state: &mut qwen35::qwen4_exp::request_state::Qwen4ExpRequestState,
-    architecture: &qwen35::qwen3_5_core::configuration::Qwen4ExpArchitecture,
+    qwen4_state: &mut qwen4_hybrid::qwen4_exp::request_state::Qwen4ExpRequestState,
+    architecture: &qwen4_hybrid::qwen3_5_core::configuration::Qwen4ExpArchitecture,
     layer_index: usize,
     token_count: i32,
 ) -> MlxArray {

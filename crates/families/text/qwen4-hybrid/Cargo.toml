@@ -1,0 +1,80 @@
+[package]
+name = "qwen4-hybrid"
+description = "Isolated 4-lane Qwen4 Hybrid (qwen4_exp / qwen4_moe) chat model family: hyper-connections, Layer-1 PLE n-gram SSD store, Qwen Sparse Attention, Dual ANE+GPU prefill/vision offload, and 4-lane DFlash2/MTP speculative verification."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
+direct-mlx-lane-feature = "direct-mlx"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+direct-mlx = [
+    "artifact-validation/direct-mlx",
+    "astro-expert-cache/direct-mlx",
+    "engine-core/direct-mlx",
+    "model-primitives/direct-mlx",
+    "qwen-format/direct-mlx",
+    "text-generation/direct-mlx",
+    "dep:graph-host-step",
+    "graph-host-step/direct-mlx",
+    "dep:mlx-bridge",
+    "dep:neural-engine",
+    "dep:neural-engine-runtime",
+    "dep:runtime-integration",
+]
+
+[dependencies]
+artifact-validation = { path = "../../../foundation/artifact-validation" }
+astro-expert-cache = { path = "../../../engine/astro-expert-cache" }
+chat-protocol = { path = "../../../foundation/chat-protocol" }
+engine-core = { path = "../../../engine/engine-core" }
+expert-atlas = { path = "../../../weight-formats/expert-atlas" }
+expert-record-reader = { path = "../../../engine/expert-record-reader" }
+graph-host-step = { path = "../../../engine/graph-host-step", optional = true }
+ipc-protocol = { path = "../../../contracts/ipc-protocol" }
+memory-policy = { path = "../../../foundation/memory-policy" }
+metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarations" }
+mlx-bridge = { workspace = true, optional = true }
+model-primitives = { path = "../../../engine/model-primitives" }
+neural-engine-runtime = { path = "../../../engine/neural-engine-runtime", optional = true }
+qwen-format = { path = "../qwen-format" }
+qwen4-ngram-store = { path = "../../../foundation/qwen4-ngram-store" }
+runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
+text-generation = { path = "../text-generation" }
+base64.workspace = true
+fancy-regex.workspace = true
+image.workspace = true
+safetensors.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokenizers.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+neural-engine = { path = "../../../hardware/neural-engine", features = ["mlx-hand-off"], optional = true }
+
+[build-dependencies]
+metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarations" }
+
+[dev-dependencies]
+ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
+libc.workspace = true
+model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }
+qwen-format = { path = "../qwen-format", features = ["test-support"] }
+serial_test.workspace = true
+tempfile = "=3.27.0"
+test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"] }
+text-generation = { path = "../text-generation", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }

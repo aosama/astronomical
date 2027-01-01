@@ -8,7 +8,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Instant;
 
-use model_discovery::families::qwen35::discover_qwen3_5_model;
+use model_discovery::families::qwen4_hybrid::discover_qwen4_hybrid_model;
 use neural_engine::core_ml::compile_model_to;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -175,8 +175,8 @@ pub(crate) fn write_manifest_bytes_and_discover_qwen(
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(default_model_id);
-    discover_qwen3_5_model(output_directory, model_id)
-        .ok_or_else(|| "finished hybrid directory failed Qwen3.5/Qwen4 model discovery".to_owned())
+    discover_qwen4_hybrid_model(output_directory, model_id)
+        .ok_or_else(|| "finished hybrid directory failed Qwen4 hybrid model discovery".to_owned())
 }
 
 /// Reads the next CLI flag value after `flag`, or returns an error including `usage`.

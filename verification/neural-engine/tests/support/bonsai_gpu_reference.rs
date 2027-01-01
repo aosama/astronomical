@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs, MlxDtype};
 use neural_engine::decoder_run::token_sampling::most_likely_token;
-use qwen35::qwen3_5_text::model::RequestDecoderStateStack;
-use qwen35::{Qwen3_5ArtifactValidator, Qwen3_5TextModel, TextModelChunkingConfiguration};
+use qwen4_hybrid::qwen3_5_text::model::RequestDecoderStateStack;
+use qwen4_hybrid::{Qwen3_5ArtifactValidator, Qwen3_5TextModel, TextModelChunkingConfiguration};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use test_harness::test_run::TestRunContext;
 use text_generation::ProcessedImage;
@@ -61,7 +61,7 @@ impl BonsaiGpuReference {
             .expect("the model loads on the GPU");
         model
             .materialize_target_weights_with(
-                qwen35::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+                qwen4_hybrid::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
             )
             .expect("the model keeps every layer");
         Self { model, tokenizer }
@@ -115,7 +115,7 @@ impl BonsaiGpuReference {
                     layer_state,
                     None,
                     None,
-                    qwen35::Qwen3_5MoEPagedExecutionMode::ProductionDefault,
+                    qwen4_hybrid::Qwen3_5MoEPagedExecutionMode::ProductionDefault,
                     None,
                     &mut attribution,
                 )
@@ -227,7 +227,7 @@ impl BonsaiGpuReference {
                     layer_state,
                     None,
                     None,
-                    qwen35::Qwen3_5MoEPagedExecutionMode::ProductionDefault,
+                    qwen4_hybrid::Qwen3_5MoEPagedExecutionMode::ProductionDefault,
                     None,
                     &mut attribution,
                 )

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use model_discovery::families::qwen35::{
+use model_discovery::families::qwen4_hybrid::{
     DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS, QwenAneVisionAttentionTiling,
     QwenAneVisionWeightEncoding,
 };

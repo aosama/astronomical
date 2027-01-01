@@ -38,7 +38,7 @@ fn assert_shipped_qwen4_35b_chat_entry(
     extra_required_paths: &[&str],
 ) {
     assert_eq!(entry.revision(), expected_revision);
-    assert_eq!(entry.family().as_str(), "qwen3_5");
+    assert_eq!(entry.family().as_str(), "qwen4_hybrid");
     assert_eq!(entry.role(), DownloadCatalogRole::Chat);
     assert!(!entry.experimental() && !entry.get_started());
     assert_eq!(entry.upstream_license(), Some("Apache-2.0"));

@@ -46,8 +46,8 @@
         Chat(build_chat_runtime::<model_serving::Qwen35MoeChatFamily>)
     ),
     model_family!(
-        QWEN4_HYBRID_TRANSITIONAL_FAMILY_DESCRIPTION,
-        Chat(build_chat_runtime::<model_serving::Qwen3_5ChatFamily>)
+        QWEN4_HYBRID_FAMILY_DESCRIPTION,
+        Chat(build_chat_runtime::<model_serving::Qwen4HybridChatFamily>)
     ),
     model_family!(
         PRISM_HADAMARD_QWEN35_FAMILY_DESCRIPTION,

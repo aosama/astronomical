@@ -52,17 +52,16 @@ pub use ::model_primitives::*;
 // The text generation shell and optional text families (issues #2340, #2994).
 #[cfg(feature = "family-bonsai-ane")]
 pub use ::bonsai_ane::BonsaiAneLoadError;
-#[cfg(feature = "family-qwen35")]
-pub use ::qwen35::*;
+#[cfg(feature = "family-qwen4-hybrid")]
+pub use ::qwen4_hybrid::*;
 pub use ::text_generation::*;
 
 // The chat construction contract lives here, above every family, so
-// `qwen35` does not depend on this crate. Qwen's own startup bundle stays
-// in `qwen35`.
+// `qwen4-hybrid` does not depend on this crate.
 #[cfg(all(
     feature = "direct-mlx",
     any(
-        feature = "family-qwen35",
+        feature = "family-qwen4-hybrid",
         feature = "family-qwen35-dense",
         feature = "family-qwen35-moe",
         feature = "family-prism-ternary",
@@ -77,8 +76,8 @@ pub use chat_family::BonsaiAneChatFamily;
 pub use chat_family::Inkling2ChatFamily;
 #[cfg(all(feature = "direct-mlx", feature = "family-prism-ternary"))]
 pub use chat_family::PrismTernaryChatFamily;
-#[cfg(all(feature = "direct-mlx", feature = "family-qwen35"))]
-pub use chat_family::Qwen3_5ChatFamily;
+#[cfg(all(feature = "direct-mlx", feature = "family-qwen4-hybrid"))]
+pub use chat_family::Qwen4HybridChatFamily;
 #[cfg(all(feature = "direct-mlx", feature = "family-qwen35-dense"))]
 pub use chat_family::Qwen35DenseChatFamily;
 #[cfg(all(feature = "direct-mlx", feature = "family-qwen35-moe"))]
@@ -86,7 +85,7 @@ pub use chat_family::Qwen35MoeChatFamily;
 #[cfg(all(
     feature = "direct-mlx",
     any(
-        feature = "family-qwen35",
+        feature = "family-qwen4-hybrid",
         feature = "family-qwen35-dense",
         feature = "family-qwen35-moe",
         feature = "family-prism-ternary",
@@ -98,7 +97,7 @@ pub use chat_family::{ChatFamilyConstruction, ChatRuntimeParts};
 #[cfg(all(
     feature = "direct-mlx",
     any(
-        feature = "family-qwen35",
+        feature = "family-qwen4-hybrid",
         feature = "family-qwen35-dense",
         feature = "family-qwen35-moe",
         feature = "family-prism-ternary",
@@ -110,7 +109,7 @@ mod chat_generation_processor;
 #[cfg(all(
     feature = "direct-mlx",
     any(
-        feature = "family-qwen35",
+        feature = "family-qwen4-hybrid",
         feature = "family-qwen35-dense",
         feature = "family-qwen35-moe",
         feature = "family-prism-ternary",

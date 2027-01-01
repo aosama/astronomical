@@ -8,7 +8,7 @@ use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput, WorkerEvent,
 };
 
-#[cfg(feature = "family-qwen35")]
+#[cfg(feature = "family-qwen4-hybrid")]
 use crate::Qwen3_5GenerationProcessor;
 use crate::TextInferenceRequest;
 use crate::model_generation_processor::{
@@ -16,8 +16,9 @@ use crate::model_generation_processor::{
     PreparedModelGeneration,
 };
 
-#[cfg(feature = "family-qwen35")]
-type Qwen3_5RequestOutput = <Qwen3_5GenerationProcessor as ModelGenerationProcessor>::RequestOutput;
+#[cfg(feature = "family-qwen4-hybrid")]
+type Qwen4HybridRequestOutput =
+    <Qwen3_5GenerationProcessor as ModelGenerationProcessor>::RequestOutput;
 #[cfg(feature = "family-inkling2")]
 type Inkling2RequestOutput =
     <::inkling2::Inkling2GenerationProcessor as ModelGenerationProcessor>::RequestOutput;
@@ -44,8 +45,8 @@ type PreparedChatGeneration = Result<
 type TranslatedChatToken = Result<ModelGeneratedTokenTranslation, ModelGenerationOutputError>;
 
 pub enum ChatGenerationProcessor {
-    #[cfg(feature = "family-qwen35")]
-    Qwen3_5(Box<Qwen3_5GenerationProcessor>),
+    #[cfg(feature = "family-qwen4-hybrid")]
+    Qwen4Hybrid(Box<Qwen3_5GenerationProcessor>),
     #[cfg(feature = "family-qwen35-dense")]
     Qwen35Dense(Box<::qwen35_dense::Qwen3_5GenerationProcessor>),
     #[cfg(feature = "family-qwen35-moe")]
@@ -61,8 +62,8 @@ pub enum ChatGenerationProcessor {
 /// One request's reply state, in the format of the family that prepared it.
 pub enum ChatRequestOutput {
     /// Boxed: far larger than the other family's state.
-    #[cfg(feature = "family-qwen35")]
-    Qwen3_5(Box<Qwen3_5RequestOutput>),
+    #[cfg(feature = "family-qwen4-hybrid")]
+    Qwen4Hybrid(Box<Qwen4HybridRequestOutput>),
     #[cfg(feature = "family-qwen35-dense")]
     Qwen35Dense(Box<Qwen35DenseRequestOutput>),
     #[cfg(feature = "family-qwen35-moe")]
@@ -81,8 +82,8 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
 
     fn ready_event(&self) -> WorkerEvent {
         match self {
-            #[cfg(feature = "family-qwen35")]
-            Self::Qwen3_5(processor) => processor.ready_event(),
+            #[cfg(feature = "family-qwen4-hybrid")]
+            Self::Qwen4Hybrid(processor) => processor.ready_event(),
             #[cfg(feature = "family-qwen35-dense")]
             Self::Qwen35Dense(processor) => processor.ready_event(),
             #[cfg(feature = "family-qwen35-moe")]
@@ -98,10 +99,10 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
 
     fn prepare_chat_generation(&self, command: &ChatGenerationCommand) -> PreparedChatGeneration {
         match self {
-            #[cfg(feature = "family-qwen35")]
-            Self::Qwen3_5(processor) => {
+            #[cfg(feature = "family-qwen4-hybrid")]
+            Self::Qwen4Hybrid(processor) => {
                 wrap_prepared_generation(processor.prepare_chat_generation(command), |output| {
-                    ChatRequestOutput::Qwen3_5(Box::new(output))
+                    ChatRequestOutput::Qwen4Hybrid(Box::new(output))
                 })
             }
             #[cfg(feature = "family-qwen35-dense")]
@@ -137,8 +138,8 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
 
     fn is_end_of_sequence_token(&self, generated_token_id: u32) -> bool {
         match self {
-            #[cfg(feature = "family-qwen35")]
-            Self::Qwen3_5(processor) => processor.is_end_of_sequence_token(generated_token_id),
+            #[cfg(feature = "family-qwen4-hybrid")]
+            Self::Qwen4Hybrid(processor) => processor.is_end_of_sequence_token(generated_token_id),
             #[cfg(feature = "family-qwen35-dense")]
             Self::Qwen35Dense(processor) => processor.is_end_of_sequence_token(generated_token_id),
             #[cfg(feature = "family-qwen35-moe")]
@@ -161,8 +162,8 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
         // only one enum variant exists and the cross-family guard is unreachable.
         #[allow(unreachable_patterns)]
         match (self, request_output) {
-            #[cfg(feature = "family-qwen35")]
-            (Self::Qwen3_5(processor), ChatRequestOutput::Qwen3_5(request_output)) => {
+            #[cfg(feature = "family-qwen4-hybrid")]
+            (Self::Qwen4Hybrid(processor), ChatRequestOutput::Qwen4Hybrid(request_output)) => {
                 processor.translate_generated_token(request_output, generated_token_id)
             }
             #[cfg(feature = "family-qwen35-dense")]
@@ -195,8 +196,8 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
     ) -> Result<Vec<ChatGenerationOutput>, ModelGenerationOutputError> {
         #[allow(unreachable_patterns)]
         match (self, request_output) {
-            #[cfg(feature = "family-qwen35")]
-            (Self::Qwen3_5(processor), ChatRequestOutput::Qwen3_5(request_output)) => {
+            #[cfg(feature = "family-qwen4-hybrid")]
+            (Self::Qwen4Hybrid(processor), ChatRequestOutput::Qwen4Hybrid(request_output)) => {
                 processor.finish_request_output(request_output)
             }
             #[cfg(feature = "family-qwen35-dense")]

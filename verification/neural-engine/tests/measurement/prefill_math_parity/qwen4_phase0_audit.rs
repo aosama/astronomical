@@ -11,12 +11,12 @@
 use std::path::Path;
 
 use mlx_bridge::{MlxArray, MlxCompiledSwiGlu, MlxDtype};
-use qwen35::Qwen3_5TextModel;
-use qwen35::qwen3_5_core::model_math::decoder_layer_weights::{
+use qwen4_hybrid::Qwen3_5TextModel;
+use qwen4_hybrid::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderLayerWeights,
 };
-use qwen35::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
-use qwen35::qwen4_exp::layer_weights::flash_next_layer_weights;
+use qwen4_hybrid::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
+use qwen4_hybrid::qwen4_exp::layer_weights::flash_next_layer_weights;
 use runtime_integration::MlxRuntime;
 
 use super::parity_harness::read_mlx_reference_f32;
