@@ -9,7 +9,7 @@ Follow `AGENTS.md`, `docs/glossary.md`, `profiling-and-measuring-llm-gpu-perform
 
 ## Non-negotiable boundaries
 
-1. **Public CoreML8 only in shipping code:** Everything that ships in Astronomical (direct Sparkle builds and sandboxed Mac App Store builds) MUST use 100% public Core ML (`iOS18` MLProgram / `.mlpackage` + `MLModel` / `MLState` / `MLComputePlan`). Never depend on private frameworks (`AppleNeuralEngine.framework`, `Espresso.framework`, `_ANEInMemoryModel`, `e5rt_*`) or undocumented private MIL attributes in shipping code.
+1. **Public APIs & stock macOS SIP only in shipping code:** Everything that ships in Astronomical (direct Sparkle builds and sandboxed Mac App Store builds) MUST run with stock macOS SIP enabled using 100% public Core ML (`iOS18` MLProgram / `.mlpackage` + `MLModel` / `MLState` / `MLComputePlan`) or public Core AI (`crates/hardware/neural-engine/src/core_ai/` on supported OS/SDKs). Never depend on private frameworks (`AppleNeuralEngine.framework`, `Espresso.framework`, `_ANEInMemoryModel`, `e5rt_*`), undocumented private MIL attributes, or SIP relaxation (`csrutil enable --without fs`) in shipping code.
 2. **Compilation is not placement:** Core ML can compile, load, and return exact numerical outputs while silently running 100% of your ops on CPU. Always load with `CpuAndNeuralEngine` (never `.all`) and fail closed unless `MLComputePlan` reports `operations_off_neural_engine == 0` and `gpu == 0`.
 3. **Hosted CI has no ANE passthrough:** Hosted macOS GitHub Actions runners cannot execute ANE silicon paths. Never claim numeric parity, hardware placement, or wall-clock speedups without running locally on real Apple Silicon.
 4. **Formal names and binary gigabytes:** Use exact memory/cache names from `docs/glossary.md` (`astro_neural_engine_program_cache`, `neural_engine_wired_bytes`, `astro_ssd_prompt_cache`, `mlx_working_buffers`) and binary gigabytes (`1 GiB = 2^30 bytes`) in code, logs, and tests.
@@ -18,7 +18,7 @@ Follow `AGENTS.md`, `docs/glossary.md`, `profiling-and-measuring-llm-gpu-perform
 
 | Primitive | Role | Where it lives |
 |---|---|---|
-| Core ML bridge & placement | Compile `.mlpackage`, inspect `MLComputePlan`, manage `MLModel` / `MLState`, track `neural_engine_wired_bytes` | `crates/hardware/neural-engine/src/core_ml/` |
+| Core ML & Core AI bridges | Compile `.mlpackage`, inspect `MLComputePlan`, manage `MLModel` / `MLState` / `CoreAI`, track `neural_engine_wired_bytes` | `crates/hardware/neural-engine/src/core_ml/`, `core_ai/` |
 | Compiled artifact lifecycle | Compile to final path, move/discard `.mlmodelc` in `astro_neural_engine_program_cache` | `crates/hardware/neural-engine/src/core_ml/compiled_model_files.rs` |
 | MLX ↔ IOSurface hand-off | Zero-copy/minimal-copy `Float16`/`BFloat16` transfer and page-aligned staging pool | `mlx_hand_off.rs`, `page_aligned_fp16_pool.rs`, `core_ml/tiled_surface_pair.rs` |
 | Concurrent prefill branch runners | Async ANE overlap for Shared Expert / output gates alongside GPU kernels | `decoder_run/mixer_out_runner.rs`, `attention_in_runner.rs`, `async_tile_runner.rs` |
@@ -59,8 +59,8 @@ Detect chip family from the CPU brand string, never from `MacXX,Y` model identif
 | **M1 (`A13/H13`)** | `int4-LUT` (`constexpr_lut_to_dense`) and `sparse` only (`int8` and `blockwise` fold to FP16 with zero speed gain) | Spatial/contraction max `16,384`; conv `kW <= 13`; floating-point accumulator swamping; `slice_by_size` on last axis can clamp `\|v\| > 4094` |
 | **M2 (`A14/H14`)** | Adds native `int8` streaming | Adds `Q15.16` fixed-point accumulator, `topk`, `sort`, `dynamic_slice`; `slice_by_size` last-axis clamp still applies |
 | **M3 (`A15/H15`)** | Adds `blockwise` streaming (all 4 formats) | Adds `sin`/`cos` and `global_argmax`; `slice_by_size` last-axis clamp still applies |
-| **M4–M5 (`A16/H16–H17s`)** | All 4 formats; `25–31.4 TOPS` `W8A8` | Spatial/contraction max `65,536`; conv `kW <= 15` (M5); M5 GPU adds Metal 4 NAX |
-| **M6 (`macOS 27+`)** | 4-bit LUT `constexpr_lut_to_dense` verified exact vs CPU FP32 (`cos = 1.000000`) | GPU gains Metal 4.1 `2×` hardware FP8 (`E4M3`) NAX — re-check GPU-vs-ANE crossover ceilings before offloading to ANE on M6+ |
+| **M4–M5 (`A16/H16–H17s`)** | All 4 formats; `25–31.4 TOPS` `W8A8` | Spatial/contraction max `65,536`; conv `kW <= 15` (M5); M5 GPU adds Metal 4 NAX; Core AI bonded compile mode `1` on M5 (`H17`) |
+| **M6 (`H18+`, `macOS 27+`)** | 4-bit LUT `constexpr_lut_to_dense` verified exact vs CPU FP32 (`cos = 1.000000`); `~2×` ANE throughput vs M5 + 8-bit attention (`INT8` scores, `FP8` softmax/`P·V`) | Core AI bonded compile mode `2` on M6 (`H18+`); GPU gains Metal 4.1 `2×` hardware FP8 (`E4M3`) NAX — re-check GPU-vs-ANE crossover ceilings before offloading to ANE on M6+ |
 
 ## Quantization & numeric fidelity rules
 
@@ -79,14 +79,18 @@ Detect chip family from the CPU brand string, never from `MacXX,Y` model identif
 - When a block's FP16 weights are compact (`<= 6 MiB/layer` at `T = 512`, e.g., an MoE Shared Expert `2048 -> 512 -> 2048`), benchmark plain **FP16** against `DynW8`. Dynamic per-token rescaling overhead can outweigh INT8 bandwidth savings — plain FP16 often wins simultaneously on eval latency, cold load (`-33%`), op count, and precision (`0.99998` vs `0.9991`).
 - Keep tiny scalar gates (e.g., `2048 -> 1`) in FP16 and fuse `gate + up`. Reserve `DynW8` for weight-heavy projections (`>= 16 MiB/layer` or `T >= 2,048`).
 
-### 3. 4-bit compression: LUT palettization wins, linear per-block silently falls to CPU
+### 3. Low-bit compression: LUT palettization & paired-codebook VQ win, linear per-block falls to CPU
 
 - **DO NOT use linear INT4 per-block (`constexpr_blockwise_shift_scale`) on small shards:** On 2–8 layer shards (and non-stateful graphs), Core ML's cost model silently schedules **100% of `ios18.conv` ops on CPU** with zero warnings.
-- **DO use 4-bit per-grouped-channel LUT palettization (`constexpr_lut_to_dense`, `nbits = 4`, `group_size = 32`)** when 4-bit weight compression is needed on ANE: it stays 100% ANE-resident (`MLComputePlan`), preserves high fidelity (`cos >= 0.9994`), halves shard size vs INT8, and streams natively across the full M1–M6 ladder.
+- **DO use LUT palettization (`constexpr_lut_to_dense`)** when 4-bit or sub-4-bit weight compression is needed on ANE:
+  - **4-bit per-grouped-channel LUT (`nbits = 4`, `group_size = 32`):** stays 100% ANE-resident (`MLComputePlan`), preserves high fidelity (`cos >= 0.9994`), halves shard size vs INT8, and streams natively across the full M1–M6 ladder.
+  - **3-bit / Ternary-to-VQ paired-codebook LUTs:** Packing ternary or 3-bit weights into paired-codebook LUTs with per-output-channel scales (plus online Hadamard rotations / GPTQ / QAT where applicable) fits 27B-class models into `~6.4–9.7 GiB` on ANE (tracked in #3770 and #3779).
+  - **Drafter LM-head sharing:** When pairing an ANE target with an ANE DFlash2 drafter, sharing the target's output head avoids duplicating a ~0.8–1.0 GiB LM-head table on ANE.
 
 ### 4. FP16 numeric peepholes & residual scaling
 
-- **Safe FP16 RMSNorm peephole:** Squaring `x` directly overflows FP16 and `Q15.16` on wide/outlier channels. Rewrite RMSNorm to scale by `1 / sqrt(d)` *before* squaring:
+- **Native ANE hardware `LayerNorm` trick for exact `RMSNorm` (`[x, -x]`):** ANE has hardware-accelerated `LayerNorm` but no dedicated `RMSNorm` op. Concatenating `[x, -x]` along the normalized channel axis guarantees exact zero mean (`mean([x, -x]) == 0`), allowing ANE's built-in `LayerNorm` to compute exact `RMSNorm` on-accelerator without falling back to CPU/GPU or risking `x²` FP16 overflow.
+- **Safe FP16 RMSNorm peephole (when decomposing manually):** Squaring `x` directly overflows FP16 and `Q15.16` on wide/outlier channels. Rewrite RMSNorm to scale by `1 / sqrt(d)` *before* squaring:
   ```text
   xs  = x * (1.0 / sqrt(d))
   rms = (mean(xs * xs, axis=channel) + eps / d).rsqrt()
@@ -114,12 +118,13 @@ Detect chip family from the CPU brand string, never from `MacXX,Y` model identif
   - Never emit `mul(reduce_output, 0.0)` (construct zeros via `(t - t) + c`).
   - Apply `layer_norm` affine at rank 2 *after* reshaping back (inner rank-4 non-uniform affine fails at `D >= 1024`).
   - Never emit hardware-blocked ops: `non_zero`, `sliding_windows`, `reduce_prod`, `cumsum`, `bitwise_*`, `logical_*`, `nan_to_num` (ANE does not propagate NaN).
-- **`MLState` & `RangeDim` invariants:**
+- **`MLState`, segmented KV (`KV_SEG`), & `RangeDim` invariants:**
   - `MLState` last axis must be a multiple of **`32` FP16 elements** (64-byte IOSurface row alignment); max `64` states/function; allocate `makeState()` once per sequence, never per token.
+  - For long-context ANE (`64K–192K`), grow history lazily via **zero-copy segmented KV (`KV_SEG`)** (binding additional KV segments as context grows rather than allocating or copying one giant buffer) and evaluate `INT8` KV storage (`~1/3` smaller than FP16).
   - When combining `RangeDim` (`T = 1..max`) with `MLState`, always **trace at `T = max`** (never `T = 1`), verify `MLComputePlan` at both `T = 1` and `T = max`, and compare `T > 1` state writes against a sequential `T = 1` loop (`RangeDim` + `MLState` can pass `T = 1` and silently corrupt write addresses at `T >= 2`).
 - **Multifunction weight deduplication:** When merging multifunction Core ML packages, overwrite semantically identical LUT/index blobs (`cosine >= 0.9999`) to share one blob and re-save with `PassPipeline.EMPTY` so Core ML's constant-folding passes do not break deduplication (`41%–50%` smaller packages).
 - **`astro_neural_engine_program_cache` & macOS upgrades:**
-  - Upgrading macOS can invalidate previously compiled `.mlmodelc` ANE plans with Core ML `error -14` until recompiled from `.mlpackage`. Keep cache keys bound to model/format identity and handle load-time invalidation cleanly so upgrades recover automatically with a one-time recompile.
+  - Upgrading macOS can invalidate previously compiled `.mlmodelc` / Core AI ANE plans with Core ML `error -14` or load failures until recompiled from source packages. Key compile caches by **`(model/format digest, macOS build, app bundle ID)`**, make multi-package cold compilation **resumable** with live ETA progress, and **auto-purge + retry once** if loading a cached package fails.
   - Compile independent packages concurrently (`std::thread::scope`) and warm-load layer handles with bounded parallelism, cleaning up handles fail-closed on any error so `aned` stays healthy across repeated load/unload cycles.
   - Watch Core ML's per-binary-name system compile cache footprint when running local experiments (do not proliferate throwaway binary names that each accumulate gigabytes of stale ANE plans).
 
