@@ -24,7 +24,9 @@ let downloadModelsCurrentDownload = { state: "idle" };
 // Fingerprint and outcome of the last full catalog render; the 1s poll skips
 // re-rendering when nothing changed (see renderDownloadModelsCatalogDocument).
 let downloadModelsRenderedStateFingerprint = null;
+let downloadModelsRenderedStructuralFingerprint = null;
 let downloadModelsRenderedStateOutcome = "unavailable";
+let downloadModelsLastModelsPageSignature = null;
 let downloadModelsPollingTimer = null;
 let downloadModelsRefreshPromise = null;
 let downloadModelsProgressSample = null;
@@ -122,29 +124,17 @@ function renderDownloadModelsCatalogDocument(catalogDocument, catalogContainer) 
     // The 1s download poll re-enters this function every tick; when no render
     // input moved, skip the rebuild so in-progress text selection and focus
     // survive (replacing nodes cuts selections out from under an active drag).
-    const renderStateFingerprint = JSON.stringify([
-        downloadModelsFingerprintedCatalogDocument(catalogDocument),
-        downloadModelsCurrentDownload,
-        downloadModelsSearchQuery,
-        downloadModelsActiveFilter,
-        downloadModelsFitsOnly,
-        downloadModelsNotInstalledOnly,
-        downloadModelsSortKey,
-        downloadModelsSortAscending,
-        downloadModelsExpandedModelId,
-        downloadModelsUnfoldedLeadIds,
-        downloadModelsInstalledSortKey,
-        downloadModelsInstalledSortAscending,
-        downloadModelsOpenMenuHuggingfaceId,
-        downloadModelsLoadedModelId(),
-        downloadModelsVoiceSample,
-        downloadModelsLinkedModelId,
-        downloadModelsMeasuredBytesPerSecond,
-        downloadModelsServingCeilingBytes,
-        downloadModelsCeilingIsUserLimit,
-        ...downloadModelsRemovalRenderState(), // changes no catalog field, so it counts here
-    ]);
+    const renderStateFingerprint = downloadModelsFullRenderFingerprint(catalogDocument);
+    const structuralFingerprint = downloadModelsStructuralRenderFingerprint(catalogDocument);
     if (renderStateFingerprint === downloadModelsRenderedStateFingerprint) {
+        return downloadModelsRenderedStateOutcome;
+    }
+    // When only live download progress bytes/rate or free-disk GB changed,
+    // patch those labels in place instead of replacing #download-models-catalog.
+    if (downloadModelsRenderedStateOutcome === "ready"
+        && structuralFingerprint === downloadModelsRenderedStructuralFingerprint) {
+        updateDownloadModelsLiveMetricsInPlace(resolvedCatalogContainer);
+        downloadModelsRenderedStateFingerprint = renderStateFingerprint;
         return downloadModelsRenderedStateOutcome;
     }
     // A rebuild would cut the person's text selection out from under them;
@@ -157,10 +147,12 @@ function renderDownloadModelsCatalogDocument(catalogDocument, catalogContainer) 
     downloadModelsRenderedStateFingerprint = renderStateFingerprint;
     const catalogRows = downloadModelsCatalogRowsFromDocument(catalogDocument);
     if (catalogRows === null) {
+        downloadModelsRenderedStructuralFingerprint = null;
         downloadModelsRenderedStateOutcome = "unavailable";
         return renderDownloadModelsUnavailableState(resolvedCatalogContainer);
     }
     if (catalogRows.length === 0) {
+        downloadModelsRenderedStructuralFingerprint = null;
         downloadModelsRenderedStateOutcome = "empty";
         return renderDownloadModelsEmptyState(resolvedCatalogContainer);
     }
@@ -176,6 +168,7 @@ function renderDownloadModelsCatalogDocument(catalogDocument, catalogContainer) 
     // Capturing after the rebuild would observe the fresh, unfocused input
     // and silently drop focus on every keystroke.
     const searchSnapshot = captureDownloadModelsSearchSnapshot();
+    const viewportScroll = captureDownloadModelsViewportScroll();
     resolvedCatalogContainer.replaceChildren(
         statusMessage,
         ...createDownloadModelsPageSections(catalogRows)
@@ -184,6 +177,8 @@ function renderDownloadModelsCatalogDocument(catalogDocument, catalogContainer) 
     // the container, so the id lookup resolves the fresh input the user is
     // meant to keep typing into.
     restoreDownloadModelsSearchSnapshot(searchSnapshot);
+    restoreDownloadModelsViewportScroll(viewportScroll);
+    downloadModelsRenderedStructuralFingerprint = structuralFingerprint;
     syncInstalledModelsPageFromCatalog(catalogRows);
     downloadModelsRenderedStateOutcome = "ready";
     return "ready";
@@ -200,14 +195,21 @@ function syncInstalledModelsPageFromCatalog(catalogRows) {
         && downloadModelsLastInstalledSignature !== installedSignature;
     downloadModelsLastInstalledSignature = installedSignature;
     if (installedChanged && typeof refreshConfigurationDocumentIfUnedited === "function") {
+        downloadModelsLastModelsPageSignature = null;
         refreshConfigurationDocumentIfUnedited();
         return;
     }
-    if (configurationEditorState.schema !== null
-        && configurationEditorState.workingDocument !== null
-        && typeof renderTuningPage === "function") {
-        renderTuningPage();
+    if (configurationEditorState.schema === null
+        || configurationEditorState.workingDocument === null
+        || typeof renderTuningPage !== "function") {
+        return;
     }
+    const nextModelsPageSignature = downloadModelsInstalledPageCatalogSignature(catalogRows);
+    if (nextModelsPageSignature === downloadModelsLastModelsPageSignature) {
+        return;
+    }
+    downloadModelsLastModelsPageSignature = nextModelsPageSignature;
+    renderTuningPage();
 }
 
 // The catalog as the render fingerprint sees it. Free disk space moves with

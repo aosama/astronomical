@@ -178,18 +178,25 @@ async function pollStatus() {
         renderApplicationIdentity(data.application);
         renderStatusHeader(data);
         const previousLoadedModelId = loadedModelId;
-        const previousAneVisionEncodedCount = loadedNeuralEngineVision?.images_encoded_count ?? null;
+        const previousAneVisionSignature = JSON.stringify(loadedNeuralEngineVision);
+        const previousDraftModelSignature = JSON.stringify(loadedDraftModel);
+        const previousReplyDraftingSignature = JSON.stringify(loadedReplyDrafting);
         loadedModelId = data.ready_model_id || null;
         loadedDraftModel = data.draft_model || null;
         loadedReplyDrafting = (data.drafting && data.drafting.last_reply) || null;
         loadedNeuralEngineVision = data.neural_engine_vision || null;
-        const nextAneVisionEncodedCount = loadedNeuralEngineVision?.images_encoded_count ?? null;
-        if ((previousLoadedModelId !== loadedModelId || previousAneVisionEncodedCount !== nextAneVisionEncodedCount)
-            && typeof configurationEditorState !== "undefined"
+        const configurationReady = typeof configurationEditorState !== "undefined"
             && configurationEditorState.schema !== null
-            && configurationEditorState.workingDocument !== null
-            && typeof renderTuningPage === "function") {
-            renderTuningPage();
+            && configurationEditorState.workingDocument !== null;
+        if (configurationReady) {
+            if (previousLoadedModelId !== loadedModelId && typeof renderTuningPage === "function") {
+                renderTuningPage();
+            } else if ((previousAneVisionSignature !== JSON.stringify(loadedNeuralEngineVision)
+                    || previousDraftModelSignature !== JSON.stringify(loadedDraftModel)
+                    || previousReplyDraftingSignature !== JSON.stringify(loadedReplyDrafting))
+                && typeof syncInstalledModelsLiveTelemetry === "function") {
+                syncInstalledModelsLiveTelemetry();
+            }
         }
         renderOverviewNow(data);
         if (typeof renderOverviewClientLine === "function") {

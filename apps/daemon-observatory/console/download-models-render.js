@@ -250,7 +250,9 @@ function createDownloadModelsAddHeading() {
     const headingChildren = [];
     const metaText = downloadModelsAddHeadingMetaText(downloadModelsServingCeilingBytes, downloadModelsFreeDiskBytes());
     if (metaText) {
-        headingChildren.push(createDownloadModelsElement("span", "download-models-section-meta", metaText));
+        const metaElement = createDownloadModelsElement("span", "download-models-section-meta", metaText);
+        metaElement.setAttribute("data-download-models-add-meta", "true");
+        headingChildren.push(metaElement);
     }
     heading.replaceChildren(...headingChildren);
     return heading;

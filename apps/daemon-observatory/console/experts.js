@@ -211,6 +211,17 @@ function renderExpertSession(statusDocument, statsDocument, headlineFacts) {
     );
 }
 
+function replaceExpertChildren(container, replacementNodes) {
+    if (typeof container.replaceChildren === "function") {
+        container.replaceChildren(...replacementNodes);
+        return;
+    }
+    container.textContent = "";
+    for (const replacementNode of replacementNodes) {
+        container.appendChild(replacementNode);
+    }
+}
+
 function renderExpertLayers(statusDocument, statsDocument, headlineFacts) {
     const layerMap = document.getElementById("experts-layer-map");
     if (!layerMap) {
@@ -242,10 +253,7 @@ function renderExpertLayers(statusDocument, statsDocument, headlineFacts) {
     const layerSignature = expertLayerListSignature(layerRows);
     if (layerSignature !== renderedExpertLayerSignature) {
         renderedExpertLayerSignature = layerSignature;
-        layerMap.textContent = "";
-        for (const layerRow of layerRows) {
-            layerMap.appendChild(expertLayerColumn(layerRow));
-        }
+        replaceExpertChildren(layerMap, layerRows.map(expertLayerColumn));
     }
     renderExpertSlots(layerRows);
 }
@@ -327,15 +335,15 @@ function renderExpertSlots(layerRows) {
         return;
     }
     renderedExpertSlotSignature = signature;
-    slotGrid.textContent = "";
     const slotStates = expertSlotStates(selectedRow.retainedExpertIds, selectedRow.expertCapacity);
-    for (const slotState of slotStates) {
+    const slotNodes = slotStates.map((slotState) => {
         const slot = document.createElement("span");
         slot.className = "experts-slot";
         slot.dataset.warm = slotState.isWarm ? "true" : "false";
         slot.title = "Expert " + slotState.expertId + (slotState.isWarm ? " in RAM" : " on the SSD");
-        slotGrid.appendChild(slot);
-    }
+        return slot;
+    });
+    replaceExpertChildren(slotGrid, slotNodes);
     if (slotCaption) {
         slotCaption.hidden = false;
     }
@@ -370,20 +378,20 @@ function renderExpertModeFeed(modeTransitions) {
         return;
     }
     renderedExpertModeFeedSignatures.set(modeFeed, nextSignature);
-    modeFeed.textContent = "";
     if (newestFirst.length === 0) {
         const emptyEntry = document.createElement("li");
         emptyEntry.className = "experts-mode-feed-entry experts-mode-feed-empty";
         emptyEntry.textContent = "No residency changes recorded yet.";
-        modeFeed.appendChild(emptyEntry);
+        replaceExpertChildren(modeFeed, [emptyEntry]);
         return;
     }
-    for (const modeTransition of newestFirst) {
+    const feedEntries = newestFirst.map((modeTransition) => {
         const entry = document.createElement("li");
         entry.className = "experts-mode-feed-entry";
         entry.textContent = modeTransitionLine(modeTransition);
-        modeFeed.appendChild(entry);
-    }
+        return entry;
+    });
+    replaceExpertChildren(modeFeed, feedEntries);
 }
 
 function renderExpertMethod(statsDocument) {

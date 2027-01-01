@@ -2,6 +2,147 @@
 // slide-over sheet for either All models (global defaults) or a single model's
 // overview, quick actions, specs grid, and schema-driven settings.
 
+// Snapshot and restore page and drawer scroll offsets across genuine structural
+// redraws so updating a setting, toggling Advanced, or opening the drawer never
+// yanks either the Models table or the drawer back to the top.
+function captureConfigurationViewportScroll() {
+    if (typeof window !== "undefined"
+        && Number.isFinite(window.scrollX)
+        && Number.isFinite(window.scrollY)) {
+        return { scrollX: window.scrollX, scrollY: window.scrollY };
+    }
+    if (typeof document !== "undefined" && document.scrollingElement) {
+        return {
+            scrollX: document.scrollingElement.scrollLeft || 0,
+            scrollY: document.scrollingElement.scrollTop || 0,
+        };
+    }
+    return null;
+}
+
+function restoreConfigurationViewportScroll(viewportScroll) {
+    if (!viewportScroll || typeof window === "undefined" || typeof window.scrollTo !== "function") {
+        return;
+    }
+    if (window.scrollX === viewportScroll.scrollX && window.scrollY === viewportScroll.scrollY) {
+        return;
+    }
+    window.scrollTo({ left: viewportScroll.scrollX, top: viewportScroll.scrollY, behavior: "instant" });
+}
+
+function findModelsDrawerBodyElement(detailContainer) {
+    if (!detailContainer) { return null; }
+    if (typeof detailContainer.querySelector === "function") {
+        return detailContainer.querySelector(".models-drawer-body");
+    }
+    for (const childElement of detailContainer.children || []) {
+        if (childElement.classList && childElement.classList.contains("models-drawer-body")) {
+            return childElement;
+        }
+    }
+    return null;
+}
+
+function captureModelsDrawerScrollState(detailContainer) {
+    const drawerBody = findModelsDrawerBodyElement(detailContainer);
+    const drawerScroll = drawerBody && Number.isFinite(drawerBody.scrollTop)
+        ? { scrollTop: drawerBody.scrollTop, scrollLeft: Number.isFinite(drawerBody.scrollLeft) ? drawerBody.scrollLeft : 0 }
+        : null;
+    return {
+        viewportScroll: captureConfigurationViewportScroll(),
+        drawerScroll,
+    };
+}
+
+function restoreModelsDrawerScrollState(detailContainer, scrollState, shouldPreserveDrawerScroll) {
+    if (!scrollState) { return; }
+    if (shouldPreserveDrawerScroll && scrollState.drawerScroll) {
+        const drawerBody = findModelsDrawerBodyElement(detailContainer);
+        if (drawerBody) {
+            drawerBody.scrollTop = scrollState.drawerScroll.scrollTop;
+            drawerBody.scrollLeft = scrollState.drawerScroll.scrollLeft;
+        }
+    }
+    restoreConfigurationViewportScroll(scrollState.viewportScroll);
+}
+
+function installedModelAneVisionNoteText(visionReport) {
+    if (!visionReport || typeof visionReport !== "object") { return ""; }
+    const savedGb = ((visionReport.gpu_memory_saved_bytes || 0) / 1073741824).toFixed(2) + " GB";
+    const imagesCount = visionReport.images_encoded_count || 0;
+    const imagesSuffix = imagesCount > 0
+        ? ` · ${imagesCount} ${imagesCount === 1 ? "image" : "images"} encoded`
+        : "";
+    return `Apple Neural Engine: ${visionReport.layer_count}-layer vision tower · -${savedGb} GPU${imagesSuffix}`;
+}
+
+// Live ANE vision and drafting counters update every second during multi-image
+// prefill; mutating the existing note in place keeps the table DOM and page
+// scroll untouched instead of tearing down #tuning-list and #tuning-detail.
+function syncInstalledModelsLiveTelemetry() {
+    const listContainer = document.getElementById("tuning-list");
+    if (listContainer && typeof listContainer.querySelectorAll === "function") {
+        const activeModelId = typeof loadedModelId === "string" ? loadedModelId : null;
+        const nextAneNote = activeModelId && typeof loadedNeuralEngineVision === "object"
+            ? installedModelAneVisionNoteText(loadedNeuralEngineVision)
+            : "";
+        let updatedExistingNote = false;
+        listContainer.querySelectorAll("[data-models-ane-note-for]").forEach((noteElement) => {
+            const noteModelId = typeof noteElement.getAttribute === "function"
+                ? noteElement.getAttribute("data-models-ane-note-for") : null;
+            if (nextAneNote && noteModelId === activeModelId) {
+                if (noteElement.textContent !== nextAneNote) { noteElement.textContent = nextAneNote; }
+                updatedExistingNote = true;
+            } else if (typeof noteElement.remove === "function") {
+                noteElement.remove();
+            }
+        });
+        if (nextAneNote && !updatedExistingNote) {
+            for (const nameCell of listContainer.querySelectorAll("[data-models-name-cell-for]")) {
+                const cellModelId = typeof nameCell.getAttribute === "function"
+                    ? nameCell.getAttribute("data-models-name-cell-for") : null;
+                if (cellModelId !== activeModelId) { continue; }
+                const aneNoteElement = configurationElement("p", "download-models-installed-ane-note", nextAneNote);
+                aneNoteElement.setAttribute("data-models-ane-note-for", activeModelId);
+                const finderLine = typeof nameCell.querySelector === "function"
+                    ? nameCell.querySelector(".models-finder-line") : null;
+                if (finderLine && typeof nameCell.insertBefore === "function") {
+                    nameCell.insertBefore(aneNoteElement, finderLine);
+                } else {
+                    nameCell.append(aneNoteElement);
+                }
+                break;
+            }
+        }
+    }
+    syncInstalledModelsDrawerLiveTelemetry();
+}
+
+// Updates live drafter telemetry inside an already-rendered drawer without
+// rebuilding DOM nodes or disturbing scroll position or input focus.
+function syncInstalledModelsDrawerLiveTelemetry() {
+    const detailContainer = document.getElementById("tuning-detail");
+    if (!detailContainer || typeof detailContainer.querySelectorAll !== "function"
+        || typeof downloadModelsDrafterLine !== "function") {
+        return;
+    }
+    detailContainer.querySelectorAll("[data-models-drafter-note-for]").forEach((drafterNoteElement) => {
+        const modelIdentifier = typeof drafterNoteElement.getAttribute === "function"
+            ? drafterNoteElement.getAttribute("data-models-drafter-note-for")
+            : null;
+        if (!modelIdentifier) { return; }
+        const catalogRow = catalogRowForInstalledModel(modelIdentifier);
+        const nextDrafterLine = catalogRow ? (downloadModelsDrafterLine(catalogRow) || "") : "";
+        if (drafterNoteElement.textContent !== nextDrafterLine) {
+            drafterNoteElement.textContent = nextDrafterLine;
+        }
+        const shouldHide = nextDrafterLine.length === 0;
+        if (drafterNoteElement.hidden !== shouldHide) {
+            drafterNoteElement.hidden = shouldHide;
+        }
+    });
+}
+
 function tuningAdvancedToggle() {
     const toggle = configurationElement("button", "tuning-advanced-toggle", "Advanced");
     toggle.type = "button";
@@ -38,7 +179,7 @@ function buildDrawerHeader(eyebrowText, titleText, isLoaded, actionsElement) {
 }
 
 function renderAllModelsDetail(detailContainer, tuningGroups) {
-    detailContainer.append(buildDrawerHeader("DEFAULT SETTINGS", "All models", false, null));
+    const header = buildDrawerHeader("DEFAULT SETTINGS", "All models", false, null);
     const body = configurationElement("div", "models-drawer-body");
     body.append(configurationElement("p", "tuning-subtitle models-drawer-subtitle",
         "Every model starts from these values. Any setting you change on a specific model overrides it."));
@@ -46,7 +187,7 @@ function renderAllModelsDetail(detailContainer, tuningGroups) {
     for (const group of configurationGroupsForAllModels(configurationEditorState.schema, tuningGroups)) {
         body.append(renderConfigurationGroup(group, scope));
     }
-    detailContainer.append(body);
+    detailContainer.replaceChildren(header, body);
 }
 
 function renderUninstalledModelNotice(entry) {
@@ -152,7 +293,9 @@ function appendDrawerModelOverview(bodyContainer, entry, catalogRow) {
     if (catalogRow && typeof downloadModelsDrafterLine === "function") {
         const drafterLine = downloadModelsDrafterLine(catalogRow);
         if (drafterLine) {
-            bodyContainer.append(configurationElement("p", "models-detail-subnote", drafterLine));
+            const drafterNote = configurationElement("p", "models-detail-subnote", drafterLine);
+            drafterNote.setAttribute("data-models-drafter-note-for", entry.id);
+            bodyContainer.append(drafterNote);
         }
     }
     if (catalogRow && typeof isDownloadModelsRowInHuggingFaceFolder === "function"
@@ -166,12 +309,12 @@ function appendDrawerModelOverview(bodyContainer, entry, catalogRow) {
 function renderModelDetail(detailContainer, entry, tuningGroups) {
     const catalogRow = entry.isDiscovered ? catalogRowForInstalledModel(entry.id) : null;
     const actionsRow = entry.isDiscovered ? buildInstalledModelActions(entry, catalogRow) : null;
-    detailContainer.append(buildDrawerHeader(
+    const header = buildDrawerHeader(
         entry.isDiscovered ? "MODEL SETTINGS" : "SAVED SETTINGS",
         entry.id,
         isInstalledEntryLoaded(entry),
         actionsRow
-    ));
+    );
     const body = configurationElement("div", "models-drawer-body");
     if (entry.isDiscovered) {
         appendDrawerModelOverview(body, entry, catalogRow);
@@ -181,7 +324,7 @@ function renderModelDetail(detailContainer, entry, tuningGroups) {
     if (!entry.servesChat && entry.settingCount === 0) {
         body.append(configurationElement("p", "tuning-empty",
             "No per-model generation settings apply to this model."));
-        detailContainer.append(body);
+        detailContainer.replaceChildren(header, body);
         return;
     }
     const isLoadedModel = isInstalledEntryLoaded(entry);
@@ -197,5 +340,5 @@ function renderModelDetail(detailContainer, entry, tuningGroups) {
         tuningGroups.filter(isAdvancedGroup)
             .forEach((group) => body.append(renderConfigurationGroup(group, scope)));
     }
-    detailContainer.append(body);
+    detailContainer.replaceChildren(header, body);
 }

@@ -66,9 +66,11 @@ function createDownloadModelsRowAction(catalogRow, isPrimary = true) {
     }
     const downloadState = downloadModelsRowDownloadState(catalogRow);
     if (downloadState && downloadState !== "idle") {
-        return createDownloadModelsElement(
+        const statusElement = createDownloadModelsElement(
             "span", "download-models-row-status", downloadModelsRowStatusText(catalogRow, downloadState)
         );
+        statusElement.setAttribute("data-download-progress-for", catalogRow.huggingfaceId);
+        return statusElement;
     }
     return createDownloadModelsGetButton(catalogRow, isPrimary);
 }
@@ -239,9 +241,11 @@ function createDownloadModelsCatalogTableAction(catalogRow) {
     const isUpdating = typeof isDownloadModelsRowUpdating === "function" && isDownloadModelsRowUpdating(catalogRow);
     if (isUpdating) {
         const downloadState = downloadModelsRowDownloadState(catalogRow);
-        return createDownloadModelsElement(
+        const statusElement = createDownloadModelsElement(
             "span", "download-models-row-status", downloadModelsRowStatusText(catalogRow, downloadState)
         );
+        statusElement.setAttribute("data-download-progress-for", catalogRow.huggingfaceId);
+        return statusElement;
     }
     if (isDownloadModelsRowOnThisMac(catalogRow)) {
         const availableUpdate = typeof downloadModelsRowAvailableUpdate === "function"
@@ -278,9 +282,11 @@ function createDownloadModelsCatalogTableAction(catalogRow) {
     }
     const downloadState = downloadModelsRowDownloadState(catalogRow);
     if (downloadState && downloadState !== "idle") {
-        return createDownloadModelsElement(
+        const statusElement = createDownloadModelsElement(
             "span", "download-models-row-status", downloadModelsRowStatusText(catalogRow, downloadState)
         );
+        statusElement.setAttribute("data-download-progress-for", catalogRow.huggingfaceId);
+        return statusElement;
     }
     const getButton = downloadModelsActionButton(
         "Get", "start", catalogRow.huggingfaceId, "download-models-download-button"

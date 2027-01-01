@@ -29,7 +29,7 @@
 
 /* Section headings: the title, with a quiet fact about the section at the right */
 .download-models-installed, .download-models-add, .download-models-first-visit { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.download-models-section-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 24px; }
+.download-models-section-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 24px; overflow-anchor: none; }
 .download-models-section-heading h3 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.015em; line-height: 1.2; }
 .download-models-section-meta { color: var(--ink-3); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .download-models-notice { margin: 4px 0 0; color: var(--danger); font-size: var(--text-sm); font-weight: var(--weight-label); }
@@ -135,7 +135,8 @@
 .download-models-removal-question { flex-basis: 100%; color: var(--ink); font-size: var(--text-md); font-weight: var(--weight-label); text-align: right; }
 
 /* The download in flight: accent-tinted while it works, danger-tinted when stopped */
-.download-models-banner { display: flex; flex-direction: column; gap: 12px; padding: 18px 22px; background: var(--accent-soft); }
+.download-models-active-transfers { overflow-anchor: none; }
+.download-models-banner { display: flex; flex-direction: column; gap: 12px; padding: 18px 22px; background: var(--accent-soft); overflow-anchor: none; }
 .download-models-banner-paused { background: var(--surface); }
 .download-models-banner-failed { background: var(--danger-soft); }
 .download-models-banner-reassurance { margin: 0; color: var(--ink-2); font-size: var(--text-xs); }
@@ -317,7 +318,7 @@
     -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='6' y='6' width='12' height='12' rx='2'/%3E%3Crect x='9.5' y='9.5' width='5' height='5' rx='0.75'/%3E%3Cpath d='M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4'/%3E%3C/svg%3E") center / contain no-repeat;
     mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='6' y='6' width='12' height='12' rx='2'/%3E%3Crect x='9.5' y='9.5' width='5' height='5' rx='0.75'/%3E%3Cpath d='M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-.download-models-installed-ane-note { color: var(--ane); font-size: var(--text-xs); font-weight: var(--weight-label); }
+.download-models-installed-ane-note { color: var(--ane); font-size: var(--text-xs); font-weight: var(--weight-label); overflow-anchor: none; }
 .download-models-configure-link { min-height: 32px; padding: 4px 10px; font-size: var(--text-xs); color: var(--ok); }
 .download-models-table-details-row { border-top: 1px solid var(--line); background: var(--sunk); }
 .download-models-table-details-row td { padding: 16px 20px; }
