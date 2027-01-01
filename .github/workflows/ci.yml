@@ -88,7 +88,6 @@ jobs:
       neural_engine_tests_required: ${{ steps.classify.outputs.neural_engine_tests_required }}
       xtask_tests_required: ${{ steps.classify.outputs.xtask_tests_required }}
       test_fixture_tests_required: ${{ steps.classify.outputs.test_fixture_tests_required }}
-      metal_kernel_check_required: ${{ steps.classify.outputs.metal_kernel_check_required }}
       changed_part_checks_required: ${{ steps.classify.outputs.changed_part_checks_required }}
       head_tree_id: ${{ steps.head-tree.outputs.tree_id }}
       xtask_binary_uploaded: ${{ steps.upload-xtask-binary.outcome == 'success' && 'true' || 'false' }}
@@ -254,20 +253,17 @@ jobs:
             printf 'ASTRONOMICAL_NATIVE_BUILD_STATUS_FILE=%s\n' "$native_build_status_file"
             printf 'SCCACHE_DIR=%s\n' "$HOME/Library/Caches/Astronomical/sccache"
             printf '%s\n' 'RUSTC_WRAPPER=sccache'
-            # Cap the sccache disk store so one generation cannot outgrow the 10 GB
-            # `github_actions_cache` budget or the one-minute `github_actions_cache` segment timeout;
-            # sccache enforces the cap on writes and every default-branch build
-            # writes new artifacts, so this is the proactive enforcement point:
-            # the sccache store cannot grow past the cap while compiling. The cap must
-            # exist before the first server start because sccache reads it once
-            # at startup. sccache parses the value as a binary multiple, so
-            # 1200M budgets 1,258,291,200 bytes (1.172 GB) of tracked entries:
-            # enough headroom below the 1,360,000,000-byte (1.267 GB) entry
-            # ceiling enforced by cargo xtask save-sccache and cargo xtask
-            # prune-caches while eliminating the 58-crate LRU thrashing observed
-            # under 600M (77.78% Rust hit rate on a 1-crate change with >6.5 GB
-            # of unused repository github_actions_cache quota; issue #3614).
-            printf 'SCCACHE_CACHE_SIZE=%s\n' "1200M"
+            # Disable debuginfo in CI dev/test builds only: local Cargo.toml
+            # profiles keep line tables for debugging, while CI strips them
+            # from .rlib caches and 93+ uncached Mach-O test binaries so
+            # linking, nextest archives, and sccache stay lean (#3751, #3752).
+            printf '%s\n' 'CARGO_PROFILE_DEV_DEBUG=0'
+            printf '%s\n' 'CARGO_PROFILE_TEST_DEBUG=0'
+            # Cap the sccache disk store at 700M (734,003,200 bytes = 0.684 GB
+            # of tracked entries, under the 800,000,000-byte = 0.745 GB ceiling
+            # enforced by cargo xtask save-sccache and cargo xtask prune-caches)
+            # now that CI builds without debuginfo (#3751).
+            printf 'SCCACHE_CACHE_SIZE=%s\n' "700M"
             # sccache refuses incremental compilation, and the workspace
             # profiles leave incremental on for the local edit loop (the
             # environment variable overrides the profile), so CI pins it
@@ -322,7 +318,7 @@ jobs:
           # skip the save, and compile cold on every run until Cargo.lock
           # moved. The same hash also rotates on a cargo-about bump, a rare
           # one-run cost accepted to keep a single pin manifest.
-          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-1200m
+          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-700m
           restore-keys: |
             astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-
             astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-
@@ -557,7 +553,7 @@ jobs:
         if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: xtask save-sccache "astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-1200m"
+        run: xtask save-sccache "astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-700m"
         timeout-minutes: 2
       - name: Save sccache to the github_actions_cache
         id: sccache-cache-save
@@ -575,7 +571,7 @@ jobs:
           operation: save
           owner: sccache
           path: ~/Library/Caches/Astronomical/sccache
-          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-1200m
+          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-700m
       - name: Prune surplus github_actions_cache entries
         # Multiple sccache generations exceed the 10 GB `github_actions_cache` limit,
         # which makes GitHub evict the small native build entry and forces the
@@ -1420,9 +1416,6 @@ jobs:
       # toolchain nor a registry. Before any cargo command of this lane, so a
       # rebuild on a miss uses the action's own sccache store and server, not
       # this lane's.
-      - name: Provision the xtask binary
-        if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
-        uses: ./.github/actions/provision-xtask
       - name: Restore Neural Engine sccache from the github_actions_cache
         id: neural-engine-sccache-cache
         uses: ./.github/actions/astronomical-cache
@@ -1470,38 +1463,6 @@ jobs:
       # The fixture features pull in image and base64 for this one library, so its
       # tests rebuild several crates. Here they cost the build job nothing: about 6
       # seconds of compile, plus packing and passing an archive.
-      # Every Metal kernel compiled offline exactly as MLX wraps it at run
-      # time (issue #2712), from scratch, against the pinned and patched MLX
-      # sources: a kernel that would fail on its first GPU run fails here.
-      # Provisioning the patched MLX sources needs the verified native
-      # archives, which this lane otherwise never fetches: restore them as the
-      # build lane does, and download whatever the restore did not bring.
-      - name: Restore native archives from the github_actions_cache
-        if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: restore
-          owner: native-archives
-          path: ~/Library/Caches/Astronomical/native-dependencies
-          key: astronomical-v2-native-archives-${{ runner.os }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**') }}
-      - name: Restore Metal kernel check stamps from the github_actions_cache
-        id: metal-kernel-check-cache
-        if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: restore
-          owner: metal-kernel-check
-          path: target/metal-kernel-check
-          key: astronomical-v2-metal-kernel-check-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**', 'crates/foundation/metal-kernel-declarations/**', 'xtask/src/check_metal_kernels/**', '**/metal/**', '**/metal_common/**') }}
-          restore-keys: |
-            astronomical-v2-metal-kernel-check-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**') }}-
-      - name: Compile every Metal kernel offline
-        if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
-        run: |
-          xtask bootstrap-native-dependencies
-          xtask provision-bindgen-headers
-          xtask check-metal-kernels
-        timeout-minutes: 15
       - name: Run the shared test-fixture unit tests
         if: ${{ needs.detect-changes.outputs.test_fixture_tests_required == 'true' }}
         run: |
@@ -1519,15 +1480,6 @@ jobs:
           owner: neural-engine-sccache
           path: ~/Library/Caches/Astronomical/neural-engine-sccache
           key: astronomical-v2-neural-engine-sccache-${{ runner.os }}-${{ runner.arch }}-with-standalone-builds-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}
-      - name: Save Metal kernel check stamps to the github_actions_cache
-        id: metal-kernel-check-cache-save
-        if: ${{ !cancelled() && needs.detect-changes.outputs.metal_kernel_check_required == 'true' && github.ref_name == github.event.repository.default_branch && steps.metal-kernel-check-cache.outputs.cache-hit != 'true' }}
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: save
-          owner: metal-kernel-check
-          path: target/metal-kernel-check
-          key: astronomical-v2-metal-kernel-check-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**', 'crates/foundation/metal-kernel-declarations/**', 'xtask/src/check_metal_kernels/**', '**/metal/**', '**/metal_common/**') }}
       - name: Print sccache statistics
         if: always()
         run: sccache --show-stats

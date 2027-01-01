@@ -7,11 +7,19 @@ const test = require("node:test");
 const {
     isAutomatedPullRequest,
     validateImprovementsSection,
+    validateLocalVerificationCertification,
     validatePullRequestIssue,
 } = require("./pull-request-issue-compliance.js");
 
 const REPOSITORY_FULL_NAME = "example/astronomical";
 const DEFAULT_IMPROVEMENTS_SECTION = "\n\n## Improvements\n\n- Captures the measured improvement for release notes.";
+const DEFAULT_SAFETY_SECTION = [
+    "\n\n## Safety",
+    "",
+    "- [x] All unit tests passed locally before I opened this PR.",
+    "- [x] All integration tests passed locally before I opened this PR.",
+    "- [x] Offline Metal kernel compilation (`cargo xtask check-metal-kernels`) passed locally (or no `.metal` / kernel files changed).",
+].join("\n");
 
 function createIssue(overrides = {}) {
     return {
@@ -33,9 +41,13 @@ async function validateBody(pullRequestBody, overrides = {}) {
     });
     const loadIssue = overrides.loadIssue != null ? overrides.loadIssue : defaultLoadIssue;
     const hasImprovementsHeading = /^#{1,6}\s*improvements\s*:?\s*$/im.test(String(pullRequestBody ?? ""));
-    const effectiveBody = overrides.omitDefaultImprovements || hasImprovementsHeading
+    const hasSafetyHeading = /^#{1,6}\s*safety\s*:?\s*$/im.test(String(pullRequestBody ?? ""));
+    let effectiveBody = overrides.omitDefaultImprovements || hasImprovementsHeading
         ? pullRequestBody
         : `${pullRequestBody ?? ""}${DEFAULT_IMPROVEMENTS_SECTION}`;
+    if (!overrides.omitDefaultSafety && !hasSafetyHeading) {
+        effectiveBody = `${effectiveBody ?? ""}${DEFAULT_SAFETY_SECTION}`;
+    }
     return validatePullRequestIssue({
         pullRequestBody: effectiveBody,
         repositoryFullName: REPOSITORY_FULL_NAME,
@@ -56,7 +68,7 @@ test("should validate linked issue provenance for the complete pull request jour
     const loadedIssueNumbers = [];
 
     const compliance = await validatePullRequestIssue({
-        pullRequestBody: "## Linked issue\n\nFixes #224\n\n## Change\n\nAdd enforcement.\n\n## Improvements\n\n- Faster decode throughput (45 -> 48 tok/s).",
+        pullRequestBody: `## Linked issue\n\nFixes #224\n\n## Change\n\nAdd enforcement.\n\n## Improvements\n\n- Faster decode throughput (45 -> 48 tok/s).${DEFAULT_SAFETY_SECTION}`,
         loadIssue: async (issueNumber) => {
             loadedIssueNumbers.push(issueNumber);
             return createIssue();
@@ -617,4 +629,60 @@ test("should accept real Improvements notes and explicit maintenance-only declar
         validateImprovementsSection("## Improvements\n\n<!-- note -->\n- Cuts memory by 0.40 GB."),
         "- Cuts memory by 0.40 GB.",
     );
+});
+
+test("should reject pull requests missing a Safety section", async () => {
+    await assert.rejects(
+        validateBody("## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Faster CI.", {
+            omitDefaultSafety: true,
+        }),
+        /Add a `## Safety` section/,
+    );
+});
+
+test("should reject unchecked local verification certifications under Safety", async () => {
+    const uncheckedMetal = [
+        "## Linked issue\n\nFixes #224",
+        "## Safety",
+        "- [x] All unit tests passed locally before I opened this PR.",
+        "- [x] All integration tests passed locally before I opened this PR.",
+        "- [ ] Offline Metal kernel compilation (`cargo xtask check-metal-kernels`) passed locally.",
+    ].join("\n\n");
+    await assert.rejects(
+        validateBody(uncheckedMetal, { omitDefaultSafety: true }),
+        /check-metal-kernels/,
+    );
+
+    const uncheckedTests = [
+        "## Linked issue\n\nFixes #224",
+        "## Safety",
+        "- [ ] All unit tests passed locally before I opened this PR.",
+        "- [ ] All integration tests passed locally before I opened this PR.",
+        "- [x] Offline Metal kernel compilation (`cargo xtask check-metal-kernels`) passed locally.",
+    ].join("\n\n");
+    await assert.rejects(
+        validateBody(uncheckedTests, { omitDefaultSafety: true }),
+        /unit tests passed locally, integration tests passed locally/,
+    );
+
+    const commentedOutCheck = [
+        "## Safety",
+        "- [x] All unit tests passed locally before I opened this PR.",
+        "- [x] All integration tests passed locally before I opened this PR.",
+        "<!-- - [x] Offline Metal kernel compilation (`cargo xtask check-metal-kernels`) passed locally. -->",
+    ].join("\n");
+    assert.throws(
+        () => validateLocalVerificationCertification(commentedOutCheck),
+        /check-metal-kernels/,
+    );
+});
+
+test("should accept checked uppercase and lowercase local verification certifications", () => {
+    const certified = [
+        "### safety:",
+        "- [X] All unit tests passed locally before I opened this PR.",
+        "- [x] All integration tests passed locally before I opened this PR.",
+        "- [x] Offline Metal kernel compilation (`cargo xtask check-metal-kernels`) passed locally (or no `.metal` / kernel files changed).",
+    ].join("\n");
+    assert.match(validateLocalVerificationCertification(certified), /check-metal-kernels/);
 });

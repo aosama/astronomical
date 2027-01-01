@@ -303,9 +303,63 @@ function validateImprovementsSection(pullRequestBody) {
     return cleanedSection;
 }
 
+const MISSING_SAFETY_SECTION_FAILURE =
+    "Add a `## Safety` section certifying local verification with checked `[x]` boxes for unit tests, integration tests, and offline Metal kernel compilation (`cargo xtask check-metal-kernels`).";
+const REQUIRED_LOCAL_VERIFICATION_CHECKS = [
+    {
+        label: "unit tests passed locally",
+        pattern: /^[-*]\s*\[[xX]\]\s+.*unit tests.*passed locally/im,
+    },
+    {
+        label: "integration tests passed locally",
+        pattern: /^[-*]\s*\[[xX]\]\s+.*integration tests.*passed locally/im,
+    },
+    {
+        label: "offline Metal kernel compilation (`cargo xtask check-metal-kernels`)",
+        pattern: /^[-*]\s*\[[xX]\]\s+.*check-metal-kernels/im,
+    },
+];
+
+function extractSafetySection(pullRequestBody) {
+    const bodyText = pullRequestBody != null ? String(pullRequestBody) : "";
+    const bodyLines = bodyText.split(/\r?\n/);
+    const headingIndex = bodyLines.findIndex((line) =>
+        /^#{1,6}\s*safety\s*:?\s*$/i.test(line.trim()),
+    );
+    if (headingIndex === -1) {
+        return null;
+    }
+    const sectionLines = [];
+    for (let lineIndex = headingIndex + 1; lineIndex < bodyLines.length; lineIndex += 1) {
+        if (/^#{1,2}\s+/.test(bodyLines[lineIndex].trim())) {
+            break;
+        }
+        sectionLines.push(bodyLines[lineIndex]);
+    }
+    return sectionLines.join("\n");
+}
+
+function validateLocalVerificationCertification(pullRequestBody) {
+    const rawSection = extractSafetySection(pullRequestBody);
+    if (rawSection === null) {
+        throw new Error(MISSING_SAFETY_SECTION_FAILURE);
+    }
+    const cleanedSection = removeHtmlComments(rawSection);
+    const missingCertifications = REQUIRED_LOCAL_VERIFICATION_CHECKS
+        .filter((check) => !check.pattern.test(cleanedSection))
+        .map((check) => check.label);
+    if (missingCertifications.length > 0) {
+        throw new Error(
+            `Check (\`[x]\`) all required local verification certifications under \`## Safety\`: missing ${missingCertifications.join(", ")}.`,
+        );
+    }
+    return cleanedSection.trim();
+}
+
 async function validatePullRequestIssue({ pullRequestBody, repositoryFullName, loadIssue }) {
     const extraction = extractLinkedIssue(pullRequestBody, repositoryFullName);
     const improvementsSummary = validateImprovementsSection(pullRequestBody);
+    validateLocalVerificationCertification(pullRequestBody);
     const references = dedupeIssueReferences(extraction.references);
 
     const loadedIssueByIssueNumber = new Map();
@@ -426,5 +480,6 @@ async function validatePullRequestIssue({ pullRequestBody, repositoryFullName, l
 module.exports = {
     isAutomatedPullRequest,
     validateImprovementsSection,
+    validateLocalVerificationCertification,
     validatePullRequestIssue,
 };

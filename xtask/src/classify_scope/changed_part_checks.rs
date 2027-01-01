@@ -1,15 +1,13 @@
 //! The checks of the `neural-engine` lane, each run only when the part of the
 //! repository it covers changed.
 //!
-//! The lane ran all of them on every run that needed macOS: the Neural Engine
-//! crate's unit tests, xtask's own tests, the shared test-fixture tests and
-//! an offline compile of every Metal kernel, about three minutes of a macOS
-//! runner. None of them reads the code an ordinary pull request changes, and
-//! the macOS build still compiles every one of those crates. Each check now
-//! follows the paths it reads, and a change that reaches every crate (the
-//! workspace manifest, the toolchain, the native inputs) runs them all. A
-//! lockfile change runs the checks of the crates whose locked dependencies
-//! it changed, which `lockfile_closure` decides.
+//! Offline Metal kernel compilation moved to local pre-commit and enforced PR
+//! checklist certification (#3750); the static `--skip-compile` check still
+//! runs on Linux CI in seconds. Each remaining check follows the paths it
+//! reads, and a change that reaches every crate (the workspace manifest, the
+//! toolchain, the native inputs) runs them all. A lockfile change runs the
+//! checks of the crates whose locked dependencies it changed, which
+//! `lockfile_closure` decides.
 
 use std::io::Write;
 
@@ -18,15 +16,6 @@ use super::lockfile_closure::lockfile_change_reaches;
 const NEURAL_ENGINE_PATH_PREFIXES: &[&str] = &["crates/hardware/neural-engine/"];
 const XTASK_PATH_PREFIXES: &[&str] = &["xtask/"];
 const TEST_FIXTURE_PATH_PREFIXES: &[&str] = &["verification/test-harness/"];
-/// The kernel checker reads every Metal file and shared header, the crate
-/// that generates their declarations, the pinned and patched MLX sources
-/// under `third-party/`, and its own code in xtask.
-const METAL_KERNEL_PATH_PREFIXES: &[&str] = &[
-    "crates/foundation/metal-kernel-declarations/",
-    "third-party/",
-    "xtask/src/check_metal_kernels",
-];
-const METAL_KERNEL_FOLDER_MARKERS: &[&str] = &["/metal/", "/metal_common/"];
 /// The lockfile, whose changes are judged by what they reach.
 pub(crate) const CARGO_LOCK_PATH: &str = "Cargo.lock";
 /// A change to any of these reaches every crate, so every check runs. The
@@ -37,15 +26,12 @@ const EVERY_CHECK_PATHS: &[&str] = &[
     ".github/workflows/ci.yml",
 ];
 
-/// The crates a lockfile change reaches, of the ones this lane's checks
-/// build. The kernel check is run by xtask and reads the crate that
-/// generates kernel declarations, so it follows both.
+/// The crates a lockfile change reaches, of the ones this lane's checks build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LockfileReach {
     pub neural_engine: bool,
     pub xtask: bool,
     pub test_fixtures: bool,
-    pub metal_kernel_declarations: bool,
 }
 
 impl LockfileReach {
@@ -55,7 +41,6 @@ impl LockfileReach {
             neural_engine: false,
             xtask: false,
             test_fixtures: false,
-            metal_kernel_declarations: false,
         }
     }
 
@@ -77,11 +62,6 @@ impl LockfileReach {
                 head_lockfile_text,
                 "test-harness",
             ),
-            metal_kernel_declarations: lockfile_change_reaches(
-                base_lockfile_text,
-                head_lockfile_text,
-                "metal-kernel-declarations",
-            ),
         }
     }
 }
@@ -92,7 +72,6 @@ pub(crate) struct ChangedPartChecks {
     pub neural_engine_tests: bool,
     pub xtask_tests: bool,
     pub test_fixture_tests: bool,
-    pub metal_kernel_check: bool,
 }
 
 impl ChangedPartChecks {
@@ -103,7 +82,6 @@ impl ChangedPartChecks {
             neural_engine_tests: true,
             xtask_tests: true,
             test_fixture_tests: true,
-            metal_kernel_check: true,
         }
     }
 
@@ -112,15 +90,11 @@ impl ChangedPartChecks {
             neural_engine_tests: false,
             xtask_tests: false,
             test_fixture_tests: false,
-            metal_kernel_check: false,
         }
     }
 
     pub(crate) const fn is_any_required(self) -> bool {
-        self.neural_engine_tests
-            || self.xtask_tests
-            || self.test_fixture_tests
-            || self.metal_kernel_check
+        self.neural_engine_tests || self.xtask_tests || self.test_fixture_tests
     }
 }
 
@@ -146,27 +120,7 @@ pub(crate) fn changed_part_checks(
             || any_path_starts_with(changed_paths, XTASK_PATH_PREFIXES),
         test_fixture_tests: lockfile_reach.test_fixtures
             || any_path_starts_with(changed_paths, TEST_FIXTURE_PATH_PREFIXES),
-        metal_kernel_check: lockfile_reach.xtask
-            || lockfile_reach.metal_kernel_declarations
-            || any_metal_kernel_input(changed_paths),
     }
-}
-
-fn any_metal_kernel_input(changed_paths: &[String]) -> bool {
-    if any_path_starts_with(changed_paths, METAL_KERNEL_PATH_PREFIXES) {
-        return true;
-    }
-    for changed_path in changed_paths {
-        if changed_path.ends_with(".metal") {
-            return true;
-        }
-        for folder_marker in METAL_KERNEL_FOLDER_MARKERS {
-            if changed_path.contains(folder_marker) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn any_path_starts_with(changed_paths: &[String], path_prefixes: &[&str]) -> bool {
@@ -201,10 +155,6 @@ pub(crate) fn output_lines(part_checks: ChangedPartChecks) -> Vec<String> {
         format!(
             "test_fixture_tests_required={}",
             part_checks.test_fixture_tests
-        ),
-        format!(
-            "metal_kernel_check_required={}",
-            part_checks.metal_kernel_check
         ),
         format!(
             "changed_part_checks_required={}",

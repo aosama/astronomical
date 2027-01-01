@@ -80,13 +80,21 @@ async function publishForBody(
     return { statuses, failures, warnings };
 }
 
+const DEFAULT_SAFETY = [
+    "\n\n## Safety",
+    "",
+    "- [x] All unit tests passed locally before I opened this PR.",
+    "- [x] All integration tests passed locally before I opened this PR.",
+    "- [x] Offline Metal kernel compilation (`cargo xtask check-metal-kernels`) passed locally (or no `.metal` / kernel files changed).",
+].join("\n");
+
 test("publishes current-head commit statuses after a body failure is corrected", { timeout: 60_000 }, async () => {
     const rejected = await publishForBody("## Linked issue\n\nNone");
     assert.equal(rejected.statuses[0].state, "failure");
     assert.equal(rejected.failures.length, 1);
 
     const corrected = await publishForBody(
-        "## Linked issue\n\nCloses #224\n\n## Improvements\n\n- Faster decode throughput.",
+        `## Linked issue\n\nCloses #224\n\n## Improvements\n\n- Faster decode throughput.${DEFAULT_SAFETY}`,
         "contributor",
         "workflow_run",
     );
@@ -104,6 +112,10 @@ test("publishes current-head commit statuses after a body failure is corrected",
     const missingImprovements = await publishForBody("## Linked issue\n\nCloses #224");
     assert.equal(missingImprovements.statuses[0].state, "failure");
     assert.match(missingImprovements.failures[0], /Add a `## Improvements` section/);
+
+    const missingSafety = await publishForBody("## Linked issue\n\nCloses #224\n\n## Improvements\n\n- Faster CI.");
+    assert.equal(missingSafety.statuses[0].state, "failure");
+    assert.match(missingSafety.failures[0], /Add a `## Safety` section/);
 });
 
 test("preserves the automated-author exemption through commit statuses", { timeout: 60_000 }, async () => {
@@ -115,7 +127,7 @@ test("preserves the automated-author exemption through commit statuses", { timeo
 
 test("accepts an umbrella context reference without a closing keyword on it", { timeout: 60_000 }, async () => {
     const accepted = await publishForBody(
-        "## Linked issue\n\nResolves #1426 (part of the #1428 umbrella)\n\n## Improvements\n\n- Adds preflight check.",
+        `## Linked issue\n\nResolves #1426 (part of the #1428 umbrella)\n\n## Improvements\n\n- Adds preflight check.${DEFAULT_SAFETY}`,
     );
     assert.equal(accepted.statuses[0].state, "success");
     assert.equal(accepted.statuses[0].description, "Pull request links issue #1426");
@@ -125,7 +137,7 @@ test("accepts an umbrella context reference without a closing keyword on it", { 
 
 test("surfaces stale closing-keyword warnings through core.warning without failing", { timeout: 60_000 }, async () => {
     const warned = await publishForBody(
-        "## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Documents existing behavior.",
+        `## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Documents existing behavior.${DEFAULT_SAFETY}`,
         "contributor",
         "workflow_run",
         { state: "closed" },
@@ -140,7 +152,7 @@ test("defers instead of publishing failure when GitHub answers 5xx mid-validatio
     const serviceUnavailableError = new Error("GitHub service unavailable");
     serviceUnavailableError.status = 500;
     const deferred = await publishForBody(
-        "## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Reliability fix.",
+        `## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Reliability fix.${DEFAULT_SAFETY}`,
         "contributor",
         "workflow_dispatch",
         {},
@@ -155,7 +167,7 @@ test("defers on a 403 secondary rate limit the step retries never attempt", { ti
     const rateLimitError = new Error("Secondary rate limit reached");
     rateLimitError.status = 403;
     const deferred = await publishForBody(
-        "## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Reliability fix.",
+        `## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Reliability fix.${DEFAULT_SAFETY}`,
         "contributor",
         "workflow_dispatch",
         {},
@@ -191,7 +203,7 @@ async function publishForStackedHeadCommit(associatedPullRequests) {
                     return {
                         data: {
                             head: { sha: "lower-head" },
-                            body: "## Linked issue\n\nRefs #224\n\n## Improvements\n\n- Stacked improvement note.\n",
+                            body: `## Linked issue\n\nRefs #224\n\n## Improvements\n\n- Stacked improvement note.${DEFAULT_SAFETY}\n`,
                             user: { login: "contributor" },
                         },
                     };

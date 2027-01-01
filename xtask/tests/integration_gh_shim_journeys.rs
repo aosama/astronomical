@@ -271,19 +271,19 @@ fn sccache_save_without_a_listable_github_actions_cache_degrades_to_skip() {
 
 #[test]
 fn should_apply_fixed_sccache_save_budgets_despite_retired_environment_entries() {
-    // The fixed sccache budget is 1,360,000,000 bytes (raised from 680,000,000
-    // in #3614 to eliminate 58-crate LRU eviction): the boundary entry fits,
+    // The fixed sccache budget is 800,000,000 bytes (lowered from 1,360,000,000
+    // in #3751 once CI disabled dev/test debuginfo): the boundary entry fits,
     // one byte more is oversize, whatever the retired environment entries say.
     for (stored_entry_bytes, directory_budget, entry_budget, expected_decision) in [
-        (1_360_000_000, "1", "1", "fresh-entry-within-budget"),
-        (1_360_000_001, "1", "1800000000", "replace-oversize-entry"),
+        (800_000_000, "1", "1", "fresh-entry-within-budget"),
+        (800_000_001, "1", "1800000000", "replace-oversize-entry"),
         (
-            1_360_000_001,
+            800_000_001,
             "not-an-integer",
             "not-an-integer",
             "replace-oversize-entry",
         ),
-        (1_360_000_001, "", "", "replace-oversize-entry"),
+        (800_000_001, "", "", "replace-oversize-entry"),
     ] {
         let test_directory = tempfile::tempdir().expect("the test directory should be created");
         let github_actions_cache_list = format!(
