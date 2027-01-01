@@ -324,7 +324,7 @@ fn should_count_unsloth_packed_drafter_and_exclude_ssd_ngram_table_for_qwen4_dfl
 const QWEN4_35B_UNSLOTH_MLX_ANE_DFLASH2_HUGGINGFACE_ID: &str =
     "ahmedihamdy/Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2";
 const QWEN4_35B_UNSLOTH_MLX_ANE_DFLASH2_PINNED_REVISION: &str =
-    "dfb5c5ffc769e32bcb571fdb08a61c7f95c935ec";
+    "0b0022172aedca171c2da958e2be294a063cb7f0";
 /// Exact BF16 vision tensor payload (`333` tensors) stripped from MLX GPU
 /// safetensors and moved into the Core ML Apple Neural Engine sidecar.
 const QWEN4_35B_UNSLOTH_STRIPPED_GPU_VISION_PAYLOAD_BYTES: u64 = 893_142_496;
