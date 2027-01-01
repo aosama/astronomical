@@ -99,7 +99,7 @@ extension DaemonStatusDocument {
     let promptTitle = "Prompt \(progress.steadyWidthPercentageTitle)"
     guard let currentPhaseTokensPerSecond else { return promptTitle }
     let wholeTokensPerSecond = Int(currentPhaseTokensPerSecond.rounded())
-    return "\(promptTitle) · \(steadyWidthCount(wholeTokensPerSecond, minimumDigitCount: 3)) tok/s"
+    return "\(promptTitle) · \(steadyWidthCount(wholeTokensPerSecond, minimumDigitCount: 4)) tok/s"
   }
 
   /// One plain sentence for the tooltip, so hovering answers "what is it doing" without a click.

@@ -90,7 +90,7 @@ extension DaemonStatusDocument {
     guard let currentPhaseTokensPerSecond else {
       return "Prompt processing · \(progress.completionPercentageTitle)"
     }
-    return "Prompt processing · \(progress.completionPercentageTitle) · \(Int(currentPhaseTokensPerSecond.rounded())) avg tok/s"
+    return "Prompt processing · \(sessionSpeedTitle(tokensPerSecond: currentPhaseTokensPerSecond))"
   }
 
   var phaseTitle: String {
@@ -192,18 +192,21 @@ extension DaemonStatusDocument {
       // An unbounded request reports totalUnitCount == 0, and large explicit
       // ceilings make "x / y tokens" read as a permanently near-zero bar;
       // present both as a plain count and no bar.
+      let completedGrouped = groupedTokenCountText(UInt64(progress.completedUnitCount))
       if progress.totalUnitCount == 0 || progress.totalUnitCount >= 8_192 {
-        return "\(progress.completedUnitCount) tokens"
+        return "\(completedGrouped) tokens"
       }
-      return "\(progress.completedUnitCount) / \(progress.totalUnitCount) tokens"
+      let totalGrouped = groupedTokenCountText(UInt64(progress.totalUnitCount))
+      return "\(completedGrouped) / \(totalGrouped) tokens"
     }
     // A prompt read one layer at a time has no finished tokens to count until its last layer, so
     // the title shows how far the layers have got and how long the prompt is.
+    let totalGrouped = groupedTokenCountText(UInt64(progress.totalUnitCount))
     if progress.isCountedInLayers {
-      return "\(progress.completionPercentageTitle) · \(progress.totalUnitCount) tokens"
+      return "\(progress.completionPercentageTitle) · \(totalGrouped) tokens"
     }
-    let tokenCountTitle = "\(progress.completedUnitCount) / \(progress.totalUnitCount) tokens"
-    return "\(progress.completionPercentageTitle) · \(tokenCountTitle)"
+    let completedGrouped = groupedTokenCountText(UInt64(progress.completedUnitCount))
+    return "\(progress.completionPercentageTitle) · \(completedGrouped) / \(totalGrouped) tokens"
   }
 
   var elapsedTimeMetricTitle: String {

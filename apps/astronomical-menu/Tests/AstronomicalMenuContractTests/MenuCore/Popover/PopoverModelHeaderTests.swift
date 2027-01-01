@@ -93,4 +93,29 @@ final class PopoverModelHeaderTests: XCTestCase {
 
     XCTAssertEqual(unloadingHeader.modelHeadline, "Unloading Ornith-9B")
   }
+
+  func test_should_fit_every_phase_status_capsule_within_development_header_width_without_clipping()
+    throws
+  {
+    for activity in [
+      "prompt_processing",
+      "generation_preparation",
+      "generating",
+      "speaking",
+      "transcribing",
+      "image_generation",
+      "idle",
+    ] {
+      let header = PopoverModelHeader(
+        applicationIdentity: testApplicationIdentity(channel: .development),
+        statusDocument: try statusDocument(readyModelIdentifier: "Ornith-9B", activity: activity)
+      )
+      let unconstrainedWidth = NSHostingView(rootView: header.topStatusBar).fittingSize.width
+      XCTAssertLessThanOrEqual(
+        unconstrainedWidth,
+        PopoverLayout.contentWidth,
+        "Development top header bar overflowed PopoverLayout.contentWidth for activity=\(activity)"
+      )
+    }
+  }
 }

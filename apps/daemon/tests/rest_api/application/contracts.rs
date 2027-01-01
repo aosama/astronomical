@@ -342,7 +342,7 @@ async fn should_report_completed_prefill_chunk_tokens_for_prompt_processing_prog
         processed_tokens: 0,
         total_tokens: 2_200,
         elapsed_millis: 0,
-        request_started_at: tokio::time::Instant::now(),
+        phase_started_at: tokio::time::Instant::now(),
         completed_prefill_chunk_tokens: Some(2_048),
         prompt_layer_progress: None,
     });
@@ -372,7 +372,7 @@ async fn should_report_layers_done_while_a_prompt_is_read_one_layer_at_a_time() 
         processed_tokens: 0,
         total_tokens: 10_240,
         elapsed_millis: 0,
-        request_started_at: tokio::time::Instant::now(),
+        phase_started_at: tokio::time::Instant::now(),
         completed_prefill_chunk_tokens: None,
         prompt_layer_progress: Some(ipc_protocol::WorkerPromptLayerProgress {
             completed_layer_count: 22,
@@ -404,7 +404,7 @@ async fn should_publish_monotonic_interpolated_tokens_instead_of_cycling_layers_
         processed_tokens: 40_960,
         total_tokens: 142_671,
         elapsed_millis: 20_000,
-        request_started_at: tokio::time::Instant::now(),
+        phase_started_at: tokio::time::Instant::now(),
         completed_prefill_chunk_tokens: None,
         prompt_layer_progress: Some(ipc_protocol::WorkerPromptLayerProgress {
             completed_layer_count: 20,
@@ -435,7 +435,7 @@ async fn should_omit_completed_prefill_chunk_tokens_before_the_first_measurement
         processed_tokens: 0,
         total_tokens: 2_200,
         elapsed_millis: 0,
-        request_started_at: tokio::time::Instant::now(),
+        phase_started_at: tokio::time::Instant::now(),
         completed_prefill_chunk_tokens: None,
         prompt_layer_progress: None,
     });

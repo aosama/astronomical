@@ -73,8 +73,18 @@ final class PopoverMetricRowsTests: XCTestCase {
   func test_should_keep_a_long_prefill_title_on_one_line_beside_the_bar() throws {
     let longPrefill = try tokenProgressStatus(phase: "prefill", processedTokens: 54_321, totalTokens: 98_765)
     XCTAssertTrue(longPrefill.showsProgressBar)
-    XCTAssertEqual(longPrefill.progressTitle, "55% · 54321 / 98765 tokens")
+    XCTAssertEqual(longPrefill.progressTitle, "55% · 54,321 / 98,765 tokens")
     assertOneMetricLineTall(longPrefill)
+  }
+
+  func test_should_fit_prompt_processing_flight_row_within_popover_width_without_clipping() {
+    let flightRow = PopoverMetricRow(
+      metricLabel: "Flight",
+      metricText: "Prompt processing · 99,999 tok/s"
+    )
+    .font(PopoverTypography.body)
+    let unconstrainedSize = NSHostingView(rootView: flightRow).fittingSize
+    XCTAssertLessThanOrEqual(unconstrainedSize.width, PopoverLayout.contentWidth)
   }
 
   func test_should_follow_layers_and_show_only_the_total_while_a_prompt_is_read_layer_by_layer()
@@ -82,7 +92,7 @@ final class PopoverMetricRowsTests: XCTestCase {
   {
     let layerByLayer = try layerProgressStatus(
       processedTokens: 0, totalTokens: 98_765, completedLayers: 22, totalLayers: 40)
-    XCTAssertEqual(layerByLayer.progressTitle, "55% · 98765 tokens")
+    XCTAssertEqual(layerByLayer.progressTitle, "55% · 98,765 tokens")
     XCTAssertEqual(layerByLayer.progressCompletedUnitCount, 22)
     XCTAssertEqual(layerByLayer.progressTotalUnitCount, 40)
     XCTAssertEqual(layerByLayer.menuBarActivityTitle, "Prompt 55%")
@@ -98,13 +108,13 @@ final class PopoverMetricRowsTests: XCTestCase {
     let notStarted = try layerProgressStatus(
       processedTokens: 0, totalTokens: 10_000, completedLayers: 0, totalLayers: 40)
     XCTAssertEqual(notStarted.elapsedTimeTitle, "1.0 s / Calculating")
-    XCTAssertEqual(notStarted.progressTitle, "0% · 10000 tokens")
+    XCTAssertEqual(notStarted.progressTitle, "0% · 10,000 tokens")
   }
 
   func test_should_count_tokens_again_once_the_last_layer_has_read_them() throws {
     let finished = try layerProgressStatus(
       processedTokens: 10_000, totalTokens: 10_000, completedLayers: 40, totalLayers: 40)
-    XCTAssertEqual(finished.progressTitle, "100% · 10000 / 10000 tokens")
+    XCTAssertEqual(finished.progressTitle, "100% · 10,000 / 10,000 tokens")
     XCTAssertEqual(finished.progressCompletedUnitCount, 10_000)
   }
 
@@ -112,7 +122,7 @@ final class PopoverMetricRowsTests: XCTestCase {
     let midMultiGroup = try layerProgressStatus(
       processedTokens: 50_000, totalTokens: 100_000, completedLayers: 5, totalLayers: 40,
       elapsedMilliseconds: 25_000)
-    XCTAssertEqual(midMultiGroup.progressTitle, "50% · 50000 / 100000 tokens")
+    XCTAssertEqual(midMultiGroup.progressTitle, "50% · 50,000 / 100,000 tokens")
     XCTAssertEqual(midMultiGroup.menuBarActivityTitle, "Prompt 50% · 2000 tok/s")
     XCTAssertEqual(midMultiGroup.elapsedTimeTitle, "25.0 s / 25.0 s")
   }
@@ -120,13 +130,13 @@ final class PopoverMetricRowsTests: XCTestCase {
   func test_should_ignore_a_layer_count_of_zero() throws {
     let noLayers = try layerProgressStatus(
       processedTokens: 500, totalTokens: 1_000, completedLayers: 0, totalLayers: 0)
-    XCTAssertEqual(noLayers.progressTitle, "50% · 500 / 1000 tokens")
+    XCTAssertEqual(noLayers.progressTitle, "50% · 500 / 1,000 tokens")
   }
 
   func test_should_truncate_rather_than_wrap_a_title_wider_than_the_row() throws {
     let widestPrefill = try tokenProgressStatus(
       phase: "prefill", processedTokens: UInt32.max - 1, totalTokens: UInt32.max)
-    XCTAssertEqual(widestPrefill.progressTitle, "99% · 4294967294 / 4294967295 tokens")
+    XCTAssertEqual(widestPrefill.progressTitle, "99% · 4,294,967,294 / 4,294,967,295 tokens")
     assertOneMetricLineTall(widestPrefill)
   }
 

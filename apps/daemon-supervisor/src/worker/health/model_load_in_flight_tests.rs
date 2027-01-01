@@ -132,7 +132,7 @@ fn should_clear_mid_request_compilation_load_report_when_prefill_progress_arrive
             prompt_processing_phase: ipc_protocol::WorkerPromptProcessingPhase::Target,
             processed_tokens: 128,
             total_tokens: 256,
-            request_started_at: tokio::time::Instant::now(),
+            phase_started_at: tokio::time::Instant::now(),
             elapsed_millis: 50,
             completed_prefill_chunk_tokens: Some(128),
             prompt_layer_progress: None,

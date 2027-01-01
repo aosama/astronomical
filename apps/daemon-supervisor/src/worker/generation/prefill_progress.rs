@@ -72,13 +72,14 @@ pub(in crate::worker) fn handle_worker_prefill_progress(
             mlx_peak_memory_bytes: mlx_memory_snapshot.map(|snapshot| snapshot.peak_memory_bytes),
         },
     )?;
+    let phase_started_at = active_request.prefill_phase_started_at(prompt_processing_phase);
     publish_active_request_progress(
         health_snapshot,
         ActiveRequestProgress::Prefill {
             prompt_processing_phase,
             processed_tokens,
             total_tokens,
-            request_started_at: active_request.request_started_at,
+            phase_started_at,
             elapsed_millis,
             completed_prefill_chunk_tokens,
             prompt_layer_progress,

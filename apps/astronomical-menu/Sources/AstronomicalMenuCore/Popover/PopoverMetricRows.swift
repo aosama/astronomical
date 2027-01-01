@@ -6,10 +6,16 @@ struct PopoverMetricRow: View {
   let metricText: String
 
   var body: some View {
-    HStack {
-      Text(metricLabel).foregroundStyle(.secondary)
-      Spacer()
-      Text(metricText).font(PopoverTypography.monospacedBody)
+    HStack(spacing: 8) {
+      Text(metricLabel)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .fixedSize()
+      Spacer(minLength: 4)
+      Text(metricText)
+        .font(PopoverTypography.monospacedBody)
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
     }
   }
 }
@@ -111,6 +117,7 @@ struct PopoverProgressRow: View {
       Text(statusDocument.progressTitle)
         .font(PopoverTypography.monospacedBody)
         .lineLimit(1)
+        .minimumScaleFactor(0.85)
         .layoutPriority(1)
     }
     .accessibilityElement(children: .combine)

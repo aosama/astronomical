@@ -458,22 +458,23 @@ fn generation_preparation_progress(
 }
 
 /// The prompt clock the status reports. While prompt tokens remain it runs
-/// live from the request start, so a long chunk still shows time passing.
-/// Once every prompt token is processed it stops at the worker's measured
-/// prompt time: whatever runs after that (decode residency, the first
-/// forward) is not prompt work, and letting the clock run made a finished
-/// 20-token prompt read "100% · 2 avg tok/s".
+/// live from the start of the active text-prefill phase (excluding prior model
+/// load, cold ANE vision compile, image encoding, and cache restore, #3785),
+/// so a long chunk still shows time passing. Once every prompt token is
+/// processed it stops at the worker's measured prompt time: whatever runs after
+/// that (decode residency, the first forward) is not prompt work, and letting
+/// the clock run made a finished 20-token prompt read "100% · 2 avg tok/s".
 fn prompt_progress_elapsed_millis(
     processed_tokens: u32,
     total_tokens: u32,
     measured_prompt_elapsed_millis: u64,
-    request_elapsed: std::time::Duration,
+    prefill_phase_elapsed: std::time::Duration,
 ) -> u64 {
     if processed_tokens >= total_tokens {
         return measured_prompt_elapsed_millis;
     }
     measured_prompt_elapsed_millis
-        .max(u64::try_from(request_elapsed.as_millis()).unwrap_or(u64::MAX))
+        .max(u64::try_from(prefill_phase_elapsed.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Whether `prompt_layer_progress` spans the entire prompt in one layer-major
@@ -517,14 +518,14 @@ fn attach_active_request_progress(
             stage,
             completed_units,
             total_units,
-            request_started_at,
+            phase_started_at,
             elapsed_millis,
         } => {
             status_json["progress"] = prompt_preparation_progress_json(
                 stage,
                 completed_units,
                 total_units,
-                request_started_at,
+                phase_started_at,
                 elapsed_millis,
             );
         }
@@ -593,7 +594,7 @@ fn attach_prefill_progress(status_json: &mut serde_json::Value, progress: Active
         processed_tokens,
         total_tokens,
         elapsed_millis,
-        request_started_at,
+        phase_started_at,
         completed_prefill_chunk_tokens,
         prompt_layer_progress,
     } = progress
@@ -616,7 +617,7 @@ fn attach_prefill_progress(status_json: &mut serde_json::Value, progress: Active
         reported_processed_tokens,
         total_tokens,
         elapsed_millis,
-        request_started_at.elapsed(),
+        phase_started_at.elapsed(),
     );
     status_json["progress"] = serde_json::json!({
         "phase": prompt_processing_phase,
@@ -637,11 +638,15 @@ fn prompt_preparation_progress_json(
     stage: ipc_protocol::PromptPreparationStage,
     completed_units: u32,
     total_units: u32,
-    request_started_at: tokio::time::Instant,
+    phase_started_at: tokio::time::Instant,
     elapsed_millis: u64,
 ) -> serde_json::Value {
-    let live_elapsed_millis = elapsed_millis
-        .max(u64::try_from(request_started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+    let live_elapsed_millis = if total_units > 0 && completed_units >= total_units {
+        elapsed_millis
+    } else {
+        elapsed_millis
+            .max(u64::try_from(phase_started_at.elapsed().as_millis()).unwrap_or(u64::MAX))
+    };
     serde_json::json!({
         "phase": stage.status_phase_label(),
         "completed_steps": completed_units,

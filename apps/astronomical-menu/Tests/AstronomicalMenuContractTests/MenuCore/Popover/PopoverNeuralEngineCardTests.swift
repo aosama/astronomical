@@ -278,6 +278,47 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertEqual(combinedCard.siliconRows[1].primaryValue, "103 tok/s · MLX Metal")
     XCTAssertEqual(combinedCard.siliconRows[2].primaryValue, "Prompt cache active")
 
+    // Active prompt_processing on a vision+overlap model must report parallel GPU
+    // prefill work instead of stale previous-reply decode tok/s (#3785).
+    let liveVisionOverlapPrefillDoc = try decodeStatus(
+      """
+      {
+        "status": "ready",
+        "activity": "prompt_processing",
+        "ready_model_id": "Qwen4-35B-A3B-MLX-ANE-vision-DFLASH2",
+        "astro_ssd_prompt_cache": { "active": true },
+        "progress": { "phase": "target", "processed_tokens": 75776, "total_tokens": 100115, "elapsed_ms": 34300 },
+        "serving_session": { "completed_request_count": 1, "average_generation_tok_per_second": 56.0 },
+        "neural_engine_vision": {
+          "layer_count": 27,
+          "weight_encoding": "fp16",
+          "patch_buckets": [1024, 4096],
+          "gpu_memory_saved_bytes": 901943132,
+          "state": "ready",
+          "loaded_bucket_count": 1,
+          "images_encoded_count": 1,
+          "visual_tokens_encoded_count": 966,
+          "total_encode_ms": 1995
+        },
+        "neural_engine_prefill": {
+          "state": "concurrent_overlap",
+          "slice_name": "shared_expert+in_proj_z",
+          "layer_count": 80,
+          "loaded_layer_count": 80,
+          "tile_token_count": 512,
+          "weight_encoding": "fp16+pre_scaled_w8a8",
+          "prefill_flops_share_percent": 17,
+          "weight_payload_bytes": 587984475,
+          "offloaded_tokens_count": 75776,
+          "total_ane_predict_ms": 5800
+        }
+      }
+      """)
+    let liveVisionOverlapCard = try XCTUnwrap(liveVisionOverlapPrefillDoc.neuralEngineCardPresentation)
+    XCTAssertEqual(liveVisionOverlapCard.statusBadge, "OVERLAP · LIVE")
+    XCTAssertEqual(liveVisionOverlapCard.siliconRows[1].primaryValue, "Parallel with ANE")
+    XCTAssertFalse(liveVisionOverlapCard.siliconRows[1].primaryValue.contains("56"))
+
     let view = PopoverNeuralEngineCard(presentation: combinedCard)
       .frame(width: PopoverLayout.contentWidth)
     let fittedSize = NSHostingView(rootView: view).fittingSize

@@ -60,6 +60,8 @@ pub fn test_active_generation(
         next_tool_call_index: 0,
         completed_tool_calls: Vec::new(),
         request_started_at: tokio::time::Instant::now(),
+        preparation_stage_started_at: None,
+        prefill_phase_started_at: None,
         prefill_work: Default::default(),
         maximum_mlx_peak_memory_bytes: None,
         last_mlx_active_memory_bytes: None,
@@ -244,4 +246,41 @@ fn should_return_the_embeddings_result_channel_only_for_an_active_embeddings_req
         received_outcome,
         Err(EmbeddingsExecutionError::WorkerUnavailable)
     ));
+}
+
+#[test]
+fn should_isolate_preparation_and_prefill_phase_clocks_from_prior_request_stages() {
+    let (stream_event_sender, _stream_event_receiver) = mpsc::channel(4);
+    let mut active_generation = test_active_generation(RequestId::new(9), stream_event_sender, 64);
+    let earlier_request_origin = tokio::time::Instant::now() - std::time::Duration::from_secs(46);
+    active_generation.request_started_at = earlier_request_origin;
+
+    // Positive: first preparation stage stamps a fresh origin strictly after request_started_at.
+    let cache_restore_origin = active_generation.preparation_stage_started_at(
+        ipc_protocol::PromptPreparationStage::RestoringAstroSsdPromptCache,
+    );
+    assert!(cache_restore_origin > earlier_request_origin);
+
+    // Negative: repeated progress ticks in the same stage preserve its origin.
+    assert_eq!(
+        active_generation.preparation_stage_started_at(
+            ipc_protocol::PromptPreparationStage::RestoringAstroSsdPromptCache
+        ),
+        cache_restore_origin
+    );
+
+    // Boundary: advancing to vision encoding resets preparation origin, and starting
+    // target text prefill stamps an independent prefill origin unaffected by request_started_at.
+    let vision_origin = active_generation
+        .preparation_stage_started_at(ipc_protocol::PromptPreparationStage::EncodingImages);
+    assert!(vision_origin >= cache_restore_origin);
+
+    let target_prefill_origin = active_generation
+        .prefill_phase_started_at(ipc_protocol::WorkerPromptProcessingPhase::Target);
+    assert!(target_prefill_origin >= vision_origin);
+    assert_eq!(
+        active_generation
+            .prefill_phase_started_at(ipc_protocol::WorkerPromptProcessingPhase::Target),
+        target_prefill_origin
+    );
 }

@@ -174,10 +174,34 @@ final class StatusPresentationContractTests: XCTestCase {
   }
 
   func test_should_keep_the_status_item_title_stable_while_the_popover_is_open() {
+    // Negative: opened while idle (empty or short channel badge) must not overflow
+    // the locked status item if a wide progress title starts before closing.
     XCTAssertEqual(
       menuBarTitleToDisplay(
         currentTitle: "", latestTitle: " 24 tok/s", popoverIsShown: true),
       ""
+    )
+    XCTAssertEqual(
+      menuBarTitleToDisplay(
+        currentTitle: " DEV", latestTitle: " DEV · Prompt 75% · 2206 tok/s", popoverIsShown: true),
+      " DEV"
+    )
+    // Positive & boundary: steady-width prompt progress updates (including 3-to-4
+    // digit transitions padded to 4 figure spaces) and narrower phase transitions
+    // update live while the popover is open so menu bar and popover never disagree.
+    XCTAssertEqual(
+      menuBarTitleToDisplay(
+        currentTitle: " DEV · Prompt 68% · \u{2007}886 tok/s",
+        latestTitle: " DEV · Prompt 75% · 2206 tok/s",
+        popoverIsShown: true),
+      " DEV · Prompt 75% · 2206 tok/s"
+    )
+    XCTAssertEqual(
+      menuBarTitleToDisplay(
+        currentTitle: " DEV · Prompt 99% · 2206 tok/s",
+        latestTitle: " DEV · 142 tok/s",
+        popoverIsShown: true),
+      " DEV · 142 tok/s"
     )
     XCTAssertEqual(
       menuBarTitleToDisplay(
@@ -519,7 +543,7 @@ final class StatusPresentationContractTests: XCTestCase {
       )
     )
 
-    XCTAssertEqual(statusDocument.progressTitle, "40% · 2048 / 5000 tokens")
+    XCTAssertEqual(statusDocument.progressTitle, "40% · 2,048 / 5,000 tokens")
     XCTAssertEqual(statusDocument.progressCompletedUnitCount, 2_048)
     XCTAssertEqual(statusDocument.progressTotalUnitCount, 5_000)
   }
@@ -549,7 +573,7 @@ final class StatusPresentationContractTests: XCTestCase {
     )
 
     XCTAssertEqual(statusDocument.menuBarActivityTitle, "Prompt \u{2007}7% · 1076 tok/s")
-    XCTAssertEqual(statusDocument.flightTitle, "Prompt processing · 7% · 1076 avg tok/s")
+    XCTAssertEqual(statusDocument.flightTitle, "Prompt processing · 1,076 tok/s")
     XCTAssertEqual(statusDocument.elapsedTimeMetricTitle, "Elapsed / ETA")
     XCTAssertEqual(statusDocument.elapsedTimeTitle, "1.0 s / 12.4 s")
   }
