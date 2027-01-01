@@ -5,13 +5,34 @@ use std::time::Duration;
 use super::{
     FinishedMeasurement, MeasurableProgram, MeasurementAction, MeasurementOutcome,
     ProgramMeasurement, ProgramsToMeasure, WiredMemorySource, action_after_measurement,
-    measure_until_settled,
+    measure_until_settled_with_clock,
 };
 
+const VIRTUAL_TICK: Duration = Duration::from_millis(20);
 const SHORT_LIMIT: Duration = Duration::from_millis(40);
 /// Past the settling window, for the journeys that reach a settled reading.
 const LONG_LIMIT: Duration = Duration::from_secs(10);
 const GIBIBYTE: u64 = 1024 * 1024 * 1024;
+
+/// Deterministic elapsed clock that advances by a fixed step per observation.
+struct SteppingClock {
+    elapsed: Duration,
+    step: Duration,
+}
+
+impl SteppingClock {
+    const fn new(step: Duration) -> Self {
+        Self {
+            elapsed: Duration::ZERO,
+            step,
+        }
+    }
+
+    fn advance(&mut self) -> Duration {
+        self.elapsed += self.step;
+        self.elapsed
+    }
+}
 
 /// Sleeps like a real program would, so a settling window passes in a few cycles.
 struct FakeProgram {
@@ -126,18 +147,17 @@ fn wait_for_finish(
 
 #[test]
 fn should_settle_wired_growth_above_weights_and_report_unsettled_on_flat_zero_or_rising_readings() {
-    let mut healthy = programs_of(
-        vec![FakeProgram::healthy(Duration::from_millis(20))],
-        Vec::new(),
-    );
+    let mut healthy = programs_of(vec![FakeProgram::healthy(Duration::ZERO)], Vec::new());
     let no_cancel = AtomicBool::new(false);
+    let mut healthy_clock = SteppingClock::new(VIRTUAL_TICK);
     assert_eq!(
-        measure_until_settled(
+        measure_until_settled_with_clock(
             &mut healthy,
             10 * GIBIBYTE,
             &mut ScriptedWiredMemory::reading(4 * GIBIBYTE, 17 * GIBIBYTE),
             &no_cancel,
             LONG_LIMIT,
+            &mut || healthy_clock.advance(),
         ),
         MeasurementOutcome::Settled {
             wired_bytes: 13 * GIBIBYTE,
@@ -146,20 +166,23 @@ fn should_settle_wired_growth_above_weights_and_report_unsettled_on_flat_zero_or
 
     let mut fast_healthy = programs_of(vec![FakeProgram::healthy(Duration::ZERO)], Vec::new());
     for (initial_bytes, steady_bytes) in [(4 * GIBIBYTE, 4 * GIBIBYTE), (0, 30 * GIBIBYTE)] {
+        let mut unsettled_clock = SteppingClock::new(VIRTUAL_TICK);
         assert_eq!(
-            measure_until_settled(
+            measure_until_settled_with_clock(
                 &mut fast_healthy,
                 10 * GIBIBYTE,
                 &mut ScriptedWiredMemory::reading(initial_bytes, steady_bytes),
                 &no_cancel,
                 SHORT_LIMIT,
+                &mut || unsettled_clock.advance(),
             ),
             MeasurementOutcome::Unsettled
         );
     }
 
+    let mut rising_clock = SteppingClock::new(VIRTUAL_TICK);
     assert_eq!(
-        measure_until_settled(
+        measure_until_settled_with_clock(
             &mut fast_healthy,
             GIBIBYTE,
             &mut RisingWiredMemory {
@@ -167,6 +190,7 @@ fn should_settle_wired_growth_above_weights_and_report_unsettled_on_flat_zero_or
             },
             &no_cancel,
             SHORT_LIMIT,
+            &mut || rising_clock.advance(),
         ),
         MeasurementOutcome::Unsettled
     );
@@ -175,13 +199,15 @@ fn should_settle_wired_growth_above_weights_and_report_unsettled_on_flat_zero_or
 #[test]
 fn should_report_cancellation_and_distinguish_mlp_failures_from_output_gate_failures() {
     let mut pre_cancelled = programs_of(vec![FakeProgram::failing_after(0)], Vec::new());
+    let mut pre_cancel_clock = SteppingClock::new(VIRTUAL_TICK);
     assert_eq!(
-        measure_until_settled(
+        measure_until_settled_with_clock(
             &mut pre_cancelled,
             10 * GIBIBYTE,
             &mut ScriptedWiredMemory::reading(4 * GIBIBYTE, 17 * GIBIBYTE),
             &AtomicBool::new(true),
             LONG_LIMIT,
+            &mut || pre_cancel_clock.advance(),
         ),
         MeasurementOutcome::Cancelled
     );
@@ -193,26 +219,30 @@ fn should_report_cancellation_and_distinguish_mlp_failures_from_output_gate_fail
         }],
         output_gate_programs: Vec::new(),
     };
+    let mut mid_cancel_clock = SteppingClock::new(VIRTUAL_TICK);
     assert_eq!(
-        measure_until_settled(
+        measure_until_settled_with_clock(
             &mut mid_run_programs,
             GIBIBYTE,
             &mut ScriptedWiredMemory::reading(4 * GIBIBYTE, 17 * GIBIBYTE),
             &cancel_mid_run,
             Duration::ZERO,
+            &mut || mid_cancel_clock.advance(),
         ),
         MeasurementOutcome::Cancelled
     );
 
     let no_cancel = AtomicBool::new(false);
     let mut failing_mlp = programs_of(vec![FakeProgram::failing_after(2)], Vec::new());
+    let mut failing_mlp_clock = SteppingClock::new(VIRTUAL_TICK);
     assert_eq!(
-        measure_until_settled(
+        measure_until_settled_with_clock(
             &mut failing_mlp,
             10 * GIBIBYTE,
             &mut ScriptedWiredMemory::reading(4 * GIBIBYTE, 4 * GIBIBYTE),
             &no_cancel,
             LONG_LIMIT,
+            &mut || failing_mlp_clock.advance(),
         ),
         MeasurementOutcome::MlpProgramFailed
     );
@@ -221,13 +251,15 @@ fn should_report_cancellation_and_distinguish_mlp_failures_from_output_gate_fail
         vec![FakeProgram::healthy(Duration::ZERO)],
         vec![(3, FakeProgram::failing_after(1))],
     );
+    let mut failing_gate_clock = SteppingClock::new(VIRTUAL_TICK);
     assert_eq!(
-        measure_until_settled(
+        measure_until_settled_with_clock(
             &mut failing_gate,
             10 * GIBIBYTE,
             &mut ScriptedWiredMemory::reading(4 * GIBIBYTE, 4 * GIBIBYTE),
             &no_cancel,
             LONG_LIMIT,
+            &mut || failing_gate_clock.advance(),
         ),
         MeasurementOutcome::OutputGateFailed
     );

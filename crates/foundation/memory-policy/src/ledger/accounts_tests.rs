@@ -70,19 +70,33 @@ fn should_charge_no_slots_when_every_weight_fits_without_them() {
 fn should_keep_slot_bytes_fewer_weights_when_one_byte_short_of_fitting() {
     let fits_without_slots = compose_accounts(inputs_at(32 * GIBIBYTE));
     let limit_that_exactly_fits = 32 * GIBIBYTE - fits_without_slots.unassigned_bytes;
-    // The margin is a fraction of the limit, so search down for the first
-    // limit that no longer fits everything.
-    let mut limit_bytes = limit_that_exactly_fits;
-    while compose_accounts(inputs_at(limit_bytes)).keeps_every_weight(&MODEL_SHAPE) {
-        limit_bytes -= 1;
+    // The margin is a fiftieth of the limit, so `limit_bytes - limit_bytes / 50`
+    // is monotone; binary search finds the exact byte boundary in ~35 steps
+    // instead of walking down past the shrinking margin.
+    let mut low_limit_bytes = 0_u64;
+    let mut high_limit_bytes = limit_that_exactly_fits;
+    assert!(!compose_accounts(inputs_at(low_limit_bytes)).keeps_every_weight(&MODEL_SHAPE));
+    assert!(compose_accounts(inputs_at(high_limit_bytes)).keeps_every_weight(&MODEL_SHAPE));
+    while low_limit_bytes + 1 < high_limit_bytes {
+        let mid_limit_bytes = low_limit_bytes + (high_limit_bytes - low_limit_bytes) / 2;
+        if compose_accounts(inputs_at(mid_limit_bytes)).keeps_every_weight(&MODEL_SHAPE) {
+            high_limit_bytes = mid_limit_bytes;
+        } else {
+            low_limit_bytes = mid_limit_bytes;
+        }
     }
-    let just_short = compose_accounts(inputs_at(limit_bytes));
+    let just_short = compose_accounts(inputs_at(low_limit_bytes));
+    let just_fits = compose_accounts(inputs_at(high_limit_bytes));
+    assert!(!just_short.keeps_every_weight(&MODEL_SHAPE));
+    assert!(just_fits.keeps_every_weight(&MODEL_SHAPE));
     assert_eq!(just_short.stream_slot_bytes, 2 * GIBIBYTE);
+    assert_eq!(just_fits.stream_slot_bytes, 0);
     assert!(
         just_short.kept_weight_capacity_bytes < 20 * GIBIBYTE - 2 * GIBIBYTE + GIBIBYTE / 50,
         "streaming must cost its slots: {just_short:?}"
     );
     assert_accounts_add_up(just_short);
+    assert_accounts_add_up(just_fits);
 }
 
 #[test]

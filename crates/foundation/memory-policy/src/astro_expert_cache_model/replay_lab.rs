@@ -16,7 +16,8 @@
 //! the expert is read for this token and not kept. Belady's rule needs that
 //! choice to be optimal.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 use super::keeping_rules::{KeepingRule, ReplayPosition};
 use super::{ExpertKey, RoutedReply};
@@ -135,52 +136,127 @@ fn per_reply_token(total: u64, reply_token_count: usize) -> f64 {
 
 /// The held experts, ordered by the rule's priority.
 pub(super) struct HeldExperts {
-    priority_by_expert: HashMap<ExpertKey, (u64, u64)>,
-    experts_by_priority: BTreeSet<((u64, u64), ExpertKey)>,
+    /// Dense `[layer_index][expert_id]` priority table avoids SipHash on every
+    /// lookup in unoptimized `-O0` unit test replays.
+    priority_by_layer: Vec<Vec<Option<(u64, u64)>>>,
+    /// Lazy min-heap so priority updates push without deleting from a `BTreeSet`.
+    experts_by_priority: BinaryHeap<Reverse<((u64, u64), ExpertKey)>>,
     held_bytes: u64,
-    held_count_by_layer: HashMap<usize, usize>,
+    held_count_by_layer: Vec<usize>,
+    held_expert_count_total: usize,
 }
 
 impl HeldExperts {
-    fn new() -> Self {
+    fn for_reply(routed_reply: &RoutedReply) -> Self {
+        let layer_count = routed_reply.layer_count();
+        let experts_per_layer = usize::from(routed_reply.experts_per_layer());
         Self {
-            priority_by_expert: HashMap::new(),
-            experts_by_priority: BTreeSet::new(),
+            priority_by_layer: vec![vec![None; experts_per_layer]; layer_count],
+            experts_by_priority: BinaryHeap::new(),
             held_bytes: 0,
-            held_count_by_layer: HashMap::new(),
+            held_count_by_layer: vec![0; layer_count],
+            held_expert_count_total: 0,
         }
     }
 
     /// The held experts of `layer_index`, lowest priority first.
     pub(super) fn layer_experts_by_priority(&self, layer_index: usize) -> Vec<ExpertKey> {
-        let mut layer_experts = Vec::new();
-        for &(_, expert) in &self.experts_by_priority {
-            if expert.layer_index == layer_index {
-                layer_experts.push(expert);
-            }
-        }
-        layer_experts
+        let Some(layer_priorities) = self.priority_by_layer.get(layer_index) else {
+            return Vec::new();
+        };
+        let mut ranked_experts: Vec<_> = layer_priorities
+            .iter()
+            .enumerate()
+            .filter_map(|(expert_id, &maybe_priority)| {
+                let expert = ExpertKey {
+                    layer_index,
+                    expert_id: u16::try_from(expert_id).unwrap_or(u16::MAX),
+                };
+                maybe_priority.map(|keep_priority| (keep_priority, expert))
+            })
+            .collect();
+        ranked_experts.sort_unstable();
+        ranked_experts
+            .into_iter()
+            .map(|(_, expert)| expert)
+            .collect()
+    }
+
+    fn priority_of(&self, expert: ExpertKey) -> Option<(u64, u64)> {
+        self.priority_by_layer
+            .get(expert.layer_index)
+            .and_then(|layer_priorities| layer_priorities.get(usize::from(expert.expert_id)))
+            .copied()
+            .flatten()
     }
 
     fn is_held(&self, expert: ExpertKey) -> bool {
-        self.priority_by_expert.contains_key(&expert)
+        self.priority_of(expert).is_some()
     }
 
     fn set_priority(&mut self, expert: ExpertKey, keep_priority: (u64, u64)) {
-        if let Some(previous_priority) = self.priority_by_expert.insert(expert, keep_priority) {
-            self.experts_by_priority
-                .remove(&(previous_priority, expert));
+        let expert_slot = usize::from(expert.expert_id);
+        if self.priority_by_layer.len() <= expert.layer_index {
+            self.priority_by_layer
+                .resize_with(expert.layer_index + 1, Vec::new);
+            self.held_count_by_layer.resize(expert.layer_index + 1, 0);
         }
-        self.experts_by_priority.insert((keep_priority, expert));
+        let layer_priorities = &mut self.priority_by_layer[expert.layer_index];
+        if layer_priorities.len() <= expert_slot {
+            layer_priorities.resize(expert_slot + 1, None);
+        }
+        let previous_priority = layer_priorities[expert_slot].replace(keep_priority);
+        if previous_priority != Some(keep_priority) {
+            self.experts_by_priority
+                .push(Reverse((keep_priority, expert)));
+            if self.experts_by_priority.len()
+                > self
+                    .held_expert_count_total
+                    .saturating_mul(4)
+                    .saturating_add(1_024)
+            {
+                self.rebuild_priority_heap();
+            }
+        }
+    }
+
+    fn rebuild_priority_heap(&mut self) {
+        let heap_entries: Vec<_> = self
+            .priority_by_layer
+            .iter()
+            .enumerate()
+            .flat_map(|(layer_index, layer_priorities)| {
+                layer_priorities.iter().enumerate().filter_map(
+                    move |(expert_id, &maybe_priority)| {
+                        let expert = ExpertKey {
+                            layer_index,
+                            expert_id: u16::try_from(expert_id).unwrap_or(u16::MAX),
+                        };
+                        maybe_priority.map(|keep_priority| Reverse((keep_priority, expert)))
+                    },
+                )
+            })
+            .collect();
+        self.experts_by_priority = BinaryHeap::from(heap_entries);
+    }
+
+    fn pop_live_lowest_priority_entry(&mut self) -> Option<Reverse<((u64, u64), ExpertKey)>> {
+        while let Some(entry @ Reverse((entry_priority, expert))) = self.experts_by_priority.pop() {
+            if self.priority_of(expert) == Some(entry_priority) {
+                return Some(entry);
+            }
+        }
+        None
     }
 
     fn insert(&mut self, expert: ExpertKey, keep_priority: (u64, u64), expert_bytes: u64) {
+        let was_held = self.is_held(expert);
         self.set_priority(expert, keep_priority);
-        self.held_bytes = self.held_bytes.saturating_add(expert_bytes);
-        *self
-            .held_count_by_layer
-            .entry(expert.layer_index)
-            .or_insert(0) += 1;
+        if !was_held {
+            self.held_bytes = self.held_bytes.saturating_add(expert_bytes);
+            self.held_count_by_layer[expert.layer_index] += 1;
+            self.held_expert_count_total += 1;
+        }
     }
 
     /// What the held experts cost against the capacity: their own bytes, or
@@ -189,64 +265,72 @@ impl HeldExperts {
         if !replay_case.charges_whole_table_slots {
             return self.held_bytes;
         }
-        let mut charged_bytes = 0_u64;
-        for (&layer_index, &held_count) in &self.held_count_by_layer {
-            if held_count > 0 {
-                charged_bytes =
-                    charged_bytes.saturating_add(table_bytes_of(replay_case, layer_index));
-            }
-        }
-        charged_bytes
+        self.held_count_by_layer
+            .iter()
+            .enumerate()
+            .filter(|(_, held_count)| **held_count > 0)
+            .fold(0_u64, |charged, (layer_index, _)| {
+                charged.saturating_add(table_bytes_of(replay_case, layer_index))
+            })
     }
 
     /// The layer holding the fewest experts, of those holding any and not
     /// in `spared_layer_indexes`; the lowest index among equals, as the
     /// engine scans its tables in order.
     pub(super) fn least_occupied_layer(&self, spared_layer_indexes: &[usize]) -> Option<usize> {
-        let mut least: Option<(usize, usize)> = None;
-        for (&layer_index, &held_count) in &self.held_count_by_layer {
-            if held_count == 0 || spared_layer_indexes.contains(&layer_index) {
-                continue;
-            }
-            let is_fewer = match least {
-                None => true,
-                Some((least_index, least_count)) => {
-                    held_count < least_count
-                        || (held_count == least_count && layer_index < least_index)
-                }
-            };
-            if is_fewer {
-                least = Some((layer_index, held_count));
-            }
-        }
-        least.map(|(layer_index, _)| layer_index)
+        self.held_count_by_layer
+            .iter()
+            .enumerate()
+            .filter(|(layer_index, held_count)| {
+                **held_count > 0 && !spared_layer_indexes.contains(layer_index)
+            })
+            .min_by_key(|(_, held_count)| **held_count)
+            .map(|(layer_index, _)| layer_index)
     }
 
     /// The held expert the rule values least, outside `spared_layer_indexes`.
     pub(super) fn lowest_priority_expert(
-        &self,
+        &mut self,
         spared_layer_indexes: &[usize],
     ) -> Option<ExpertKey> {
-        self.experts_by_priority
-            .iter()
-            .map(|&(_, expert)| expert)
-            .find(|expert| !spared_layer_indexes.contains(&expert.layer_index))
+        let mut skipped_entries = Vec::new();
+        let chosen_entry = loop {
+            let Some(entry @ Reverse((_, expert))) = self.pop_live_lowest_priority_entry() else {
+                break None;
+            };
+            if spared_layer_indexes.contains(&expert.layer_index) {
+                skipped_entries.push(entry);
+                continue;
+            }
+            break Some(entry);
+        };
+        self.experts_by_priority.extend(skipped_entries);
+        let chosen_entry = chosen_entry?;
+        let chosen_expert = chosen_entry.0.1;
+        self.experts_by_priority.push(chosen_entry);
+        Some(chosen_expert)
     }
 
     pub(super) fn held_count(&self, layer_index: usize) -> usize {
         self.held_count_by_layer
-            .get(&layer_index)
+            .get(layer_index)
             .copied()
             .unwrap_or(0)
     }
 
     pub(super) fn remove(&mut self, expert: ExpertKey, expert_bytes: u64) {
-        if let Some(keep_priority) = self.priority_by_expert.remove(&expert) {
-            self.experts_by_priority.remove(&(keep_priority, expert));
+        let Some(priority_slot) = self
+            .priority_by_layer
+            .get_mut(expert.layer_index)
+            .and_then(|layer_priorities| layer_priorities.get_mut(usize::from(expert.expert_id)))
+        else {
+            return;
+        };
+        if priority_slot.take().is_some() {
             self.held_bytes = self.held_bytes.saturating_sub(expert_bytes);
-            if let Some(held_count) = self.held_count_by_layer.get_mut(&expert.layer_index) {
-                *held_count = held_count.saturating_sub(1);
-            }
+            self.held_count_by_layer[expert.layer_index] =
+                self.held_count_by_layer[expert.layer_index].saturating_sub(1);
+            self.held_expert_count_total = self.held_expert_count_total.saturating_sub(1);
         }
     }
 }
@@ -274,7 +358,7 @@ pub(super) fn begin_replay(
     keeping_rule: &mut dyn KeepingRule,
 ) -> HeldExperts {
     keeping_rule.prepare(&replay_case.routed_reply);
-    let mut held_experts = HeldExperts::new();
+    let mut held_experts = HeldExperts::for_reply(&replay_case.routed_reply);
     seat_starting_experts(replay_case, keeping_rule, &mut held_experts);
     held_experts
 }
@@ -474,29 +558,41 @@ fn admit_if_worth_it(
         );
         return;
     }
-    let mut victims = Vec::new();
+    let mut skipped_entries = Vec::new();
+    let mut victim_entries = Vec::new();
     let mut freed_bytes = 0_u64;
-    for &(victim_priority, victim) in &held_experts.experts_by_priority {
-        if held_experts.held_bytes - freed_bytes + incoming_bytes <= replay_case.capacity_bytes {
+    let mut is_admitted = true;
+    while held_experts.held_bytes - freed_bytes + incoming_bytes > replay_case.capacity_bytes {
+        let Some(Reverse((victim_priority, victim))) =
+            held_experts.pop_live_lowest_priority_entry()
+        else {
+            is_admitted = false;
             break;
-        }
+        };
         if protected_route.contains(&victim)
             || replay_case
                 .pinned_layer_indexes
                 .contains(&victim.layer_index)
         {
+            skipped_entries.push(Reverse((victim_priority, victim)));
             continue;
         }
         if !keeping_rule.admits(incoming_expert, incoming_priority, victim, victim_priority) {
-            return;
+            victim_entries.push(Reverse((victim_priority, victim)));
+            is_admitted = false;
+            break;
         }
-        victims.push(victim);
+        victim_entries.push(Reverse((victim_priority, victim)));
         freed_bytes += expert_bytes_of(replay_case, victim.layer_index);
     }
-    if held_experts.held_bytes - freed_bytes + incoming_bytes > replay_case.capacity_bytes {
+    held_experts.experts_by_priority.extend(skipped_entries);
+    if !is_admitted
+        || held_experts.held_bytes - freed_bytes + incoming_bytes > replay_case.capacity_bytes
+    {
+        held_experts.experts_by_priority.extend(victim_entries);
         return;
     }
-    for victim in victims {
+    for Reverse((_, victim)) in victim_entries {
         held_experts.remove(victim, expert_bytes_of(replay_case, victim.layer_index));
         keeping_rule.forget(victim);
     }
@@ -551,18 +647,26 @@ fn replace_within_layer(
     protected_route: &[ExpertKey],
     (incoming_expert, incoming_priority, incoming_bytes): (ExpertKey, (u64, u64), u64),
 ) {
-    let mut layer_victim = None;
-    for &(victim_priority, victim) in &held_experts.experts_by_priority {
-        if victim.layer_index == incoming_expert.layer_index
-            && !protected_route.contains(&victim)
-            && !replay_case
-                .pinned_layer_indexes
-                .contains(&victim.layer_index)
-        {
-            layer_victim = Some((victim_priority, victim));
-            break;
-        }
+    let layer_index = incoming_expert.layer_index;
+    if replay_case.pinned_layer_indexes.contains(&layer_index) {
+        return;
     }
+    let Some(layer_priorities) = held_experts.priority_by_layer.get(layer_index) else {
+        return;
+    };
+    let layer_victim = layer_priorities
+        .iter()
+        .enumerate()
+        .filter_map(|(expert_id, priority)| {
+            let victim = ExpertKey {
+                layer_index,
+                expert_id: u16::try_from(expert_id).unwrap_or(u16::MAX),
+            };
+            (*priority)
+                .filter(|_| !protected_route.contains(&victim))
+                .map(|victim_priority| (victim_priority, victim))
+        })
+        .min();
     let Some((victim_priority, victim)) = layer_victim else {
         return;
     };

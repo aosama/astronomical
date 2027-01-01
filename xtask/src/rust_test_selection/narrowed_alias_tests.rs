@@ -142,3 +142,51 @@ fn should_run_the_whole_alias_command_followed_by_the_extra_arguments() {
 fn should_run_the_whole_alias_command_alone_when_nothing_extra_is_asked() {
     assert_eq!(whole_alias_arguments(REST_ALIAS, &[]), words(REST_ALIAS));
 }
+
+#[test]
+fn should_keep_package_scoped_features_only_for_kept_packages() {
+    let alias_with_features = "test --no-fail-fast -p core -p engine --features engine/direct-mlx -p daemon --features daemon/direct-mlx --lib";
+    assert_eq!(
+        narrowed_alias_arguments(
+            alias_with_features,
+            &[],
+            &names(&["engine", "core"]),
+            &fictional_graph(),
+        ),
+        Some(words(
+            "test --no-fail-fast -p core -p engine --features engine/direct-mlx --lib"
+        ))
+    );
+}
+
+#[test]
+fn should_drop_package_scoped_features_when_their_package_is_excluded() {
+    let alias_with_features =
+        "test --no-fail-fast -p core -p engine --features engine/direct-mlx --lib";
+    assert_eq!(
+        narrowed_alias_arguments(
+            alias_with_features,
+            &[],
+            &names(&["core"]),
+            &fictional_graph(),
+        ),
+        Some(words("test --no-fail-fast -p core --lib"))
+    );
+}
+
+#[test]
+fn should_preserve_unscoped_features_and_drop_empty_package_scope() {
+    let alias_with_mixed_features =
+        "test --no-fail-fast -p engine --features shared_flag --features /orphan --lib";
+    assert_eq!(
+        narrowed_alias_arguments(
+            alias_with_mixed_features,
+            &[],
+            &names(&["engine"]),
+            &fictional_graph(),
+        ),
+        Some(words(
+            "test --no-fail-fast -p engine --features shared_flag --lib"
+        ))
+    );
+}

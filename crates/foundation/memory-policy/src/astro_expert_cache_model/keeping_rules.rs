@@ -101,7 +101,7 @@ impl KeepingRule for LeastRecentlyUsed {
 #[derive(Debug, Default)]
 pub struct LeastFrequentlyUsed {
     layer_count: usize,
-    use_count_by_expert: HashMap<ExpertKey, u64>,
+    use_count_by_layer: Vec<Vec<u64>>,
 }
 
 impl KeepingRule for LeastFrequentlyUsed {
@@ -111,7 +111,8 @@ impl KeepingRule for LeastFrequentlyUsed {
 
     fn prepare(&mut self, routed_reply: &RoutedReply) {
         self.layer_count = routed_reply.layer_count();
-        self.use_count_by_expert.clear();
+        self.use_count_by_layer =
+            vec![vec![0; usize::from(routed_reply.experts_per_layer())]; self.layer_count];
     }
 
     fn starting_priority(&mut self, _expert: ExpertKey) -> (u64, u64) {
@@ -123,7 +124,8 @@ impl KeepingRule for LeastFrequentlyUsed {
         expert: ExpertKey,
         replay_position: ReplayPosition,
     ) -> (u64, u64) {
-        let use_count = self.use_count_by_expert.entry(expert).or_insert(0);
+        let use_count =
+            &mut self.use_count_by_layer[expert.layer_index][usize::from(expert.expert_id)];
         *use_count += 1;
         (*use_count, reply_step(replay_position, self.layer_count))
     }
@@ -137,7 +139,7 @@ impl KeepingRule for LeastFrequentlyUsed {
 pub struct DecayedFrequency {
     half_life_tokens: f64,
     layer_count: usize,
-    pub(super) use_weight_by_expert: HashMap<ExpertKey, f64>,
+    pub(super) use_weight_by_layer: Vec<Vec<f64>>,
 }
 
 impl DecayedFrequency {
@@ -146,7 +148,7 @@ impl DecayedFrequency {
         Self {
             half_life_tokens,
             layer_count: 0,
-            use_weight_by_expert: HashMap::new(),
+            use_weight_by_layer: Vec::new(),
         }
     }
 }
@@ -161,7 +163,8 @@ impl KeepingRule for DecayedFrequency {
 
     fn prepare(&mut self, routed_reply: &RoutedReply) {
         self.layer_count = routed_reply.layer_count();
-        self.use_weight_by_expert.clear();
+        self.use_weight_by_layer =
+            vec![vec![0.0; usize::from(routed_reply.experts_per_layer())]; self.layer_count];
     }
 
     fn starting_priority(&mut self, _expert: ExpertKey) -> (u64, u64) {
@@ -173,7 +176,8 @@ impl KeepingRule for DecayedFrequency {
         expert: ExpertKey,
         replay_position: ReplayPosition,
     ) -> (u64, u64) {
-        let use_weight = self.use_weight_by_expert.entry(expert).or_insert(0.0);
+        let use_weight =
+            &mut self.use_weight_by_layer[expert.layer_index][usize::from(expert.expert_id)];
         *use_weight += (replay_position.token_index as f64 / self.half_life_tokens).exp2();
         // A positive float's bits order the same way the float does.
         (
@@ -189,7 +193,7 @@ impl KeepingRule for DecayedFrequency {
 #[derive(Debug, Default)]
 pub struct FrequencyAdmittedRecency {
     layer_count: usize,
-    use_count_by_expert: HashMap<ExpertKey, u64>,
+    use_count_by_layer: Vec<Vec<u64>>,
 }
 
 impl KeepingRule for FrequencyAdmittedRecency {
@@ -199,7 +203,8 @@ impl KeepingRule for FrequencyAdmittedRecency {
 
     fn prepare(&mut self, routed_reply: &RoutedReply) {
         self.layer_count = routed_reply.layer_count();
-        self.use_count_by_expert.clear();
+        self.use_count_by_layer =
+            vec![vec![0; usize::from(routed_reply.experts_per_layer())]; self.layer_count];
     }
 
     fn starting_priority(&mut self, _expert: ExpertKey) -> (u64, u64) {
@@ -211,7 +216,7 @@ impl KeepingRule for FrequencyAdmittedRecency {
         expert: ExpertKey,
         replay_position: ReplayPosition,
     ) -> (u64, u64) {
-        *self.use_count_by_expert.entry(expert).or_insert(0) += 1;
+        self.use_count_by_layer[expert.layer_index][usize::from(expert.expert_id)] += 1;
         (reply_step(replay_position, self.layer_count), 0)
     }
 
@@ -222,12 +227,10 @@ impl KeepingRule for FrequencyAdmittedRecency {
         victim: ExpertKey,
         _victim_priority: (u64, u64),
     ) -> bool {
-        let incoming_use_count = self
-            .use_count_by_expert
-            .get(&incoming)
-            .copied()
-            .unwrap_or(0);
-        let victim_use_count = self.use_count_by_expert.get(&victim).copied().unwrap_or(0);
+        let incoming_use_count =
+            self.use_count_by_layer[incoming.layer_index][usize::from(incoming.expert_id)];
+        let victim_use_count =
+            self.use_count_by_layer[victim.layer_index][usize::from(victim.expert_id)];
         incoming_use_count > victim_use_count
     }
 }
@@ -238,7 +241,7 @@ impl KeepingRule for FrequencyAdmittedRecency {
 #[derive(Debug, Default)]
 pub struct BeladyMinimum {
     layer_count: usize,
-    use_steps_by_expert: HashMap<ExpertKey, Vec<u64>>,
+    use_steps_by_layer: Vec<Vec<Vec<u64>>>,
 }
 
 impl BeladyMinimum {
@@ -249,7 +252,11 @@ impl BeladyMinimum {
         expert: ExpertKey,
         after_step: u64,
     ) -> (u64, u64) {
-        let Some(use_steps) = self.use_steps_by_expert.get(&expert) else {
+        let Some(use_steps) = self
+            .use_steps_by_layer
+            .get(expert.layer_index)
+            .and_then(|layer_steps| layer_steps.get(usize::from(expert.expert_id)))
+        else {
             return (0, 0);
         };
         // An expert is used at most once per step, so the steps are unique.
@@ -271,9 +278,10 @@ impl KeepingRule for BeladyMinimum {
 
     fn prepare(&mut self, routed_reply: &RoutedReply) {
         self.layer_count = routed_reply.layer_count();
-        self.use_steps_by_expert.clear();
+        self.use_steps_by_layer =
+            vec![vec![Vec::new(); usize::from(routed_reply.experts_per_layer())]; self.layer_count];
         for token_index in 0..routed_reply.token_count() {
-            for layer_index in 0..routed_reply.layer_count() {
+            for layer_index in 0..self.layer_count {
                 let use_step = reply_step(
                     ReplayPosition {
                         token_index,
@@ -282,13 +290,7 @@ impl KeepingRule for BeladyMinimum {
                     self.layer_count,
                 );
                 for &expert_id in routed_reply.layer_route(token_index, layer_index) {
-                    self.use_steps_by_expert
-                        .entry(ExpertKey {
-                            layer_index,
-                            expert_id,
-                        })
-                        .or_default()
-                        .push(use_step);
+                    self.use_steps_by_layer[layer_index][usize::from(expert_id)].push(use_step);
                 }
             }
         }
@@ -493,9 +495,14 @@ impl KeepingRule for PriorSeededDecayedFrequency {
     fn prepare(&mut self, routed_reply: &RoutedReply) {
         self.decayed_frequency.prepare(routed_reply);
         for (&expert, &prior_use_weight) in &self.prior_use_weight_by_expert {
-            self.decayed_frequency
-                .use_weight_by_expert
-                .insert(expert, prior_use_weight);
+            if let Some(slot) = self
+                .decayed_frequency
+                .use_weight_by_layer
+                .get_mut(expert.layer_index)
+                .and_then(|layer| layer.get_mut(usize::from(expert.expert_id)))
+            {
+                *slot = prior_use_weight;
+            }
         }
     }
 

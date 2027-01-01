@@ -14,7 +14,8 @@
 //! reproduce the old division in a replay and for an engine whose weight
 //! tables cannot yet change size; it is not the design.
 
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 use super::astro_expert_cache_record::AstroExpertCacheRecord;
 
@@ -88,9 +89,12 @@ pub struct DivisibleAstroExpertCache {
     layer_slot_limit: LayerSlotLimit,
     held_by_layer: Vec<Vec<Option<HeldExpert>>>,
     held_count_by_layer: Vec<usize>,
-    /// Every held expert ordered by rank, so the next expert to give up is
-    /// found without scanning twelve thousand entries on each miss.
-    eviction_queue: BTreeSet<(EvictionRank, ExpertKey)>,
+    held_expert_count_total: usize,
+    /// Lazy min-heap of held experts ordered by rank, so hits push without
+    /// deleting and `FixedPerLayer` skips heap maintenance entirely until a
+    /// global byte eviction actually asks for it.
+    eviction_queue: BinaryHeap<Reverse<(EvictionRank, ExpertKey)>>,
+    is_eviction_queue_current: bool,
     current_token: u64,
     record: AstroExpertCacheRecord,
 }
@@ -109,8 +113,11 @@ impl DivisibleAstroExpertCache {
             held_by_layer.push(vec![None; usize::from(layer_geometry.expert_count)]);
             expert_counts.push(layer_geometry.expert_count);
         }
+        let is_eviction_queue_current =
+            matches!(layer_slot_limit, LayerSlotLimit::SharedAcrossLayers);
         Self {
             held_count_by_layer: vec![0; layer_geometries.len()],
+            held_expert_count_total: 0,
             record: AstroExpertCacheRecord::for_layers(expert_counts.into_iter()),
             layer_geometries,
             capacity_bytes,
@@ -118,7 +125,8 @@ impl DivisibleAstroExpertCache {
             eviction_order,
             layer_slot_limit,
             held_by_layer,
-            eviction_queue: BTreeSet::new(),
+            eviction_queue: BinaryHeap::new(),
+            is_eviction_queue_current,
             current_token: 0,
         }
     }
@@ -254,13 +262,58 @@ impl DivisibleAstroExpertCache {
         None
     }
 
-    fn least_valuable_expert_anywhere(&self, spare_current_token: bool) -> Option<ExpertKey> {
-        for (_eviction_rank, expert) in &self.eviction_queue {
-            if !(spare_current_token && self.was_used_by_current_token(*expert)) {
-                return Some(*expert);
+    fn least_valuable_expert_anywhere(&mut self, spare_current_token: bool) -> Option<ExpertKey> {
+        self.ensure_eviction_queue();
+        let mut skipped_entries = Vec::new();
+        let chosen_expert = loop {
+            let Some(Reverse((entry_rank, expert))) = self.eviction_queue.peek().copied() else {
+                break None;
+            };
+            let Some(held_expert) =
+                self.held_by_layer[expert.layer_index][usize::from(expert.expert_id)]
+            else {
+                self.eviction_queue.pop();
+                continue;
+            };
+            if self.eviction_rank(held_expert) != entry_rank {
+                self.eviction_queue.pop();
+                continue;
+            }
+            if spare_current_token && held_expert.last_used_token == self.current_token {
+                if let Some(skipped_entry) = self.eviction_queue.pop() {
+                    skipped_entries.push(skipped_entry);
+                }
+                continue;
+            }
+            break Some(expert);
+        };
+        self.eviction_queue.extend(skipped_entries);
+        chosen_expert
+    }
+
+    fn ensure_eviction_queue(&mut self) {
+        if !self.is_eviction_queue_current {
+            self.rebuild_eviction_queue();
+            self.is_eviction_queue_current = true;
+        }
+    }
+
+    fn rebuild_eviction_queue(&mut self) {
+        let mut queue_entries = Vec::with_capacity(self.held_expert_count_total);
+        for (layer_index, layer_experts) in self.held_by_layer.iter().enumerate() {
+            for (expert_id, held_expert) in layer_experts.iter().enumerate() {
+                if let Some(held_expert) = held_expert {
+                    queue_entries.push(Reverse((
+                        self.eviction_rank(*held_expert),
+                        ExpertKey {
+                            layer_index,
+                            expert_id: u16::try_from(expert_id).unwrap_or(u16::MAX),
+                        },
+                    )));
+                }
             }
         }
-        None
+        self.eviction_queue = BinaryHeap::from(queue_entries);
     }
 
     fn least_valuable_expert_in(&self, layer_index: usize) -> Option<ExpertKey> {
@@ -286,11 +339,6 @@ impl DivisibleAstroExpertCache {
         least_valuable.map(|(_eviction_rank, expert)| expert)
     }
 
-    fn was_used_by_current_token(&self, expert: ExpertKey) -> bool {
-        self.held_by_layer[expert.layer_index][usize::from(expert.expert_id)]
-            .is_some_and(|held_expert| held_expert.last_used_token == self.current_token)
-    }
-
     const fn eviction_rank(&self, held_expert: HeldExpert) -> EvictionRank {
         match self.eviction_order {
             EvictionOrder::LeastRecentlyUsed => (held_expert.last_used_token, 0),
@@ -307,9 +355,12 @@ impl DivisibleAstroExpertCache {
         };
         self.held_by_layer[expert.layer_index][usize::from(expert.expert_id)] = Some(held_expert);
         self.held_count_by_layer[expert.layer_index] += 1;
+        self.held_expert_count_total += 1;
         self.held_bytes += self.layer_geometries[expert.layer_index].expert_payload_bytes;
-        self.eviction_queue
-            .insert((self.eviction_rank(held_expert), expert));
+        if self.is_eviction_queue_current {
+            self.eviction_queue
+                .push(Reverse((self.eviction_rank(held_expert), expert)));
+        }
     }
 
     fn mark_used(&mut self, expert: ExpertKey) {
@@ -318,26 +369,35 @@ impl DivisibleAstroExpertCache {
         else {
             return;
         };
-        self.eviction_queue
-            .remove(&(self.eviction_rank(held_expert), expert));
         let used_expert = HeldExpert {
             last_used_token: self.current_token,
             use_count: held_expert.use_count + 1,
         };
         self.held_by_layer[expert.layer_index][usize::from(expert.expert_id)] = Some(used_expert);
-        self.eviction_queue
-            .insert((self.eviction_rank(used_expert), expert));
+        if self.is_eviction_queue_current {
+            let new_rank = self.eviction_rank(used_expert);
+            if new_rank != self.eviction_rank(held_expert) {
+                self.eviction_queue.push(Reverse((new_rank, expert)));
+                if self.eviction_queue.len()
+                    > self
+                        .held_expert_count_total
+                        .saturating_mul(4)
+                        .saturating_add(1_024)
+                {
+                    self.rebuild_eviction_queue();
+                }
+            }
+        }
     }
 
     fn evict(&mut self, needed: Option<ExpertKey>, victim: ExpertKey) {
-        let Some(held_expert) =
+        let Some(_held_expert) =
             self.held_by_layer[victim.layer_index][usize::from(victim.expert_id)].take()
         else {
             return;
         };
-        self.eviction_queue
-            .remove(&(self.eviction_rank(held_expert), victim));
         self.held_count_by_layer[victim.layer_index] -= 1;
+        self.held_expert_count_total -= 1;
         self.held_bytes -= self.layer_geometries[victim.layer_index].expert_payload_bytes;
         self.record.record_eviction(needed, victim);
     }

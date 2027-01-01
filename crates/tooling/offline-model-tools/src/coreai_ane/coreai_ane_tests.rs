@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use super::super::arguments::{CoreAiAneCommand, CoreAiPreferredCompute};
-use super::{CoreAiBuildExecutor, SystemXcrunCoreAiExecutor, run_with_executor};
+use super::{CoreAiBuildExecutor, run_with_executor};
 
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|text| (*text).to_owned()).collect()
@@ -180,7 +180,7 @@ fn should_reject_invalid_verbs_missing_flags_and_unavailable_toolchain() {
 }
 
 #[test]
-fn should_forward_commands_to_executor_and_detect_system_coreai_build_consistency() {
+fn should_forward_commands_to_executor() {
     let executor = FakeCoreAiExecutor::available();
     run_with_executor(
         &strings(&[
@@ -196,7 +196,4 @@ fn should_forward_commands_to_executor_and_detect_system_coreai_build_consistenc
     )
     .expect("fake executor succeeds");
     assert_eq!(executor.recorded_args.borrow().len(), 1);
-
-    let system = SystemXcrunCoreAiExecutor;
-    let _tool_present = system.is_tool_available();
 }

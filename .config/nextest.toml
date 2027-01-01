@@ -9,6 +9,35 @@
 # job-level budgets of issue #1333, which could only name the job that hung.
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# Cross-process Metal GPU serialization (issue #3761). Tests in crates that
+# touch MLX/Metal GPU state previously relied on `#[file_serial]` locks alone,
+# letting nextest spawn dozens of GPU test processes that busy-waited on the
+# same file lock and spiked scheduler contention. Grouping them here lets
+# nextest schedule at most one GPU test process at a time while keeping
+# pure-CPU crates and CPU-only tests fully parallel.
+[test-groups.gpu-mlx]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'kind(lib) & (package(=astro-expert-cache) | package(=clef) | package(=decision-models) | package(=engine-core) | package(=flux2-klein) | package(=graph-host-step) | package(=image-generation) | package(=inkling2) | package(=kokoro) | package(=laya) | package(=mlx-performance-profiler) | package(=phonon) | package(=prism-ternary) | package(=qwen-decision-backbone) | package(=qwen-format) | package(=qwen-image-21) | package(=qwen4-hybrid) | package(=qwen4-ngram-compiler) | package(=text-generation) | package(=whisper))'
+test-group = "gpu-mlx"
+
+# `quantized_kv_attention_validation_tests` uses in-process `#[serial]` and
+# never launches a Metal kernel, so exclude it from cross-process GPU locking.
+[[profile.default.overrides]]
+filter = 'kind(lib) & package(=model-primitives) & not test(/quantized_kv_attention_validation_tests/)'
+test-group = "gpu-mlx"
+
+# Only `speech_models::mlx_layers::*` uses `#[file_serial]` inside `speech`.
+[[profile.default.overrides]]
+filter = 'kind(lib) & package(=speech) & test(/mlx_layers/)'
+test-group = "gpu-mlx"
+
+# Integration `unit_tests` binaries that contain `#[file_serial]` GPU tests.
+[[profile.default.overrides]]
+filter = 'kind(test) & binary(=unit_tests) & (package(=engine-core) | package(=qwen4-hybrid))'
+test-group = "gpu-mlx"
+
 [profile.ci]
 # Archives carry test binaries and the same-package binaries Cargo exposes
 # through CARGO_BIN_EXE_*, but not binaries of other packages. The E2E and

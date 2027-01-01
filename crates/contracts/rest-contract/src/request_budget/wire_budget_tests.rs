@@ -8,7 +8,6 @@ use crate::{
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use serde_json::json;
 
 const MODEL_ID: &str = "astronomical/fake-mixture-of-experts";
 const UNDECODABLE_IMAGE_DATA_URI: &str = "data:image/png;base64,A";
@@ -26,38 +25,42 @@ fn image_data_uri(decoded_byte_count: usize) -> String {
     )
 }
 
-fn chat_request_with_image_data_uris(image_data_uris: &[String]) -> OpenAiChatCompletionRequest {
-    let content_parts =
-        std::iter::once(json!({"type": "text", "text": "Describe the screenshots."}))
-            .chain(
-                image_data_uris
-                    .iter()
-                    .map(|uri| json!({"type": "image_url", "image_url": {"url": uri}})),
-            )
-            .collect::<Vec<_>>();
-    serde_json::from_value(json!({
-        "model": MODEL_ID,
-        "messages": [{"role": "user", "content": content_parts}]
-    }))
-    .expect("the chat request with image parts should deserialize")
+fn chat_request_with_image_data_uris(image_data_uris: &[&str]) -> OpenAiChatCompletionRequest {
+    let total_uri_bytes: usize = image_data_uris.iter().copied().map(str::len).sum();
+    let mut request_json =
+        String::with_capacity(total_uri_bytes + 256 + image_data_uris.len() * 48);
+    request_json.push_str(r#"{"model":""#);
+    request_json.push_str(MODEL_ID);
+    request_json.push_str(
+        r#"","messages":[{"role":"user","content":[{"type":"text","text":"Describe the screenshots."}"#,
+    );
+    for image_data_uri in image_data_uris {
+        request_json.push_str(r#",{"type":"image_url","image_url":{"url":""#);
+        request_json.push_str(image_data_uri);
+        request_json.push_str(r#""}}"#);
+    }
+    request_json.push_str("]}]}");
+    serde_json::from_str(&request_json)
+        .expect("the chat request with image parts should deserialize")
 }
 
-fn responses_request_with_image_data_uris(image_data_uris: &[String]) -> OpenAiResponsesRequest {
-    let content_parts =
-        std::iter::once(json!({"type": "input_text", "text": "Describe the screenshots."}))
-            .chain(image_data_uris.iter().map(|uri| {
-                json!({
-                    "type": "input_image",
-                    "image_url": uri,
-                    "detail": "auto"
-                })
-            }))
-            .collect::<Vec<_>>();
-    serde_json::from_value(json!({
-        "model": MODEL_ID,
-        "input": [{"role": "user", "content": content_parts}]
-    }))
-    .expect("the Responses request with image parts should deserialize")
+fn responses_request_with_image_data_uris(image_data_uris: &[&str]) -> OpenAiResponsesRequest {
+    let total_uri_bytes: usize = image_data_uris.iter().copied().map(str::len).sum();
+    let mut request_json =
+        String::with_capacity(total_uri_bytes + 256 + image_data_uris.len() * 64);
+    request_json.push_str(r#"{"model":""#);
+    request_json.push_str(MODEL_ID);
+    request_json.push_str(
+        r#"","input":[{"role":"user","content":[{"type":"input_text","text":"Describe the screenshots."}"#,
+    );
+    for image_data_uri in image_data_uris {
+        request_json.push_str(r#",{"type":"input_image","image_url":""#);
+        request_json.push_str(image_data_uri);
+        request_json.push_str(r#"","detail":"auto"}"#);
+    }
+    request_json.push_str("]}]}");
+    serde_json::from_str(&request_json)
+        .expect("the Responses request with image parts should deserialize")
 }
 
 #[test]
@@ -70,8 +73,7 @@ fn should_pin_the_budget_values_to_their_documented_mainstream_figures() {
 
 #[test]
 fn should_accept_and_reject_chat_per_image_budget_boundaries() {
-    let exact_request =
-        chat_request_with_image_data_uris(std::slice::from_ref(&MAX_IMAGE_BUDGET_URI));
+    let exact_request = chat_request_with_image_data_uris(&[MAX_IMAGE_BUDGET_URI.as_str()]);
     exact_request
         .validate()
         .expect("exact per-image budget validates");
@@ -79,8 +81,8 @@ fn should_accept_and_reject_chat_per_image_budget_boundaries() {
         .into_parts()
         .expect("exact per-image budget decodes");
 
-    let over_request =
-        chat_request_with_image_data_uris(&[image_data_uri(MAX_IMAGE_DECODED_BYTES + 1)]);
+    let over_uri = image_data_uri(MAX_IMAGE_DECODED_BYTES + 1);
+    let over_request = chat_request_with_image_data_uris(&[over_uri.as_str()]);
     over_request.validate().expect("image count still valid");
     let validation_error = over_request
         .into_parts()
@@ -100,10 +102,11 @@ fn should_accept_and_reject_chat_per_image_budget_boundaries() {
 #[test]
 fn should_accept_and_reject_inline_media_budget_across_chat_and_responses() {
     let remainder = MAX_INLINE_MEDIA_BYTES - 2 * MAX_IMAGE_DECODED_BYTES;
+    let exact_remainder_uri = image_data_uri(remainder);
     let exact_chat = chat_request_with_image_data_uris(&[
-        MAX_IMAGE_BUDGET_URI.clone(),
-        MAX_IMAGE_BUDGET_URI.clone(),
-        image_data_uri(remainder),
+        MAX_IMAGE_BUDGET_URI.as_str(),
+        MAX_IMAGE_BUDGET_URI.as_str(),
+        exact_remainder_uri.as_str(),
     ]);
     let parts = exact_chat.into_parts().expect("exact inline media budget");
     let decoded_sum: usize = parts
@@ -118,10 +121,11 @@ fn should_accept_and_reject_inline_media_budget_across_chat_and_responses() {
         .sum();
     assert_eq!(decoded_sum, MAX_INLINE_MEDIA_BYTES);
 
+    let over_remainder_uri = image_data_uri(remainder + 1);
     let over_uris = [
-        MAX_IMAGE_BUDGET_URI.clone(),
-        MAX_IMAGE_BUDGET_URI.clone(),
-        image_data_uri(remainder + 1),
+        MAX_IMAGE_BUDGET_URI.as_str(),
+        MAX_IMAGE_BUDGET_URI.as_str(),
+        over_remainder_uri.as_str(),
     ];
     let chat_err = chat_request_with_image_data_uris(&over_uris)
         .into_parts()
@@ -154,7 +158,7 @@ fn should_accept_and_reject_inline_media_budget_across_chat_and_responses() {
 
 #[test]
 fn should_enforce_image_part_count_budget_ahead_of_base64_decoding() {
-    let at_limit = vec![TINY_ONE_BYTE_IMAGE_URI.clone(); MAX_IMAGE_PARTS_PER_REQUEST];
+    let at_limit = vec![TINY_ONE_BYTE_IMAGE_URI.as_str(); MAX_IMAGE_PARTS_PER_REQUEST];
     chat_request_with_image_data_uris(&at_limit)
         .into_parts()
         .expect("chat at image count ceiling");
@@ -162,8 +166,7 @@ fn should_enforce_image_part_count_budget_ahead_of_base64_decoding() {
         .into_parts()
         .expect("responses at image count ceiling");
 
-    let undecodable_over =
-        vec![UNDECODABLE_IMAGE_DATA_URI.to_owned(); MAX_IMAGE_PARTS_PER_REQUEST + 1];
+    let undecodable_over = vec![UNDECODABLE_IMAGE_DATA_URI; MAX_IMAGE_PARTS_PER_REQUEST + 1];
     let chat_count_err = chat_request_with_image_data_uris(&undecodable_over)
         .into_parts()
         .expect_err("chat count guard must fire before base64 decode");

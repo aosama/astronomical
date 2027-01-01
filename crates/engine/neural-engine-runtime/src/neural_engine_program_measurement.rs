@@ -142,9 +142,29 @@ fn measure_until_settled<Program: MeasurableProgram>(
     should_cancel: &AtomicBool,
     limit: Duration,
 ) -> MeasurementOutcome {
+    let started_at = Instant::now();
+    measure_until_settled_with_clock(
+        programs,
+        weight_bytes,
+        wired_memory_source,
+        should_cancel,
+        limit,
+        &mut || started_at.elapsed(),
+    )
+}
+
+/// Clock-injected measurement loop so unit tests can drive settling and limit
+/// transitions deterministically without sleeping on wall-clock time.
+fn measure_until_settled_with_clock<Program: MeasurableProgram>(
+    programs: &mut ProgramsToMeasure<Program>,
+    weight_bytes: u64,
+    wired_memory_source: &mut dyn WiredMemorySource,
+    should_cancel: &AtomicBool,
+    limit: Duration,
+    elapsed: &mut dyn FnMut() -> Duration,
+) -> MeasurementOutcome {
     let wired_before_bytes = wired_memory_source.wired_bytes();
     let mut watch = ProgramMemoryWatch::new(weight_bytes);
-    let started_at = Instant::now();
     loop {
         if should_cancel.load(Ordering::Relaxed) {
             return MeasurementOutcome::Cancelled;
@@ -156,16 +176,17 @@ fn measure_until_settled<Program: MeasurableProgram>(
         if should_cancel.load(Ordering::Relaxed) {
             return MeasurementOutcome::Cancelled;
         }
+        let elapsed_duration = elapsed();
         if wired_before_bytes > 0 {
             let wired_growth =
                 wired_growth_bytes(wired_before_bytes, wired_memory_source.wired_bytes());
-            if watch.observe(wired_growth, started_at.elapsed()) {
+            if watch.observe(wired_growth, elapsed_duration) {
                 return MeasurementOutcome::Settled {
                     wired_bytes: watch.wired_bytes(),
                 };
             }
         }
-        if started_at.elapsed() >= limit {
+        if elapsed_duration >= limit {
             return MeasurementOutcome::Unsettled;
         }
     }
