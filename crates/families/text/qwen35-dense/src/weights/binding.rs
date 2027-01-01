@@ -9,15 +9,14 @@ use qwen_format::configuration::Qwen3_5Config;
 use qwen_format::decoder::hybrid_binding::{
     BoundHybridArtifact, HybridLayerBindingContext, QwenMapTensorReader, QwenTensorReader,
     bind_hybrid_layer_norms_and_attention, bind_owned_affine_module,
-    load_and_bind_hybrid_qwen_artifact,
+    load_bind_and_fuse_hybrid_qwen_artifact,
 };
 use qwen_format::decoder::hybrid_layout_derivation::{self as layout, AffineDtypeContract};
 use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
-use text_generation::layers::hybrid_weights::fuse_all_hybrid_layers;
 
 use super::fusion::{FusedProjectionCounts, fuse_decoder_layer_shared_projections};
-use super::layer_weights::{DenseDecoderLayerWeights, DenseMlpWeights, DenseModelWeights};
+use super::layer_weights::{DenseDecoderLayerWeights, DenseMlpWeights};
 use super::projection::DenseProjection;
 use crate::artifact::ValidatedQwen35DenseArtifact;
 
@@ -35,37 +34,27 @@ pub fn bind_dense_artifact(
     kv_growth_tokens: usize,
     _performance_attribution: &mut PerformanceAttribution,
 ) -> Result<BoundDenseArtifact, TextExecutionError> {
-    let (loaded, scaffold, raw_hf_offsets) = load_and_bind_hybrid_qwen_artifact(
+    load_bind_and_fuse_hybrid_qwen_artifact(
         runtime,
         validated_artifact,
         should_bind_vision_weights,
         "validated dense Qwen3.5 vision artifact lacks vision_config",
         DenseProjection::named,
         bind_decoder_layer_with,
-    )?;
-    let mut weights = DenseModelWeights::from_scaffold(scaffold, raw_hf_offsets, loaded.shard_maps);
-    let fused_projection_counts = fuse_all_hybrid_layers(
-        runtime,
-        &mut weights.decoder_layer_weights,
         fuse_decoder_layer_shared_projections,
-    )?;
-    let astro_decoder_state_cache_layout = layout::derive_hybrid_decoder_state_layout_from_layers(
-        &loaded.config,
-        &weights.embedding_weights,
-        &weights.decoder_layer_weights,
-        kv_growth_tokens,
-        dense_layer_dtype_inputs,
+        |config, weights| {
+            layout::derive_hybrid_decoder_state_layout_from_layers(
+                config,
+                &weights.embedding_weights,
+                &weights.decoder_layer_weights,
+                kv_growth_tokens,
+                dense_layer_dtype_inputs,
+            )
+            .map_err(|description| {
+                TextExecutionError::InvalidAstroDecoderStateCacheLayout { description }
+            })
+        },
     )
-    .map_err(
-        |description| TextExecutionError::InvalidAstroDecoderStateCacheLayout { description },
-    )?;
-    Ok(BoundDenseArtifact::new(
-        loaded.config,
-        weights,
-        loaded.vision_model,
-        fused_projection_counts,
-        astro_decoder_state_cache_layout,
-    ))
 }
 
 /// Binds one decoder layer from a pre-loaded tensor map (used by SSD dense

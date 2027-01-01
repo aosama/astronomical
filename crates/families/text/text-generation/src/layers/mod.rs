@@ -22,6 +22,8 @@ pub mod hybrid_model;
 #[cfg(feature = "direct-mlx")]
 pub mod hybrid_runtime_macros;
 #[cfg(feature = "direct-mlx")]
+pub mod hybrid_serving_stretch;
+#[cfg(feature = "direct-mlx")]
 pub mod hybrid_weights;
 #[cfg(feature = "direct-mlx")]
 pub mod native_fusion;

@@ -55,13 +55,12 @@ fn should_give_the_composed_bits_at_every_block_a_pack_may_declare() {
 #[file_serial]
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_pass_the_worker_probe_or_refuse_a_gpu_that_cannot_run_it() {
-    let runtime = probe_test_runtime();
-    match PrismHadamardSignedRotationProbe::new(&runtime).probe() {
-        Ok(()) => {}
-        Err(KernelCapabilityError::OutputMismatch { description }) => {
-            panic!("the kernel ran but changed bits: {description}");
-        }
-        Err(refusal) => println!("this GPU cannot run the kernel: {refusal:?}"),
+    let gpu_runtime = probe_test_runtime();
+    if let Err(probe_err) = PrismHadamardSignedRotationProbe::new(&gpu_runtime).probe() {
+        assert!(
+            !matches!(probe_err, KernelCapabilityError::OutputMismatch { .. }),
+            "signed Hadamard kernel ran with output mismatch: {probe_err:?}"
+        );
     }
 }
 

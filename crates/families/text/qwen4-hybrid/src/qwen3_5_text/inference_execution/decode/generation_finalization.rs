@@ -12,12 +12,6 @@ use crate::qwen3_5_text::inference_execution::Qwen3_5EngineState;
 use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineRequest;
 
 impl generation_finalization_steps::TextFinalizationHooks for Qwen3_5EngineState {
-    fn retained_live_context_state_payload_bytes(&self) -> u64 {
-        self.core
-            .retained_live_turn_sessions
-            .total_retained_payload_bytes()
-    }
-
     fn measured_prompt_mlx_working_buffer_bytes(&self) -> Option<u64> {
         self.core.model.as_ref().and_then(
             crate::qwen3_5_text::model::Qwen3_5Model::measured_prompt_mlx_working_buffer_bytes,

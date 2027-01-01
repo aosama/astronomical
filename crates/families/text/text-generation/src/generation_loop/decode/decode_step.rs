@@ -275,7 +275,14 @@ fn emit_reply_token_and_decode_successor<Engine: TextDecodeStepHooks>(
     };
     let (next_generated_token, completed_forward_memory_snapshot) = match early_submitted_successor
     {
-        Some(early_submitted_successor) => early_submitted_successor,
+        Some(early_submitted_successor) => {
+            commit_early_submitted_token(
+                active_request,
+                current_generated_token_id,
+                engine.execution_core().think_end_token_id,
+            );
+            early_submitted_successor
+        }
         None => engine.decode_next_token(
             active_request,
             current_generated_token,
@@ -303,6 +310,22 @@ fn emit_reply_token_and_decode_successor<Engine: TextDecodeStepHooks>(
         Ok(ActiveRequestAdvance::Continue(
             generated_token_emission.generated_token,
         ))
+    }
+}
+
+fn commit_early_submitted_token<RequestExtension>(
+    active_request: &mut TextEngineRequest<RequestExtension>,
+    current_generated_token_id: u32,
+    think_end_token_id: u32,
+) {
+    if active_request.turn_checkpoints.committed_token_ids.len() + 1
+        == active_request.next_position_tokens as usize
+    {
+        active_request.record_committed_tokens_and_maybe_capture_thinking_end(
+            &[current_generated_token_id],
+            think_end_token_id,
+            false,
+        );
     }
 }
 

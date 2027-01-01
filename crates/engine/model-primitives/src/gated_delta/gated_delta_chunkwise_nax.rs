@@ -1,5 +1,5 @@
 //! Three-stage Flash Linear Attention M5 NAX Gated DeltaNet prefill
-//! (`C = 64`, `Dk = 128`, `Dv = 128`, `Hk = 16`, `Hv in {32, 48}`).
+//! (`C = 64`, `Dk = 128`, `Dv = 128`, `Hk = 16`, `Hv in {16, 32, 48, 64}`).
 //!
 //! Splits prefill sequences (`T >= 64`) into exact 64-token chunks (routing
 //! any `< 64`-token tail to `gated_delta_sequence`):
@@ -142,7 +142,7 @@ impl GatedDeltaChunkwiseNaxKernels {
 
     /// Runs chunkwise M5 NAX Gated DeltaNet prefill when enabled and inputs
     /// match the supported contract (`T >= 64`, `Dk = Dv = 128`, `Hk = 16`,
-    /// `Hv in {32, 48}`, `bfloat16` or `float16` activations, `float32` state).
+    /// `Hv in {16, 32, 48, 64}`, `bfloat16` or `float16` activations, `float32` state).
     pub fn run_if_supported(
         &self,
         runtime: &MlxBindingsContext,
@@ -482,7 +482,7 @@ pub(super) fn supports_chunkwise_nax_geometry(
         && shape.key_head_dimension == CHUNKWISE_GDN_NAX_HEAD_DIMENSION
         && shape.value_head_dimension == CHUNKWISE_GDN_NAX_HEAD_DIMENSION
         && shape.key_head_count == CHUNKWISE_GDN_NAX_KEY_HEAD_COUNT
-        && matches!(shape.value_head_count, 32 | 48)
+        && matches!(shape.value_head_count, 16 | 32 | 48 | 64)
         && matches!(
             inputs.queries.dtype(),
             MlxDtype::BFloat16 | MlxDtype::Float16

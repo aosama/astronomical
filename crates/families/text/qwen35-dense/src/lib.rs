@@ -16,6 +16,7 @@
 pub mod artifact;
 #[cfg(feature = "direct-mlx")]
 pub mod forward;
+pub mod policy;
 pub mod serving;
 #[cfg(feature = "direct-mlx")]
 pub mod speculative;

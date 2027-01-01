@@ -606,16 +606,35 @@ pub fn initialize_qwen_hybrid_kernels(
     Ok((kernels, config.maximum_position_count()))
 }
 
-/// Loads validated shards, detects raw HuggingFace norm offsets, and binds the
-/// shared embedding/head/final-norm/layer scaffold for a 1-lane hybrid Qwen model.
-pub fn load_and_bind_hybrid_qwen_artifact<P, L>(
+/// Loads validated shards, detects raw HuggingFace norm offsets, binds
+/// [`HybridModelWeights`], fuses every decoder layer, derives the
+/// `AstroDecoderStateCacheLayout`, and packages [`BoundHybridArtifact`].
+#[allow(clippy::too_many_arguments)]
+pub fn load_bind_and_fuse_hybrid_qwen_artifact<P, L>(
     runtime: &MlxRuntime,
     core: &mut ValidatedQwenArtifactCore,
     should_bind_vision_weights: bool,
     missing_vision_config_description: &'static str,
     wrap_projection: fn(&str, OwnedAffineWeights) -> P,
     bind_layer: impl Fn(&HybridLayerBindingContext<'_>) -> Result<L, TextExecutionError>,
-) -> Result<(LoadedQwenShards, BoundHybridModelScaffold<P, L>, bool), TextExecutionError> {
+    fuse_layer: impl FnMut(
+        &MlxRuntime,
+        &mut L,
+    ) -> Result<
+        model_primitives::affine_concatenation::FusedProjectionCounts,
+        runtime_integration::MlxRuntimeError,
+    >,
+    derive_layout: impl FnOnce(
+        &Qwen3_5Config,
+        &HybridModelWeights<P, L>,
+    ) -> Result<
+        engine_core::astro_decoder_state_cache::AstroDecoderStateCacheLayout,
+        TextExecutionError,
+    >,
+) -> Result<
+    BoundHybridArtifact<P, L, model_primitives::affine_concatenation::FusedProjectionCounts>,
+    TextExecutionError,
+> {
     let loaded = load_validated_qwen_shards(
         runtime,
         core,
@@ -632,5 +651,19 @@ pub fn load_and_bind_hybrid_qwen_artifact<P, L>(
         wrap_projection,
         bind_layer,
     )?;
-    Ok((loaded, scaffold, raw_hf_offsets))
+    let mut weights =
+        HybridModelWeights::from_scaffold(scaffold, raw_hf_offsets, loaded.shard_maps);
+    let fused_projection_counts = text_generation::layers::hybrid_weights::fuse_all_hybrid_layers(
+        runtime,
+        &mut weights.decoder_layer_weights,
+        fuse_layer,
+    )?;
+    let astro_decoder_state_cache_layout = derive_layout(&loaded.config, &weights)?;
+    Ok(BoundHybridArtifact::new(
+        loaded.config,
+        weights,
+        loaded.vision_model,
+        fused_projection_counts,
+        astro_decoder_state_cache_layout,
+    ))
 }

@@ -27,10 +27,14 @@
 // @template Dv int
 // @template Hk int
 // @template Hv int
+// @compile-with InT=bfloat16_t Dk=128 Dv=128 Hk=16 Hv=16
 // @compile-with InT=bfloat16_t Dk=128 Dv=128 Hk=16 Hv=32
 // @compile-with InT=bfloat16_t Dk=128 Dv=128 Hk=16 Hv=48
+// @compile-with InT=bfloat16_t Dk=128 Dv=128 Hk=16 Hv=64
+// @compile-with InT=float16_t Dk=128 Dv=128 Hk=16 Hv=16
 // @compile-with InT=float16_t Dk=128 Dv=128 Hk=16 Hv=32
 // @compile-with InT=float16_t Dk=128 Dv=128 Hk=16 Hv=48
+// @compile-with InT=float16_t Dk=128 Dv=128 Hk=16 Hv=64
 // @contract qwen3_5_core::model_math::gated_delta::gated_delta_chunkwise_nax::tests
 // @probe none, verified on GPU by prove_gated_delta_chunkwise_nax_kernels at model load
 

@@ -33,11 +33,6 @@ qwen_format::impl_deref_qwen_artifact_core!(ValidatedQwen35MoeArtifact);
 
 impl ValidatedQwen35MoeArtifact {
     #[must_use]
-    pub const fn as_format_artifact(&self) -> &ValidatedQwenArtifactCore {
-        &self.core
-    }
-
-    #[must_use]
     pub const fn expert_atlas(&self) -> Option<&AtlasManifest> {
         self.expert_atlas.as_ref()
     }
@@ -49,11 +44,11 @@ impl ValidatedQwen35MoeArtifact {
 }
 
 qwen_format::define_qwen_artifact_validator!(
-    Qwen35MoeArtifactValidator,
-    ValidatedQwen35MoeArtifact,
-    Qwen35MoeArtifactValidationError,
-    validate_moe_artifact,
-    "Validates a native 1-lane sparse MoE Qwen 3.5 directory before any GPU allocation."
+    validator = Qwen35MoeArtifactValidator,
+    artifact = ValidatedQwen35MoeArtifact,
+    error = Qwen35MoeArtifactValidationError,
+    validate_fn = validate_moe_artifact,
+    doc = "Validates a native 1-lane sparse MoE Qwen 3.5 directory before any GPU allocation."
 );
 
 /// Returns whether `model_directory`'s `config.json` declares `qwen3_5_moe`

@@ -14,7 +14,7 @@ use qwen_format::decoder::astro_decoder_state_cache_layout::qwen3_5_astro_decode
 use qwen_format::decoder::hybrid_binding::{
     BoundHybridArtifact, HybridLayerBindingContext, QwenTensorReader,
     bind_hybrid_layer_norms_and_attention, bind_owned_affine_module,
-    load_and_bind_hybrid_qwen_artifact,
+    load_bind_and_fuse_hybrid_qwen_artifact,
 };
 use qwen_format::decoder::hybrid_layout_derivation::{
     hybrid_attention_dtype_inputs_from_weights, hybrid_attention_layer_dtypes,
@@ -22,7 +22,6 @@ use qwen_format::decoder::hybrid_layout_derivation::{
 };
 use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
-use text_generation::layers::hybrid_weights::fuse_all_hybrid_layers;
 
 use super::fusion::{FusedProjectionCounts, fuse_decoder_layer_shared_projections};
 use super::layer_weights::{
@@ -46,29 +45,16 @@ pub fn bind_moe_artifact(
     kv_growth_tokens: usize,
     _attribution: &mut PerformanceAttribution,
 ) -> Result<BoundMoeArtifact, TextExecutionError> {
-    let (loaded, scaffold, raw_hf_offsets) = load_and_bind_hybrid_qwen_artifact(
+    load_bind_and_fuse_hybrid_qwen_artifact(
         runtime,
         validated_artifact,
         should_bind_vision_weights,
         "validated qwen3_5_moe vision artifact lacks vision_config",
         MoeProjection::named,
         bind_decoder_layer,
-    )?;
-    let mut weights = MoeModelWeights::from_scaffold(scaffold, raw_hf_offsets, loaded.shard_maps);
-    let fused_projection_counts = fuse_all_hybrid_layers(
-        runtime,
-        &mut weights.decoder_layer_weights,
         fuse_decoder_layer_shared_projections,
-    )?;
-    let astro_decoder_state_cache_layout =
-        derive_moe_cache_layout(&loaded.config, &weights, layer_plans, kv_growth_tokens)?;
-    Ok(BoundMoeArtifact::new(
-        loaded.config,
-        weights,
-        loaded.vision_model,
-        fused_projection_counts,
-        astro_decoder_state_cache_layout,
-    ))
+        |config, weights| derive_moe_cache_layout(config, weights, layer_plans, kv_growth_tokens),
+    )
 }
 
 fn bind_decoder_layer(

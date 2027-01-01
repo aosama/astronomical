@@ -28,7 +28,7 @@ fn bf16_zeros(runtime: &MlxRuntime, shape: &[i32]) -> MlxArray {
         .expect("zeros build")
 }
 
-fn f32_bit_patterns(runtime: &MlxRuntime, array: &MlxArray) -> Vec<u32> {
+pub(super) fn f32_bit_patterns(runtime: &MlxRuntime, array: &MlxArray) -> Vec<u32> {
     let cast = runtime
         .astype(array, MlxDtype::Float32)
         .expect("cast to float32");
@@ -136,7 +136,7 @@ fn assert_one_row_matches_tree_anchor(
 fn should_accept_one_row_inputs_across_supported_groups_dtypes_and_boundaries() {
     let runtime = test_runtime();
     for activation_dtype in [MlxDtype::BFloat16, MlxDtype::Float16] {
-        for query_group in [6, 8, 16] {
+        for query_group in [4, 6, 8, 16] {
             for (context_length, slab_capacity) in
                 [(0, 1), (63, 64), (64, 65), (255, 256), (256, 257)]
             {
@@ -161,6 +161,26 @@ fn should_accept_one_row_inputs_across_supported_groups_dtypes_and_boundaries() 
                     "expected accept for dtype={activation_dtype:?} group={query_group} context={context_length}"
                 );
             }
+        }
+        for unsupported_query_group in [3, 12] {
+            let queries = runtime
+                .zeros(
+                    &[1, unsupported_query_group * 2, 1, HEAD_SIZE],
+                    activation_dtype,
+                )
+                .expect("queries build");
+            let slab = runtime
+                .zeros(&[1, 2, 64, HEAD_SIZE], activation_dtype)
+                .expect("slab builds");
+            assert!(!row_exact_one_row_attention_accepts(
+                &RowExactOneRowAttentionInputs {
+                    queries: &queries,
+                    key_slab: &slab,
+                    value_slab: &slab,
+                    context_length: 10,
+                    scale: 1.0 / 16.0,
+                }
+            ));
         }
     }
 }
@@ -303,20 +323,57 @@ fn should_reject_invalid_one_row_shapes_dtypes_and_chunk_divisibility() {
     );
 }
 
+pub(super) fn gpu_supports_nax_one_row_attention(
+    runtime: &MlxRuntime,
+    kernels: &RowExactTreeAttentionKernels,
+) -> bool {
+    let probe_queries = bf16_zeros(runtime, &[1, 8, 1, HEAD_SIZE]);
+    let probe_slab = bf16_zeros(runtime, &[1, 2, 4, HEAD_SIZE]);
+    let probe_output = match row_exact_one_row_attention(
+        runtime,
+        kernels,
+        &RowExactOneRowAttentionInputs {
+            queries: &probe_queries,
+            key_slab: &probe_slab,
+            value_slab: &probe_slab,
+            context_length: 0,
+            scale: 1.0 / 16.0,
+        },
+    ) {
+        Ok(attended) => attended,
+        Err(runtime_error) if runtime_error.to_string().contains("Unable to load kernel") => {
+            return false;
+        }
+        Err(runtime_error) => panic!("unexpected one-row NAX probe launch error: {runtime_error}"),
+    };
+    match runtime.evaluate_arrays(&[&probe_output]) {
+        Ok(()) => true,
+        Err(runtime_error) if runtime_error.to_string().contains("Unable to load kernel") => false,
+        Err(runtime_error) => panic!("unexpected one-row NAX probe eval error: {runtime_error}"),
+    }
+}
+
 #[test]
 #[file_serial]
-#[ignore = "runs Apple M5 matrix-unit (NAX) kernels on GPU; run via cargo test -p model-primitives --features direct-mlx --lib row_exact_one_row_attention_tests -- --ignored"]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_multi_row_tree_anchor_bit_for_bit_across_tile_and_chunk_boundaries() {
     let runtime = test_runtime();
     let kernels = RowExactTreeAttentionKernels::declare().expect("kernels declare");
+    if !gpu_supports_nax_one_row_attention(&runtime, &kernels) {
+        return;
+    }
     let two_row_chain = TreeRowChains::from_parent_rows(&[None, Some(0)])
         .upload(&runtime)
         .expect("two-row chain uploads");
 
-    // Covers QUERY_GROUP <= 8 (6, 8) and > 8 (16), bf16 + fp16, multi-chunk
+    // Covers QUERY_GROUP <= 8 (4, 6, 8) and > 8 (16), bf16 + fp16, multi-chunk
     // merge for every group, and tile (64), chunk (256), and chunk-width tier
     // (8,192 / 16,384) boundaries.
     for (query_group, activation_dtype, context_length) in [
+        (4, MlxDtype::BFloat16, 0),
+        (4, MlxDtype::BFloat16, 257),
+        (4, MlxDtype::Float16, 256),
+        (4, MlxDtype::Float16, 8_192),
         (6, MlxDtype::BFloat16, 0),
         (6, MlxDtype::BFloat16, 63),
         (6, MlxDtype::BFloat16, 255),

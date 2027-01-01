@@ -31,7 +31,9 @@ pub trait TextFinalizationHooks: TextExecutionCoreOwner<Model: TextModel> {
     /// Decoder-state bytes kept from the last reply for the next one;
     /// zero for an engine that keeps none.
     fn retained_live_context_state_payload_bytes(&self) -> u64 {
-        0
+        self.execution_core()
+            .retained_live_turn_sessions
+            .total_retained_payload_bytes()
     }
 
     /// The MLX working buffers measured for one prompt chunk of the size this

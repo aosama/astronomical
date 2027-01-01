@@ -8,6 +8,7 @@ use qwen_format::vision::Qwen3_5VisionModel;
 use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 use text_generation::layers::hybrid_model::HybridKernelState;
+use text_generation::speculative::draft_vocabulary::NativeDraftVocabulary;
 
 use super::shared_projection::SharedDenseProjectionSource;
 use crate::artifact::ValidatedQwen35DenseArtifact;
@@ -37,6 +38,7 @@ pub struct Qwen35DenseModel {
     pub weights: DenseModelWeights,
     pub vision_model: Option<Qwen3_5VisionModel>,
     pub dense_mtp_head: Option<DenseMtpHeadWeights>,
+    pub draft_vocabulary: Option<NativeDraftVocabulary>,
     pub astro_decoder_state_cache_layout: AstroDecoderStateCacheLayout,
     pub kernels: HybridKernelState,
     pub max_context_tokens: u32,
@@ -83,6 +85,7 @@ impl Qwen35DenseModel {
             weights: bound.weights,
             vision_model: bound.vision_model,
             dense_mtp_head: None,
+            draft_vocabulary: None,
             astro_decoder_state_cache_layout: bound.astro_decoder_state_cache_layout,
             kernels,
             max_context_tokens,

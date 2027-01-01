@@ -5,7 +5,7 @@
 use super::draft_tree_reply_drafting::DraftTreeReplyDrafting;
 use crate::InferenceEngineError;
 use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::{
-    DraftRoundPolicyInput, DraftTreeRoundOutcome, DraftTreeRoundRequest, run_draft_tree_round,
+    DraftTreeRoundOutcome, DraftTreeRoundRequest, run_draft_tree_round,
 };
 use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::verification_token_choice_for_strategy;
@@ -67,22 +67,18 @@ pub(super) fn execute_draft_tree_or_copied_round(
     model.begin_decode_astro_expert_cache_forward_of_rows(planned_rows);
     let round_outcome = {
         let policy_borrow = model.reply_measurement.draft_policy.borrow();
-        let policy_input = policy_borrow.as_ref().map(|policy| DraftRoundPolicyInput {
-            policy,
-            candidate_widths: candidate_verify_widths_for_model(model),
+        let round_request = DraftTreeRoundRequest::policy_governed(
+            bonus_token_id,
+            active_request.next_position_tokens,
+            target_token_choice,
+            policy_borrow.as_ref(),
+            candidate_verify_widths_for_model(model),
             available_headroom_bytes,
             marginal_bytes_per_extra_row,
             dense_block_row_limit,
-        });
-        let round_request = DraftTreeRoundRequest {
-            bonus_token_id,
-            context_length_tokens: active_request.next_position_tokens,
-            target_token_choice,
-            renewal_reward_cost_model: None,
-            policy_input,
-            logit_constraints: logit_constraints.as_ref(),
-            copied_chain: used_copied_chain.then_some(copied_chain.as_slice()),
-        };
+            logit_constraints.as_ref(),
+            &copied_chain,
+        );
         run_draft_tree_round(
             model,
             &mut active_request.request_decoder_state,

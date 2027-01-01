@@ -39,16 +39,7 @@ pub const AUTOMATIC_PROMPT_PROCESSING_CHUNK_TOKENS: u32 = 64;
 /// M5, oQ6e packs prefer them, and the chunk-size lesson still holds.
 pub const EXPERT_MODEL_ON_M5_PROMPT_PROCESSING_CHUNK_TOKENS: u32 = 4_096;
 
-/// The GPU a model loads on, as far as the prompt chunk cares.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PromptChunkGpu {
-    /// An M5 or newer: the tensor units MLX's M5 kernels use.
-    M5OrNewer,
-    /// An older GPU, or one whose generation could not be read.
-    OlderThanM5,
-    /// A build without Metal, where MLX runs on the CPU.
-    CpuOnly,
-}
+pub use crate::family_execution_policy::PromptChunkGpu;
 
 /// What the load knows when it picks the chunk.
 #[derive(Clone, Copy, Debug)]

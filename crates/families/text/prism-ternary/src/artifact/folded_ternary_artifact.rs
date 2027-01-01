@@ -58,11 +58,6 @@ impl ValidatedPrismTernaryArtifact {
         &self.hadamard_contract
     }
 
-    #[must_use]
-    pub const fn as_format_artifact(&self) -> &ValidatedQwenArtifactCore {
-        &self.core
-    }
-
     #[cfg(feature = "direct-mlx")]
     pub fn take_single_weights_file(
         &mut self,
@@ -72,11 +67,11 @@ impl ValidatedPrismTernaryArtifact {
 }
 
 qwen_format::define_qwen_artifact_validator!(
-    PrismTernaryArtifactValidator,
-    ValidatedPrismTernaryArtifact,
-    PrismTernaryArtifactValidationError,
-    validate_folded_ternary_pack,
-    "Validates a folded ternary pack directory before any native GPU allocation."
+    validator = PrismTernaryArtifactValidator,
+    artifact = ValidatedPrismTernaryArtifact,
+    error = PrismTernaryArtifactValidationError,
+    validate_fn = validate_folded_ternary_pack,
+    doc = "Validates a folded ternary pack directory before any native GPU allocation."
 );
 
 fn validate_folded_ternary_pack(

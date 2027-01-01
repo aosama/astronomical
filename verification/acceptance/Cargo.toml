@@ -136,6 +136,7 @@ qwen4-hybrid = { path = "../../crates/families/text/qwen4-hybrid", features = ["
 qwen35-dense = { path = "../../crates/families/text/qwen35-dense", features = ["direct-mlx"] }
 qwen35-moe = { path = "../../crates/families/text/qwen35-moe", features = ["direct-mlx"] }
 prism-ternary = { path = "../../crates/families/text/prism-ternary", features = ["direct-mlx"] }
+text-generation = { path = "../../crates/families/text/text-generation", features = ["direct-mlx"] }
 ngram-database-contract = { path = "../../crates/contracts/ngram-database-contract" }
 qwen4-ngram-store = { path = "../../crates/foundation/qwen4-ngram-store" }
 qwen4-ngram-compiler = { path = "../../crates/families/text/qwen4-ngram-compiler", features = ["direct-mlx"] }

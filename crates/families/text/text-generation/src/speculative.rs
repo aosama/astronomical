@@ -11,6 +11,7 @@ pub mod adaptive_mtp_depth;
 pub mod context_copy_proposer;
 pub mod draft_round_payoff;
 pub mod draft_tree_size;
+pub mod draft_vocabulary;
 pub mod hosted_drafter_bytes;
 pub mod reply_drafting_record;
 pub mod speculation_session_admission;
@@ -32,9 +33,13 @@ pub mod drafter_target_rows;
 #[cfg(feature = "direct-mlx")]
 pub mod engine_draft_runtime;
 #[cfg(feature = "direct-mlx")]
+pub mod gpu_keyed_verification;
+#[cfg(feature = "direct-mlx")]
 mod host_logit_sampling;
 #[cfg(feature = "direct-mlx")]
 pub mod hybrid_tree;
+#[cfg(feature = "direct-mlx")]
+pub mod hybrid_tree_macros;
 #[cfg(feature = "direct-mlx")]
 pub mod sequential_constrained_verification;
 #[cfg(feature = "direct-mlx")]
