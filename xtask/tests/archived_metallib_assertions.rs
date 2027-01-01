@@ -35,6 +35,7 @@ pub(crate) fn assert_unit_lane_reads_the_metallib_from_its_archive(
     unit_steps: &[&Value],
     unit_text: &str,
     build_steps: &[&Value],
+    unit_build_steps: &[&Value],
     nextest_configuration: &str,
 ) {
     assert_eq!(
@@ -54,7 +55,8 @@ pub(crate) fn assert_unit_lane_reads_the_metallib_from_its_archive(
     );
     assert!(
         !names_the_retired_metallib_artifact(unit_steps)
-            && !names_the_retired_metallib_artifact(build_steps),
+            && !names_the_retired_metallib_artifact(build_steps)
+            && !names_the_retired_metallib_artifact(unit_build_steps),
         "the metallib is an artifact of its own again"
     );
 }

@@ -44,7 +44,7 @@ fn should_use_the_canonical_integration_package_selection_for_compile_and_execut
         compile_text
             .lines()
             .any(|line| line.trim_start().starts_with(
-                "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" test-integration "
+                "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" compile-ci-integration "
             )),
         "the compile step must build the test-integration alias, narrowed by the selection, so extracted policy packages cannot disappear"
     );

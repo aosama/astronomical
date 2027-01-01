@@ -15,6 +15,8 @@ warnings = "deny"
 # Lanes: packages declare theirs in Cargo.toml ([package.metadata.astronomical]
 # test-lanes) and `cargo xtask lane-cargo ALIAS` builds the command.
 test-integration = "xtask lane-cargo test-integration"
+compile-ci-integration = "xtask lane-cargo compile-ci-integration"
+compile-ci-unit-lib = "xtask lane-cargo compile-ci-unit-lib"
 nextest-integration = "xtask lane-cargo nextest-integration"
 nextest-archive-unit-lib = "xtask lane-cargo nextest-archive-unit-lib"
 nextest-archive-integration = "xtask lane-cargo nextest-archive-integration"

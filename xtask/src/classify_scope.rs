@@ -10,6 +10,7 @@ use std::process::Command;
 mod changed_part_checks;
 mod lane_inputs;
 mod lockfile_closure;
+mod output_publishing;
 mod verified_tree_reuse;
 
 #[cfg(test)]
@@ -26,8 +27,7 @@ mod skill_only_tests;
 mod verified_tree_reuse_tests;
 
 use crate::rust_test_selection::{
-    CARGO_CONFIG_PATH, RustTestSelection, paths_that_can_change_tests, rust_lane_requirements,
-    rust_test_selection_for, selection_output_value,
+    CARGO_CONFIG_PATH, RustTestSelection, paths_that_can_change_tests, rust_test_selection_for,
 };
 use crate::version_only_bump::{VersionBumpTexts, is_version_only_bump};
 use changed_part_checks::{
@@ -43,6 +43,7 @@ use lane_inputs::{
     is_release_speed_record_only_change, is_skill_only_change,
 };
 pub(crate) use lockfile_closure::lockfile_change_reaches;
+use output_publishing::{publish_rust_test_selection, publish_verdict};
 use verified_tree_reuse::{
     VerifiedTreeReuse, publish_verified_tree_reuse, verdict_after_reuse, verified_tree_reuse_for,
 };
@@ -274,7 +275,12 @@ pub fn run(repository_root: &Path) -> Result<(), String> {
     };
 
     publish_verdict(&github_output_path, &event_name, &verdict, started_at);
-    publish_rust_test_selection(&github_output_path, &verdict, &rust_test_selection);
+    publish_rust_test_selection(
+        repository_root,
+        &github_output_path,
+        &verdict,
+        &rust_test_selection,
+    );
     publish_changed_part_checks(&github_output_path, part_checks);
     publish_verified_tree_reuse(&github_output_path, tree_reuse);
     Ok(())
@@ -549,135 +555,6 @@ fn native_inputs_changed_between(
         Some(1) => Some(true),
         _ => None,
     }
-}
-
-fn publish_verdict(
-    github_output_path: &str,
-    event_name: &str,
-    verdict: &ChangeScopeVerdict,
-    started_at: std::time::Instant,
-) {
-    let mut github_output = std::fs::OpenOptions::new()
-        .append(true)
-        .open(github_output_path)
-        .expect("GITHUB_OUTPUT should be appendable");
-    use std::io::Write;
-    writeln!(github_output, "code_changed={}", verdict.code_changed).unwrap();
-    writeln!(
-        github_output,
-        "native_inputs_changed={}",
-        verdict.native_inputs_changed
-    )
-    .unwrap();
-    writeln!(
-        github_output,
-        "macos_verification_required={}",
-        verdict.macos_verification_required
-    )
-    .unwrap();
-    writeln!(
-        github_output,
-        "swift_node_required={}",
-        verdict.swift_node_required
-    )
-    .unwrap();
-    writeln!(
-        github_output,
-        "notices_inputs_changed={}",
-        verdict.notices_inputs_changed
-    )
-    .unwrap();
-    writeln!(
-        github_output,
-        "catalog_check_required={}",
-        verdict.catalog_check_required
-    )
-    .unwrap();
-    writeln!(
-        github_output,
-        "opencode_plugin_check_required={}",
-        verdict.opencode_plugin_check_required
-    )
-    .unwrap();
-    writeln!(
-        github_output,
-        "release_speed_check_required={}",
-        verdict.release_speed_check_required
-    )
-    .unwrap();
-    eprintln!(
-        "[ci-change-scope] release_speed_check_required={}",
-        verdict.release_speed_check_required
-    );
-    writeln!(
-        github_output,
-        "rust_contracts_required={}",
-        verdict.rust_contracts_required
-    )
-    .unwrap();
-    eprintln!(
-        "[ci-change-scope] rust_contracts_required={}",
-        verdict.rust_contracts_required
-    );
-    eprintln!(
-        "[ci-change-scope] status=complete event={event_name} classification={} changed_files={} code_changed={} native_inputs_changed={} macos_verification_required={} notices_inputs_changed={} catalog_check_required={} opencode_plugin_check_required={} elapsed_seconds={}",
-        verdict.classification,
-        verdict.changed_file_count,
-        verdict.code_changed,
-        verdict.native_inputs_changed,
-        verdict.macos_verification_required,
-        verdict.notices_inputs_changed,
-        verdict.catalog_check_required,
-        verdict.opencode_plugin_check_required,
-        started_at.elapsed().as_secs()
-    );
-}
-
-/// Publishes the selection and the macOS Rust lanes it needs. A pull request
-/// that ran only some packages is never recorded as a verified tree (see
-/// `record-verified-work`), so its merge runs every lane on the default branch.
-fn publish_rust_test_selection(
-    github_output_path: &str,
-    verdict: &ChangeScopeVerdict,
-    rust_test_selection: &RustTestSelection,
-) {
-    let lane_requirements =
-        rust_lane_requirements(verdict.macos_verification_required, rust_test_selection);
-    let selection_value = selection_output_value(rust_test_selection);
-    let mut github_output = std::fs::OpenOptions::new()
-        .append(true)
-        .open(github_output_path)
-        .expect("GITHUB_OUTPUT should be appendable");
-    use std::io::Write;
-    writeln!(github_output, "rust_test_selection={selection_value}").unwrap();
-    writeln!(
-        github_output,
-        "rust_core_required={}",
-        lane_requirements.rust_core
-    )
-    .unwrap();
-    writeln!(
-        github_output,
-        "rest_contracts_required={}",
-        lane_requirements.rest_contracts
-    )
-    .unwrap();
-    writeln!(
-        github_output,
-        "e2e_journeys_required={}",
-        lane_requirements.e2e_journeys
-    )
-    .unwrap();
-    let selection_reason = match rust_test_selection {
-        RustTestSelection::All { reason } => reason.as_str(),
-        RustTestSelection::Packages(_) => "affected packages",
-    };
-    eprintln!(
-        "[ci-change-scope] rust_test_selection={selection_value} reason=\"{selection_reason}\" rust_core_required={} rest_contracts_required={} e2e_journeys_required={}",
-        lane_requirements.rust_core,
-        lane_requirements.rest_contracts,
-        lane_requirements.e2e_journeys
-    );
 }
 
 fn require_environment_value(variable_name: &str) -> Result<String, String> {

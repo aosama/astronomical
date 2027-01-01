@@ -14,8 +14,24 @@ use std::io::Write;
 use super::lockfile_closure::lockfile_change_reaches;
 
 const NEURAL_ENGINE_PATH_PREFIXES: &[&str] = &["crates/hardware/neural-engine/"];
-const XTASK_PATH_PREFIXES: &[&str] = &["xtask/"];
 const TEST_FIXTURE_PATH_PREFIXES: &[&str] = &["verification/test-harness/"];
+const MEMORY_POLICY_PATH_PREFIXES: &[&str] = &["crates/foundation/memory-policy/"];
+/// `xtask/tests/` files compiled and executed exclusively on the Linux
+/// `config-contracts` lane. Editing these never changes the macOS `xtask`
+/// unit or journey binaries that `neural-engine` runs, while any unknown
+/// `xtask/tests/` file or `xtask/src/` edit stays fail-safe and opens
+/// `xtask_tests_required`.
+const LINUX_ONLY_XTASK_TEST_PREFIXES: &[&str] =
+    &["xtask/tests/workflow_", "xtask/tests/contract_support/"];
+const LINUX_ONLY_XTASK_TEST_PATHS: &[&str] = &[
+    "xtask/tests/github_actions_cache_owner_assertions.rs",
+    "xtask/tests/archived_metallib_assertions.rs",
+    "xtask/tests/selected_integration_step_assertions.rs",
+    "xtask/tests/xtask_test_target_coverage_assertions.rs",
+    "xtask/tests/integration_classify_scope_journeys.rs",
+    "xtask/tests/cargo_alias_nested_config_contract.rs",
+    "xtask/tests/integration_source_size_journeys.rs",
+];
 /// The lockfile, whose changes are judged by what they reach.
 pub(crate) const CARGO_LOCK_PATH: &str = "Cargo.lock";
 /// A change to any of these reaches every crate, so every check runs. The
@@ -26,12 +42,13 @@ const EVERY_CHECK_PATHS: &[&str] = &[
     ".github/workflows/ci.yml",
 ];
 
-/// The crates a lockfile change reaches, of the ones this lane's checks build.
+/// The crates a lockfile change reaches, of the ones these targeted checks build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LockfileReach {
     pub neural_engine: bool,
     pub xtask: bool,
     pub test_fixtures: bool,
+    pub memory_policy: bool,
 }
 
 impl LockfileReach {
@@ -41,6 +58,7 @@ impl LockfileReach {
             neural_engine: false,
             xtask: false,
             test_fixtures: false,
+            memory_policy: false,
         }
     }
 
@@ -62,16 +80,24 @@ impl LockfileReach {
                 head_lockfile_text,
                 "test-harness",
             ),
+            memory_policy: lockfile_change_reaches(
+                base_lockfile_text,
+                head_lockfile_text,
+                "memory-policy",
+            ),
         }
     }
 }
 
-/// Which of the lane's checks a run needs.
+/// Which targeted checks a run needs. `expert_cache_replay` runs on the Linux
+/// `config-contracts` lane, so `is_any_required` covers only the three macOS
+/// `neural-engine` checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChangedPartChecks {
     pub neural_engine_tests: bool,
     pub xtask_tests: bool,
     pub test_fixture_tests: bool,
+    pub expert_cache_replay: bool,
 }
 
 impl ChangedPartChecks {
@@ -82,6 +108,7 @@ impl ChangedPartChecks {
             neural_engine_tests: true,
             xtask_tests: true,
             test_fixture_tests: true,
+            expert_cache_replay: true,
         }
     }
 
@@ -90,6 +117,7 @@ impl ChangedPartChecks {
             neural_engine_tests: false,
             xtask_tests: false,
             test_fixture_tests: false,
+            expert_cache_replay: false,
         }
     }
 
@@ -116,11 +144,30 @@ pub(crate) fn changed_part_checks(
     ChangedPartChecks {
         neural_engine_tests: lockfile_reach.neural_engine
             || any_path_starts_with(changed_paths, NEURAL_ENGINE_PATH_PREFIXES),
-        xtask_tests: lockfile_reach.xtask
-            || any_path_starts_with(changed_paths, XTASK_PATH_PREFIXES),
+        xtask_tests: lockfile_reach.xtask || any_macos_xtask_test_input(changed_paths),
         test_fixture_tests: lockfile_reach.test_fixtures
             || any_path_starts_with(changed_paths, TEST_FIXTURE_PATH_PREFIXES),
+        expert_cache_replay: lockfile_reach.memory_policy
+            || any_path_starts_with(changed_paths, MEMORY_POLICY_PATH_PREFIXES),
     }
+}
+
+fn any_macos_xtask_test_input(changed_paths: &[String]) -> bool {
+    changed_paths
+        .iter()
+        .any(|changed_path| is_macos_xtask_test_input(changed_path))
+}
+
+fn is_macos_xtask_test_input(changed_path: &str) -> bool {
+    if !changed_path.starts_with("xtask/") {
+        return false;
+    }
+    if LINUX_ONLY_XTASK_TEST_PATHS.contains(&changed_path) {
+        return false;
+    }
+    !LINUX_ONLY_XTASK_TEST_PREFIXES
+        .iter()
+        .any(|prefix| changed_path.starts_with(prefix))
 }
 
 fn any_path_starts_with(changed_paths: &[String], path_prefixes: &[&str]) -> bool {
@@ -159,6 +206,10 @@ pub(crate) fn output_lines(part_checks: ChangedPartChecks) -> Vec<String> {
         format!(
             "changed_part_checks_required={}",
             part_checks.is_any_required()
+        ),
+        format!(
+            "expert_cache_replay_required={}",
+            part_checks.expert_cache_replay
         ),
     ]
 }

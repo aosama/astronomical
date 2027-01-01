@@ -20,9 +20,10 @@ use workflow_verdict_scenarios::assert_verdict_script_decides_every_scenario;
 /// macOS build feeds, the Neural Engine crate lane, the second macOS contract
 /// job, and the three ubuntu lanes. A lane removed from this list escapes the
 /// merge gate entirely.
-const EXPECTED_VERDICT_LANES: [&str; 10] = [
+const EXPECTED_VERDICT_LANES: [&str; 11] = [
     "detect-changes",
     "rust-core",
+    "unit-build",
     "unit-tests",
     "integration-tests",
     "neural-engine",
@@ -121,8 +122,9 @@ fn assert_verdict_enforces_skip_legitimacy(verdict_text: &str) {
     );
 }
 
-const MACOS_GATED_LANES: [&str; 5] = [
+const MACOS_GATED_LANES: [&str; 6] = [
     "rust-core",
+    "unit-build",
     "unit-tests",
     "integration-tests",
     "neural-engine",
@@ -301,6 +303,7 @@ fn should_pass_a_pull_request_whose_selection_leaves_out_every_rust_lane() {
         rust_core_required: "false",
         lane_results: &[
             ("rust-core", "skipped"),
+            ("unit-build", "skipped"),
             ("unit-tests", "skipped"),
             ("integration-tests", "skipped"),
         ],
@@ -314,6 +317,10 @@ fn should_fail_a_lane_skipped_while_the_selection_requires_it() {
     assert!(!verdict_passes_with_selection(&SelectionScenario {
         rust_core_required: "true",
         lane_results: &[("rust-core", "skipped")],
+    }));
+    assert!(!verdict_passes_with_selection(&SelectionScenario {
+        rust_core_required: "true",
+        lane_results: &[("unit-build", "skipped")],
     }));
     assert!(!verdict_passes_with_selection(&SelectionScenario {
         rust_core_required: "true",
@@ -366,7 +373,11 @@ fn verdict_passes_when_publishing_only(
 fn should_pass_a_publishing_only_run_whose_test_lanes_skipped_behind_a_green_build() {
     assert!(verdict_passes_when_publishing_only(
         "false",
-        &[("unit-tests", "skipped"), ("integration-tests", "skipped"),],
+        &[
+            ("unit-build", "skipped"),
+            ("unit-tests", "skipped"),
+            ("integration-tests", "skipped"),
+        ],
     ));
 }
 
