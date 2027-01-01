@@ -30,7 +30,7 @@ final class ProgressBarPresentationTests: XCTestCase {
     let statusDocument = try generationStatus(processedTokens: 27, totalTokens: 8_191)
 
     XCTAssertTrue(statusDocument.showsProgressBar)
-    XCTAssertEqual(statusDocument.progressTitle, "27 / 8191 tokens")
+    XCTAssertEqual(statusDocument.progressTitle, "27 / 8,191 tokens")
   }
 
   func test_should_hide_the_bar_from_the_default_budget_threshold_up() throws {

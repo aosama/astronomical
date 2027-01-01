@@ -148,8 +148,8 @@ pub enum ActiveRequestProgress {
         stage: ipc_protocol::PromptPreparationStage,
         completed_units: u32,
         total_units: u32,
-        /// Daemon wall-clock origin used only for live status presentation.
-        request_started_at: Instant,
+        /// Daemon wall-clock origin of this preparation `stage` (#3785).
+        phase_started_at: Instant,
         elapsed_millis: u64,
     },
     /// Accumulated prompt-processing progress for the active request.
@@ -157,8 +157,9 @@ pub enum ActiveRequestProgress {
         prompt_processing_phase: WorkerPromptProcessingPhase,
         processed_tokens: u32,
         total_tokens: u32,
-        /// Daemon wall-clock origin used only for live status presentation.
-        request_started_at: Instant,
+        /// Daemon wall-clock origin of this text-prefill phase, excluding
+        /// prior model load, cold ANE vision compile, and cache restore (#3785).
+        phase_started_at: Instant,
         elapsed_millis: u64,
         /// Present only after the engine completes and measures a prefill chunk.
         completed_prefill_chunk_tokens: Option<u32>,

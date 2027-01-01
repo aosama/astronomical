@@ -349,7 +349,15 @@ func menuBarTitleToDisplay(
   latestTitle: String,
   popoverIsShown: Bool
 ) -> String {
-  popoverIsShown ? currentTitle : latestTitle
+  guard popoverIsShown else { return latestTitle }
+  // Prevent an open popover's locked NSStatusItem from overflowing when opened
+  // while idle (e.g. icon-only ""), while letting steady-width percentage/speed
+  // updates and narrower phase transitions update live in lockstep with the
+  // open popover directly below (#3785).
+  if !currentTitle.isEmpty && latestTitle.count <= currentTitle.count {
+    return latestTitle
+  }
+  return currentTitle
 }
 
 func popoverAnchorRect(

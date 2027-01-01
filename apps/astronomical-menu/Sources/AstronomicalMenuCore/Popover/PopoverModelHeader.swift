@@ -13,45 +13,52 @@ struct PopoverModelHeader: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      HStack(alignment: .center, spacing: 6) {
-        Text("ASTRONOMICAL")
-          .font(PopoverTypography.boldCaption)
-          .tracking(2)
-          .lineLimit(1)
-          .fixedSize()
-          .foregroundStyle(channelTint)
-        Text(applicationIdentity.channel.displayName.uppercased())
-          .font(PopoverTypography.semiboldCaption)
-          .lineLimit(1)
-          .fixedSize()
-          .padding(.horizontal, 6)
-          .padding(.vertical, 2)
-          .background(channelTint.opacity(0.2), in: Capsule())
-        Spacer(minLength: 8)
-        HStack(spacing: 4) {
-          if statusDocument.isEncodingImagesOnNeuralEngine {
-            Image(systemName: "cpu.fill")
-              .font(.system(size: 10, weight: .semibold))
-          }
-          Text(statusDocument.phaseTitle)
-            .font(PopoverTypography.semiboldCaption)
-            .lineLimit(1)
-        }
-        .foregroundStyle(
-          statusDocument.isEncodingImagesOnNeuralEngine
-            ? AstronomicalBrandPalette.neuralEngineColor : .primary
-        )
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(
-          statusPillBackgroundColor,
-          in: Capsule())
-      }
+      topStatusBar
       Text(modelHeadline)
         .font(PopoverTypography.headline)
         .lineLimit(2)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  /// Brand, channel capsule, and active phase capsule on one non-clipping bar (#3785).
+  var topStatusBar: some View {
+    HStack(alignment: .center, spacing: 5) {
+      Text("ASTRONOMICAL")
+        .font(PopoverTypography.boldCaption)
+        .tracking(1.2)
+        .lineLimit(1)
+        .fixedSize()
+        .foregroundStyle(channelTint)
+      Text(applicationIdentity.channel.displayName.uppercased())
+        .font(PopoverTypography.semiboldCaption)
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(channelTint.opacity(0.2), in: Capsule())
+      Spacer(minLength: 4)
+      HStack(spacing: 4) {
+        if statusDocument.isEncodingImagesOnNeuralEngine {
+          Image(systemName: "cpu.fill")
+            .font(.system(size: 10, weight: .semibold))
+        }
+        Text(statusDocument.phaseTitle)
+          .font(PopoverTypography.semiboldCaption)
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+      }
+      .layoutPriority(1)
+      .foregroundStyle(
+        statusDocument.isEncodingImagesOnNeuralEngine
+          ? AstronomicalBrandPalette.neuralEngineColor : .primary
+      )
+      .padding(.horizontal, 7)
+      .padding(.vertical, 3)
+      .background(
+        statusPillBackgroundColor,
+        in: Capsule())
     }
   }
 

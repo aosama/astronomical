@@ -569,6 +569,8 @@ pub struct ActiveGeneration {
     /// Bounded at write time so the completion log never grows without bound.
     pub completed_tool_calls: Vec<CompletedToolCall>,
     pub request_started_at: Instant,
+    pub preparation_stage_started_at: Option<(ipc_protocol::PromptPreparationStage, Instant)>,
+    pub prefill_phase_started_at: Option<(ipc_protocol::WorkerPromptProcessingPhase, Instant)>,
     pub prefill_work: RequestPrefillWork,
     pub maximum_mlx_peak_memory_bytes: Option<u64>,
     pub last_mlx_active_memory_bytes: Option<u64>,
@@ -597,6 +599,41 @@ pub struct RequestPrefillWork {
 }
 
 impl ActiveGeneration {
+    /// Daemon wall-clock origin for the active prompt-preparation stage,
+    /// resetting whenever `stage` changes so prior queue/load/cache phases do
+    /// not inflate later preparation stages (#3785).
+    pub fn preparation_stage_started_at(
+        &mut self,
+        stage: ipc_protocol::PromptPreparationStage,
+    ) -> Instant {
+        match self.preparation_stage_started_at {
+            Some((recorded_stage, started_at)) if recorded_stage == stage => started_at,
+            _ => {
+                let now = Instant::now();
+                self.preparation_stage_started_at = Some((stage, now));
+                now
+            }
+        }
+    }
+
+    /// Daemon wall-clock origin for the active text-prefill phase, stamped on
+    /// the first `PrefillProgress` event of `phase` so cold ANE vision
+    /// compilation, image encoding, model load, and `astro_ssd_prompt_cache`
+    /// restoration never dilute live prefill `tok/s` or `ETA` (#3785).
+    pub fn prefill_phase_started_at(
+        &mut self,
+        phase: ipc_protocol::WorkerPromptProcessingPhase,
+    ) -> Instant {
+        match self.prefill_phase_started_at {
+            Some((recorded_phase, started_at)) if recorded_phase == phase => started_at,
+            _ => {
+                let now = Instant::now();
+                self.prefill_phase_started_at = Some((phase, now));
+                now
+            }
+        }
+    }
+
     /// Folds one observed MLX peak sample into the request's durable peak
     /// record.
     ///

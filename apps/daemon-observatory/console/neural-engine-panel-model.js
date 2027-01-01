@@ -236,19 +236,28 @@ function neuralEngineVisionBucketEntries(vision) {
 }
 
 function neuralEngineGpuCardSummary(statusDocument, isPureAne) {
-    if (isPureAne) {
-        return { primary: "0% GPU", detail: "GPU memory and compute stay completely free" };
-    }
-    const lastReplySpeed = statusDocument.last_reply_generation_tok_per_second;
-    const avgSpeed = statusDocument.serving_session?.average_generation_tok_per_second || 0;
-    const speed = (typeof lastReplySpeed === "number" && lastReplySpeed > 0) ? lastReplySpeed : avgSpeed;
-    const residencyLayers = statusDocument.expert_residency?.total_layer_count || 0;
+    if (isPureAne) return { primary: "0% GPU", detail: "GPU memory and compute stay completely free" };
     const draftMode = statusDocument.draft_model?.state === "drafting" ? " + DFlash" : "";
-    const layerText = residencyLayers > 0 ? `MoE${draftMode}` : `MLX Metal${draftMode}`;
-    return {
-        primary: speed > 0 ? `${Math.round(speed)} tok/s` : layerText,
-        detail: speed > 0 ? `${layerText} · Language & decoding` : "Language model & speculative decoding",
-    };
+    const layerText = (statusDocument.expert_residency?.total_layer_count || 0) > 0 ? `MoE${draftMode}` : `MLX Metal${draftMode}`;
+    const visionState = statusDocument.neural_engine_vision?.state;
+    if (visionState === "compiling" || visionState === "encoding" || (statusDocument.activity === "prompt_processing" && statusDocument.progress?.phase === "encoding_images")) {
+        return { primary: visionState === "compiling" ? "Free during compile" : "Free during vision", detail: "GPU stays free while ANE handles vision" };
+    }
+    if (statusDocument.activity === "prompt_processing") {
+        const prefillState = statusDocument.neural_engine_prefill?.state;
+        if (prefillState === "concurrent_overlap") return { primary: "Parallel with ANE", detail: `${layerText} · Reading prompt alongside ANE` };
+        if (prefillState === "thermal_offload") return { primary: "Rests on ANE tiles", detail: `${layerText} · Offloading prompt slices to ANE` };
+        return { primary: "Prompt prefill", detail: `${layerText} · Reading prompt on MLX Metal` };
+    }
+    if (statusDocument.activity === "generating") {
+        const genTokens = statusDocument.progress?.processed_tokens || 0, genElapsedMs = statusDocument.progress?.elapsed_ms || 0;
+        const liveGenSpeed = (genTokens > 0 && genElapsedMs > 0) ? (genTokens * 1000) / genElapsedMs : 0;
+        return { primary: liveGenSpeed > 0 ? `${Math.round(liveGenSpeed)} tok/s` : layerText, detail: `${layerText} · Generating reply live` };
+    }
+    const isIdle = !statusDocument.activity || statusDocument.activity === "idle";
+    const lastReplySpeed = statusDocument.last_reply_generation_tok_per_second;
+    const speed = isIdle ? ((typeof lastReplySpeed === "number" && lastReplySpeed > 0) ? lastReplySpeed : (statusDocument.serving_session?.average_generation_tok_per_second || 0)) : 0;
+    return { primary: speed > 0 ? `${Math.round(speed)} tok/s` : layerText, detail: speed > 0 ? `${layerText} · Language & decoding` : "Language model & speculative decoding" };
 }
 
 function neuralEngineSsdCardSummary(statusDocument) {
@@ -259,20 +268,10 @@ function neuralEngineSsdCardSummary(statusDocument) {
         ? residency.resident_expert_payload_bytes < residency.complete_expert_payload_byte_count
         : statusDocument.expert_memory_mode === "paged";
     if (hasExpertsOnSsd) {
-        return {
-            primary: "SSD Streaming",
-            detail: isSsdPromptCacheActive
-                ? "Experts on demand + prompt cache"
-                : "Streaming cold experts from NVMe SSD",
-        };
+        return { primary: "SSD Streaming", detail: isSsdPromptCacheActive ? "Experts on demand + prompt cache" : "Streaming cold experts from NVMe SSD" };
     }
     if (isSsdPromptCacheActive) {
-        return {
-            primary: ssdPromptCacheHits > 0
-                ? `${ssdPromptCacheHits.toLocaleString()} cache hits`
-                : "Prompt cache",
-            detail: "Saves processed text & image embeddings on SSD",
-        };
+        return { primary: ssdPromptCacheHits > 0 ? `${ssdPromptCacheHits.toLocaleString()} cache hits` : "Prompt cache", detail: "Saves processed text & image embeddings on SSD" };
     }
     return { primary: "NVMe SSD", detail: "Fast local storage ready" };
 }

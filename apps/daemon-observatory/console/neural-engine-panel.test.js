@@ -539,3 +539,34 @@ test("should_skip_rebuilding_bucket_and_layer_dom_when_repeated_status_polls_are
     assert.equal(elementsById["under-the-hood-ane-panel"].hidden, true);
     assert.equal(replaceCounts["neural-engine-overview-bucket-list"], 2);
 });
+
+test("should_not_show_stale_decode_speed_on_gpu_card_during_prompt_processing_or_vision_encode", () => {
+    const overlapPrefill = call("neuralEnginePanelContent", {
+        activity: "prompt_processing",
+        last_reply_generation_tok_per_second: 56,
+        serving_session: { average_generation_tok_per_second: 56 },
+        expert_residency: { total_layer_count: 40 },
+        draft_model: { state: "drafting" },
+        neural_engine_vision: hybridAneVision({ state: "ready" }),
+        neural_engine_prefill: {
+            state: "concurrent_overlap",
+            slice_name: "shared_expert+in_proj_z",
+            layer_count: 80,
+            loaded_layer_count: 80,
+            tile_token_count: 512,
+            weight_encoding: "fp16+pre_scaled_w8a8",
+            prefill_flops_share_percent: 17,
+            weight_payload_bytes: 587_984_475,
+        },
+    });
+    assert.equal(overlapPrefill.triSilicon.gpu.primary, "Parallel with ANE");
+    assert.ok(!overlapPrefill.triSilicon.gpu.primary.includes("56"));
+
+    const compilingVision = call("neuralEnginePanelContent", {
+        activity: "prompt_processing",
+        progress: { phase: "encoding_images" },
+        last_reply_generation_tok_per_second: 56,
+        neural_engine_vision: hybridAneVision({ state: "compiling", active_bucket_patches: 4096 }),
+    });
+    assert.equal(compilingVision.triSilicon.gpu.primary, "Free during compile");
+});

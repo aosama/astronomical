@@ -192,7 +192,7 @@ fn should_attach_prompt_preparation_progress_for_restore_vision_and_setup_stages
                 stage,
                 completed_units: completed,
                 total_units: total,
-                request_started_at: tokio::time::Instant::now(),
+                phase_started_at: tokio::time::Instant::now(),
                 elapsed_millis: 1_250,
             },
         );

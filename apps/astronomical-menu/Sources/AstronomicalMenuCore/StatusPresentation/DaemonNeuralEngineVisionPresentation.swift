@@ -107,7 +107,9 @@ extension DaemonStatusDocument {
     if activity == "generating", let currentPhaseTokensPerSecond {
       return "\(Int(currentPhaseTokensPerSecond.rounded())) tok/s"
     }
-    if servingSession.averageGenerationTokensPerSecond > 0 {
+    // Never attribute session decode tok/s to active prompt_processing, audio,
+    // image, or N-gram jobs (#3785).
+    if activity == "idle", servingSession.averageGenerationTokensPerSecond > 0 {
       return "\(Int(servingSession.averageGenerationTokensPerSecond.rounded())) tok/s"
     }
     return nil
@@ -272,6 +274,8 @@ extension DaemonStatusDocument {
     let gpuValue: String
     if isEncodingImagesOnNeuralEngine {
       gpuValue = vision.isCompiling ? "Free during ANE compile" : "Free during vision pass"
+    } else if activity == "prompt_processing", let hybridPrefill {
+      gpuValue = hybridPrefill.isConcurrentOverlap ? "Parallel with ANE" : "Rests on ANE tiles"
     } else if thermalToggleOff || hasUnavailablePrefill {
       gpuValue = defaultGpuRowValue(fallbackSuffix: "All text prefill")
     } else {

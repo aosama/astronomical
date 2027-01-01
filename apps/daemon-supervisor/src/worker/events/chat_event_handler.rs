@@ -275,13 +275,14 @@ fn dispatch_active_slot_progress_event(
                     "prompt preparation progress request mismatch",
                 ));
             }
+            let phase_started_at = active_slot.preparation_stage_started_at(stage);
             publish_active_request_progress(
                 health_snapshot,
                 crate::ActiveRequestProgress::PromptPreparation {
                     stage,
                     completed_units,
                     total_units,
-                    request_started_at: active_slot.request_started_at,
+                    phase_started_at,
                     elapsed_millis,
                 },
             );
