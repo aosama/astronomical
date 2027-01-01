@@ -4,42 +4,35 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.186</title>
-            <pubDate>Fri, 01 Jan 2027 14:49:57 -0500</pubDate>
-            <sparkle:version>3269</sparkle:version>
-            <sparkle:shortVersionString>0.2.186</sparkle:shortVersionString>
+            <title>0.2.187</title>
+            <pubDate>Fri, 01 Jan 2027 16:22:41 -0500</pubDate>
+            <sparkle:version>3272</sparkle:version>
+            <sparkle:shortVersionString>0.2.187</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.186).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.187).
 
-## What's New in Astronomical 0.2.186
+## What's New in Astronomical 0.2.187
 
-### Performance & Apple Neural Engine
-- **Dynamic 7-node `DFlash2` branching trees for resident Qwen 4 MoE (#3778, #3784):** Added a lazy host-Q8 best-first tree selector that keeps selector codebooks off GPU memory, plus the in-place `astro_family_qwen4_hybrid_sparse_block_sdpa_tree` Metal kernel for branching verification past 2,048 tokens with zero dense mask allocation and zero GPU-to-CPU syncs. Enabled strictly for resident `Qwen4Moe` checkpoints; `Qwen4Exp`, SSD-streamed runs, and all other model families remain untouched, with automatic per-round linear-chain fallback whenever memory pressure forces SSD streaming.
-- **Fused hyper-connection read + ANE input tile kernel (#3688, #3784):** Added `astro_family_qwen4_hybrid_lane_mixing_read_ane_tiles` to produce bit-exact `block_input`, padded channel-major `FP16` `[1, H, 1, 512]` Apple Neural Engine tiles, and per-token `abs_max` peaks in one pass during Qwen 4 Dual ANE + GPU prompt prefill, eliminating 80 standalone channel-major transpose dispatches per 512-token tile.
-- **Self-healing & self-pruning ANE compiled program cache (#3781, #3784):** Automatically removes superseded macOS-build `.mlmodelc` bundles and performs a one-shot purge and atomic recompile retry if macOS invalidates or corrupts a cached Neural Engine bundle.
-- **Offline 4-bit Lloyd-Max LUT ANE tooling (#3690, #3783, #3784):** Added a shared bisecting max-SSE 1D Lloyd-Max 4-bit output-grouped LUT quantizer, role-aware ANE vision encodings, and `cargo xtask package-qwen-ane-drafter` for offline packaging and research. Production vision stays on `DenseFp16` and live `DFlash2` serving stays on the GPU group-64 drafter.
-- **In-repo Apple Neural Engine engineering skill (#3776, #3777, #3780):** Added and expanded the `developing-and-optimizing-neural-engine-programs` skill capturing measured ANE engineering laws and Core ML / Core AI constraints.
-
-### Telemetry, Menu Bar & Observatory Fixes
-- **Phase-accurate prompt preparation and prefill clocks (#3785, #3786):** Isolated per-stage prompt-preparation and per-phase prefill clocks from request arrival time, so model loading, cold ANE vision compilation, image encoding, and prompt-cache restoration no longer dilute live prompt reading speed or inflate ETA.
-- **Phase-aware `Apple GPU` status row (#3785, #3786):** Stopped showing stale previous-reply decode speed on the menu-bar popover and Observatory GPU cards during active prompt processing or vision compilation/encoding.
-- **Live open-popover menu-bar sync & layout polish (#3785, #3786):** Padded prompt speed in the menu bar to 4 figure-space digits, kept the menu-bar pill updating live while the popover is open without widening the item or shifting its anchor, fixed phase-capsule clipping on Development builds, shortened the `Flight` prompt label, and added thousands separators to `Progress` token counts.
-- **Display-capped scrollable menu-bar popover with pinned header and footer (#3789, #3790):** Capped `OrbitalTelemetryPopover` height dynamically to the active display's visible height, keeping the top model/phase header and bottom action footer (`Chat`, `Observatory`, and the `⋯` overflow menu containing **Show technical details**) always pinned and reachable while the expanded technical body scrolls smoothly between them.
+### Apple Neural Engine Multi-Image Prefill & Live Telemetry Fixes
+- **Retain `[1024, 2304, 4096]` ANE vision patch buckets (#3792, #3795):** Raised the ANE vision program residency budget to `2.75 GiB` (`2,952,790,016` bytes, matching the actual `0.55 GiB` `80`-program `FP16 + PreScaledW8A8` text-prefill sidecars inside macOS `aned`) and honored `max_resident_buckets` inside `VisionEncoderRunner`, keeping the `2,304`-patch vision bucket resident instead of padding medium-resolution (`1,025`–`2,304`-patch) images up to `4,096` patches.
+- **Continuous 8-image background ANE vision lookahead, leading-text pipelining, and ready-frontier coalescing (#3792, #3795):** Replaced the single-image lookahead slot in `PipelinedVisualPrefillState` with a continuous 8-image sliding lookahead queue with cooperative drop cancellation, started background ANE image encoding immediately whenever `>= 512` leading text tokens precede the first uncached image, and coalesced consecutive ready lookahead images at each frontier advance into wide GPU prompt-prefill spans.
+- **Immediate worker-thread ANE prefill unpause after vision encoding (#3793, #3795):** Moved `VisionInFlightPauseGuard` into `AsyncVisionEncoderRunner`'s worker-thread exit hook so Dual ANE + GPU text-prefill slices resume immediately on the vision worker thread as soon as Core ML `predict()` finishes, rather than staying paused until GPU prefill reaches the image frontier.
+- **Real-time mid-prefill `/v1/status`, menu-bar, and Observatory ANE telemetry (#3794, #3795):** Added lock-free worker-thread bucket and encode tracking, gated startup-channel `last_emitted_status` updates on active delivery, polled live ANE prefill and vision telemetry on every `PrefillProgress` chunk, and updated menu-bar popover and Observatory GPU/Vision status labels to report parallel GPU prefill + ANE vision execution instead of `"Free during vision pass"`.
 
 ### Compatibility & Distribution
 - **macOS 14.0+ on Apple Silicon (`arm64`):** Existing settings, downloaded models, prompt cache, and chat history are preserved automatically on upgrade.
-- **Signed & notarized direct distribution:** `Astronomical-0.2.186-macOS-arm64.dmg` (bundling both `Astronomical.app` and the nested `Astronomical Agent.app`) is Developer ID signed with Hardened Runtime, notarized by Apple with zero issues, stapled, and published on the Ed25519-signed Sparkle update feed.
+- **Signed & notarized direct distribution:** `Astronomical-0.2.187-macOS-arm64.dmg` (bundling both `Astronomical.app` and the nested `Astronomical Agent.app`) is Developer ID signed with Hardened Runtime, notarized by Apple with zero issues, stapled, and published on the Ed25519-signed Sparkle update feed.
 
 ### Contributors
-Thanks to everyone who opened and tracked issues included in this release: #3688, #3690, #3776, #3778, #3781, #3783, #3785, and #3789.
+Thanks to everyone who opened and tracked issues included in this release: #3792, #3793, and #3794.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.186/Astronomical-0.2.186-macOS-arm64.dmg" length="37704005" type="application/octet-stream" sparkle:edSignature="xR80af0ojIyLqoZExb4UprX5PCompRwRSM22vfqqf8t3mGlNa9iuAkq/UJ9CFAwvhbNGMk4DVHUZT4hQDv9iBQ=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.187/Astronomical-0.2.187-macOS-arm64.dmg" length="37736791" type="application/octet-stream" sparkle:edSignature="BNKxmfd/jg35PUXEjsMHaScs35XLsz5UCzcxb02u6A/7fUeYsNNLoxOakc8zfbMdL+KJ4fT6yyL5BWGo0dV4BQ=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: Jk9/gbLPvyJrVoTmSyC7EmSAETd9RUkzWdZkki/AA6sg38qGRr2AXWT5jn1MJ3mYyG0O579+gjfluUmm7WcZAQ==
-length: 5406
+edSignature: VXesgIwUoCXW7sAt63yqPILutpF2BOFKpQ/4KztPG2bF+mwGgm9lrMPQFnHuK8FICE5sdY24aMpT+j88+ciKAQ==
+length: 3978
 -->
