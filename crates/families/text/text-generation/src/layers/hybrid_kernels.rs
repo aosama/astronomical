@@ -29,6 +29,10 @@ use model_primitives::gated_delta::gdn_tree_prework_kernel::qwen3_5_gdn_tree_pre
 use model_primitives::row_batched_matmul::{
     RegisterOrderedWeight, RowBatchedMatmulKernels, register_ordered_matmul_any_rows,
 };
+use model_primitives::row_exact_attention::causal_prefill_sdpa_d256::{
+    CAUSAL_PREFILL_SDPA_D256_HEAD_DIM, CausalPrefillSdpaD256Kernel,
+    prove_causal_prefill_sdpa_d256_kernel,
+};
 use model_primitives::row_exact_attention::row_exact_tree_attention::{
     RowExactTreeAttentionKernels, fits_attention_shape,
 };
@@ -58,6 +62,7 @@ pub struct HybridKernelState {
     pub gdn_tree_commit_mode: GatedDeltaTreeCommitMode,
     pub register_ordered_kernels: Option<RowBatchedMatmulKernels>,
     pub row_exact_tree_attention_kernels: Option<RowExactTreeAttentionKernels>,
+    pub causal_prefill_sdpa_d256_kernel: Option<CausalPrefillSdpaD256Kernel>,
     pub prefill_layer_submission_interval: usize,
     pub decode_layer_submission_interval: usize,
     pub use_row_exact_tree_attention: bool,
@@ -142,6 +147,7 @@ impl HybridKernelState {
             gdn_tree_commit_mode: GatedDeltaTreeCommitMode::OverlappedFoldDeltas,
             register_ordered_kernels: None,
             row_exact_tree_attention_kernels: None,
+            causal_prefill_sdpa_d256_kernel: None,
             prefill_layer_submission_interval: 0,
             decode_layer_submission_interval: 0,
             use_row_exact_tree_attention: true,
@@ -271,6 +277,28 @@ impl HybridKernelState {
         Ok(())
     }
 
+    /// Declares and proves the M5 NAX `head_dim = 256` causal prefill SDPA
+    /// kernel on the active GPU, failing closed to MLX on pre-M5 hardware.
+    pub fn enable_causal_prefill_sdpa_d256(
+        &mut self,
+        runtime: &MlxRuntime,
+        config: HybridLayerConfig,
+    ) -> Result<bool, TextExecutionError> {
+        if config.head_dim != CAUSAL_PREFILL_SDPA_D256_HEAD_DIM {
+            self.causal_prefill_sdpa_d256_kernel = None;
+            return Ok(false);
+        }
+        if let Ok(mut kernel) = CausalPrefillSdpaD256Kernel::declare()
+            && prove_causal_prefill_sdpa_d256_kernel(runtime, &kernel).unwrap_or(false)
+        {
+            kernel.set_enabled(true);
+            self.causal_prefill_sdpa_d256_kernel = Some(kernel);
+            return Ok(true);
+        }
+        self.causal_prefill_sdpa_d256_kernel = None;
+        Ok(false)
+    }
+
     /// Declares and proves 3-stage chunkwise WY Gated DeltaNet prefill kernels
     /// (`Metal4Nax` on M5+, falling back to `Metal3Simdgroup` on M1-M4).
     pub fn enable_chunkwise_gdn_prefill(
@@ -330,6 +358,9 @@ impl HybridKernelState {
             policy.use_gpu_keyed_draft_verification_sampling;
         if policy.use_gated_delta_chunkwise_nax_prefill {
             let _ = self.enable_chunkwise_gdn_prefill(runtime, config)?;
+        }
+        if policy.use_causal_prefill_sdpa_d256_nax {
+            let _ = self.enable_causal_prefill_sdpa_d256(runtime, config)?;
         }
         if policy.use_row_exact_tree_attention
             && is_hybrid_kernel_supported(

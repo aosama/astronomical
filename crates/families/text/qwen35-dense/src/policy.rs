@@ -33,6 +33,12 @@ const SMALL_DENSE_POLICY: FamilyExecutionPolicy = FamilyExecutionPolicy {
     candidate_verify_widths: &QWEN35_DENSE_COMPACT_VERIFY_WIDTHS,
     draft_tree_node_budget_override: None,
     use_gated_delta_chunkwise_nax_prefill: true,
+    // 12-round profiler races across 2K–100K on M5 Pro (24Q/4KV, D=256):
+    // `astro_primitive_causal_prefill_sdpa_d256_nax` (`4 KiB` SRAM, `WM=2`,
+    // `GQA_IN_TG`) beat MLX `steel_attention_dsplit` 10–12/12 rounds
+    // (-10.5% to -18.5% wall) while matching or beating MLX vs FP32 reference.
+    // Load-time probe fails closed on pre-M5 GPUs.
+    use_causal_prefill_sdpa_d256_nax: true,
     use_row_exact_tree_attention: true,
     use_register_ordered_projections_for_draft_tree: true,
     use_gpu_keyed_draft_verification_sampling: true,

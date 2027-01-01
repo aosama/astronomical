@@ -387,3 +387,13 @@ contracts:
     test: "installed_model_contracts"
     filter: "should_compare_real_dense_prefill_with_and_without_the_neural_engine"
     release: true
+
+  # Custom Metal attention contracts
+  - name: causal-prefill-sdpa-d256-nax
+    description: "Verifies boundary preconditions, load-time probe, and GPU exactness for astro_primitive_causal_prefill_sdpa_d256_nax across BF16/FP16, GQA=1/6/8, strided slabs, and 2K-4K shapes."
+    package: "model-primitives"
+    lib: true
+    features: ["direct-mlx"]
+    filter: "should_satisfy_causal_prefill_sdpa_d256_nax_gpu_contract"
+    release: true
+    builds_workspace_binaries: false

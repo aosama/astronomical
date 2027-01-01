@@ -30,6 +30,7 @@ pub struct FamilyExecutionPolicy {
     pub prefill_layer_submission_interval: usize,
     pub decode_layer_submission_interval: usize,
     pub use_gated_delta_chunkwise_nax_prefill: bool,
+    pub use_causal_prefill_sdpa_d256_nax: bool,
     pub use_row_exact_tree_attention: bool,
     pub use_register_ordered_projections_for_draft_tree: bool,
     pub use_gpu_keyed_draft_verification_sampling: bool,

@@ -129,6 +129,7 @@ fn should_point_every_shipped_contract_at_a_test_that_still_exists() {
             ("astronomical-acceptance", "verification/acceptance/tests"),
             ("flux2-klein", "crates/families/image/flux2-klein/src"),
             ("inkling2", "crates/families/text/inkling2/src"),
+            ("model-primitives", "crates/engine/model-primitives/src"),
             ("vision-tower", "crates/tooling/vision-tower/tests"),
         ],
     );

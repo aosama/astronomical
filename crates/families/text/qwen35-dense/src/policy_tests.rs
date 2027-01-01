@@ -13,6 +13,7 @@ fn should_resolve_small_and_large_dense_policies_for_0_8b_and_27b_geometries() {
     assert_eq!(small_0_8b.decode_layer_submission_interval, 3);
     assert!(small_0_8b.enable_early_successor_submission);
     assert!(small_0_8b.use_gated_delta_chunkwise_nax_prefill);
+    assert!(small_0_8b.use_causal_prefill_sdpa_d256_nax);
     assert_eq!(
         small_0_8b.candidate_verify_widths,
         &QWEN35_DENSE_COMPACT_VERIFY_WIDTHS
@@ -25,6 +26,7 @@ fn should_resolve_small_and_large_dense_policies_for_0_8b_and_27b_geometries() {
     assert_eq!(large_27b.decode_layer_submission_interval, 3);
     assert!(!large_27b.enable_early_successor_submission);
     assert!(large_27b.use_gated_delta_chunkwise_nax_prefill);
+    assert!(large_27b.use_causal_prefill_sdpa_d256_nax);
     assert!(large_27b.use_row_exact_tree_attention);
     assert!(large_27b.use_register_ordered_projections_for_draft_tree);
     assert!(large_27b.use_gpu_keyed_draft_verification_sampling);
