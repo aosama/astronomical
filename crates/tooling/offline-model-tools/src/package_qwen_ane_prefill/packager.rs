@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use model_discovery::families::qwen35::{
+use model_discovery::families::qwen4_hybrid::{
     QWEN_ANE_PREFILL_FORMAT_VERSION, QWEN_ANE_PREFILL_MANIFEST_FILE_NAME,
     QwenAneMixerOutSliceManifest, QwenAnePrefillManifest, QwenAnePrefillWeightEncoding,
 };

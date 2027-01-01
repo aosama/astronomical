@@ -15,7 +15,7 @@ use astronomical_neural_engine_research::numerical_comparison::compare_values;
 use image::{ImageFormat, Rgb, RgbImage};
 use mlx_bridge::{MlxCompiledElementwiseGraphs, MlxDtype};
 use neural_engine::weights::half_precision::f16_bits_slice_to_f32;
-use qwen35::{
+use qwen4_hybrid::{
     Qwen3_5ArtifactValidator, Qwen3_5ImageProcessor, Qwen3_5VisionEncoder, Qwen3_5VisionModel,
     QwenNeuralEngineVisionTower,
 };

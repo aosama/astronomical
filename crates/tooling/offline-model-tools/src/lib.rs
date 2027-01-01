@@ -7,6 +7,7 @@
 //! these subcommands seamlessly.
 
 pub mod catalog_numbers;
+mod catalog_numbers_artifact;
 pub mod coreai_ane;
 pub mod draft_vocabulary;
 pub mod package_bonsai_ane;

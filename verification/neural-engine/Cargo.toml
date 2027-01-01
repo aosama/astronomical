@@ -35,7 +35,7 @@ runtime-integration = { path = "../../crates/hardware/runtime-integration", feat
 test-harness = { path = "../test-harness" }
 mlx-bridge.workspace = true
 # The GPU reference the Bonsai 2B layer journeys compare with (issue #2900).
-qwen35 = { path = "../../crates/families/text/qwen35", features = ["direct-mlx"] }
+qwen4-hybrid = { path = "../../crates/families/text/qwen4-hybrid", features = ["direct-mlx"] }
 bonsai-ane = { path = "../../crates/families/text/bonsai-ane" }
 model-discovery = { path = "../../crates/foundation/model-discovery" }
 engine-core = { path = "../../crates/engine/engine-core", features = ["direct-mlx"] }

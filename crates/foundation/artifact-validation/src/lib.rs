@@ -12,6 +12,7 @@ mod bounded_safetensors;
 mod config_revision;
 mod error;
 mod model_identity;
+pub mod qwen_ane_manifests;
 mod raw_safetensors_inventory;
 mod required_files;
 mod safetensors_dtype;

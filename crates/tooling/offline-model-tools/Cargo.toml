@@ -22,11 +22,13 @@ bonsai-ane = { path = "../../families/text/bonsai-ane" }
 lowercase-hex = { path = "../../foundation/lowercase-hex" }
 model-discovery = { path = "../../foundation/model-discovery" }
 download-catalog = { path = "../download-catalog" }
+engine-core = { path = "../../engine/engine-core" }
 memory-policy = { path = "../../foundation/memory-policy" }
 neural-engine = { path = "../../hardware/neural-engine" }
-qwen35 = { path = "../../families/text/qwen35" }
+qwen-format = { path = "../../families/text/qwen-format" }
 serde_json.workspace = true
 sha2.workspace = true
+thiserror.workspace = true
 tokenizers.workspace = true
 
 [dev-dependencies]

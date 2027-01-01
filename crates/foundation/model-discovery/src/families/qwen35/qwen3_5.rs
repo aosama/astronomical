@@ -4,22 +4,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use crate::families::qwen35::ane_prefill_manifest::QwenAnePrefillManifest;
-use crate::families::qwen35::ane_vision_manifest::QwenAneVisionManifest;
+use crate::families::qwen4_hybrid::native_reasoning_efforts;
 use crate::{ModelFamily, ReasoningEffort};
-
-/// Formal reasoning-effort levels post-trained into Qwen4 MoE (`qwen4_moe`)
-/// checkpoints (`encoding_qwen4.py`), ordered ascending for UI/TUI cycling.
-pub const QWEN4_MOE_REASONING_EFFORTS: [ReasoningEffort; 4] = [
-    ReasoningEffort::Off,
-    ReasoningEffort::Low,
-    ReasoningEffort::High,
-    ReasoningEffort::Xhigh,
-];
-
-/// Native default reasoning effort for Qwen4 MoE checkpoints when a request
-/// omits `reasoning_effort`.
-pub const QWEN4_MOE_DEFAULT_REASONING_EFFORT: ReasoningEffort = ReasoningEffort::High;
+use artifact_validation::qwen_ane_manifests::{QwenAnePrefillManifest, QwenAneVisionManifest};
 
 /// Lowest context window disk discovery and download preflight accept: one token for the prompt
 /// and one for the completion. Anything smaller cannot serve a single user turn.
@@ -42,20 +29,8 @@ pub(super) struct Qwen3_5DiscoveredModelMetadata {
 }
 
 /// Recognizes only native dense Qwen 3.5 checkpoints (`qwen3_5`).
-/// MoE and Qwen4 checkpoints are claimed by `QWEN3_5_MOE_FAMILY_DESCRIPTION`
-/// transitionally until Phases 10 and 11 extract them into isolated crates.
 pub fn recognizes_dense_model_type(model_type: Option<&str>) -> bool {
     matches!(model_type, Some("qwen3_5"))
-}
-
-/// Recognizes only Qwen4 hybrid checkpoints (`qwen4_exp` and `qwen4_moe`)
-/// routed transitionally to the legacy `qwen35` crate until Phase 11 extracts
-/// `qwen4-hybrid`.
-pub fn recognizes_qwen4_model_type(model_type: Option<&str>) -> bool {
-    matches!(
-        model_type,
-        Some(QWEN4_EXP_MODEL_TYPE) | Some(QWEN4_MOE_MODEL_TYPE)
-    )
 }
 
 /// Recognizes any Qwen 3.5 or Qwen4 model type (dense, MoE, or Qwen4).
@@ -63,44 +38,7 @@ pub fn recognizes_qwen4_model_type(model_type: Option<&str>) -> bool {
 pub fn recognizes_model_type(model_type: Option<&str>) -> bool {
     recognizes_dense_model_type(model_type)
         || crate::families::qwen35_moe::recognizes_qwen3_5_moe_model_type(model_type)
-        || recognizes_qwen4_model_type(model_type)
-}
-
-/// The `model_type` of Qwen3.8-Flash-Next.
-pub const QWEN4_EXP_MODEL_TYPE: &str = "qwen4_exp";
-/// The `model_type` of Qwen4 MoE checkpoints (such as Qwen4-35B-A3B).
-pub const QWEN4_MOE_MODEL_TYPE: &str = "qwen4_moe";
-
-/// Returns whether `config.json` declares a Qwen4 MoE checkpoint (`qwen4_moe`)
-/// either at the top level or under `text_config`.
-#[must_use]
-pub fn is_qwen4_moe_config(config_value: &serde_json::Value) -> bool {
-    let root_model_type = config_value
-        .get("model_type")
-        .and_then(serde_json::Value::as_str);
-    let text_model_type = config_value
-        .get("text_config")
-        .and_then(|text_config| text_config.get("model_type"))
-        .and_then(serde_json::Value::as_str);
-    root_model_type == Some(QWEN4_MOE_MODEL_TYPE) || text_model_type == Some(QWEN4_MOE_MODEL_TYPE)
-}
-
-/// Returns the native reasoning-effort levels and default for `config_value`.
-///
-/// Only `qwen4_moe` checkpoints use `encoding_qwen4.py` with formal trained
-/// effort levels (`off`, `low`, `high`, `xhigh`, default `high`). `qwen4_exp`
-/// and `qwen3_5` checkpoints run under binary thinking and advertise none.
-fn native_reasoning_efforts(
-    config_value: &serde_json::Value,
-) -> (Vec<ReasoningEffort>, Option<ReasoningEffort>) {
-    if is_qwen4_moe_config(config_value) {
-        (
-            QWEN4_MOE_REASONING_EFFORTS.to_vec(),
-            Some(QWEN4_MOE_DEFAULT_REASONING_EFFORT),
-        )
-    } else {
-        (Vec::new(), None)
-    }
+        || crate::families::qwen4_hybrid::recognizes_qwen4_model_type(model_type)
 }
 
 /// Whether the folder's image input is served. Both Qwen3.5 and Qwen4 checkpoints
@@ -373,11 +311,6 @@ fn measure_model_weight_payload_bytes(model_directory: &Path) -> Option<u64> {
 
 /// The native dense Qwen 3.5 chat family (`qwen3_5`).
 pub const QWEN3_5_MODEL_FAMILY: ModelFamily = ModelFamily::named("qwen3_5");
-
-/// Transitional family identifier for Qwen4 checkpoints served by the legacy
-/// `qwen35` crate until Phase 11 extracts `qwen4-hybrid`.
-pub const QWEN4_HYBRID_TRANSITIONAL_MODEL_FAMILY: ModelFamily =
-    ModelFamily::named("qwen4_hybrid_transitional");
 
 #[cfg(test)]
 #[path = "qwen3_5_tests.rs"]

@@ -32,11 +32,11 @@ use std::time::Instant;
 
 use artifact_validation::TensorSemanticRole;
 use download_catalog::{is_valid_huggingface_id, is_valid_immutable_revision};
+use engine_core::expert_paging::parse_safetensors_header;
 use memory_policy::geometry_floor::geometry_safe_minimum_mlx_memory_ceiling_bytes;
-use qwen35::{
-    Qwen3_5ArtifactValidator, Qwen3_5MemoryGeometryError,
-    model_memory_geometry_from_validated_artifact, parse_safetensors_header,
-};
+use qwen_format::artifacts::ValidatedQwenArtifactCore;
+
+use crate::catalog_numbers_artifact::{measure_moe_geometry, validate_sharded_qwen_artifact};
 
 const STATUS_PREFIX: &str = "[catalog-numbers]";
 const HUGGING_FACE_API_BASE: &str = "https://huggingface.co/api/models";
@@ -46,7 +46,6 @@ const BYTES_PER_GIGABYTE: f64 = 1_073_741_824.0;
 /// The output-token ceiling validation stores on the artifact. The geometry
 /// the catalog records is payload arithmetic and never reads it, so the
 /// command uses one stable value instead of a user setting.
-const VALIDATION_MAXIMUM_OUTPUT_TOKENS: u32 = 4_096;
 const DRAFT_VOCABULARY_FILE: &str = "registry/draft_vocabulary/code_tokens.json";
 const SHARD_INDEX_FILE_NAME: &str = "model.safetensors.index.json";
 const OUTPUT_HEAD_WEIGHT_TENSOR_NAME: &str = "language_model.lm_head.weight";
@@ -278,14 +277,8 @@ fn collect_artifact_numbers(
     repository_root: &Path,
     model_directory: &Path,
 ) -> Result<ArtifactNumbers, String> {
-    let validated_artifact = Qwen3_5ArtifactValidator::new()
-        .validate(model_directory, VALIDATION_MAXIMUM_OUTPUT_TOKENS)
-        .map_err(|error| {
-            format!("the model directory did not validate as a qwen3_5 artifact: {error}",)
-        })?;
-    let model_geometry =
-        model_memory_geometry_from_validated_artifact(&validated_artifact, model_directory)
-            .map_err(memory_geometry_error_message)?;
+    let validated_artifact = validate_sharded_qwen_artifact(model_directory)?;
+    let model_geometry = measure_moe_geometry(&validated_artifact, model_directory)?;
     let payload_sizes = artifact_payload_sizes(&validated_artifact)?;
 
     let ssd_resident_ngram_table_bytes = ssd_resident_ngram_table_bytes(
@@ -324,7 +317,7 @@ fn collect_artifact_numbers(
 }
 
 fn artifact_payload_sizes(
-    validated_artifact: &qwen35::ValidatedQwen3_5Artifact,
+    validated_artifact: &ValidatedQwenArtifactCore,
 ) -> Result<ArtifactPayloadSizes, String> {
     let target_text_payload_bytes = payload_bytes_or_refuse(
         validated_artifact,
@@ -502,27 +495,13 @@ fn draft_vocabulary_payload_bytes(
 }
 
 fn payload_bytes_or_refuse(
-    validated_artifact: &qwen35::ValidatedQwen3_5Artifact,
+    validated_artifact: &ValidatedQwenArtifactCore,
     semantic_role: TensorSemanticRole,
     role_name: &str,
 ) -> Result<u64, String> {
     validated_artifact
         .payload_bytes_for_semantic_role(semantic_role)
         .ok_or_else(|| format!("the validated artifact could not state its {role_name} payload"))
-}
-
-fn memory_geometry_error_message(error: Qwen3_5MemoryGeometryError) -> String {
-    match error {
-        Qwen3_5MemoryGeometryError::NotSparseMixtureOfExperts => {
-            "this artifact has no sparse expert payload, so no streaming floor can be derived; catalog-numbers covers sparse mixture-of-experts artifacts only".to_owned()
-        }
-        Qwen3_5MemoryGeometryError::ExpertPayloadOverflow => {
-            "the artifact's expert payload accounting overflowed".to_owned()
-        }
-        Qwen3_5MemoryGeometryError::ExpertLayerPlan => {
-            "the expert layer plans could not be read from the validated artifact".to_owned()
-        }
-    }
 }
 
 /// The Hub tree API lists every file of the pinned revision as

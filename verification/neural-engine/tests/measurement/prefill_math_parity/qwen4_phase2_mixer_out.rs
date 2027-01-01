@@ -24,11 +24,11 @@ use neural_engine::documents::package_layout::write_named_ml_package;
 use neural_engine::documents::w8a8_linear_projection::{
     DEFAULT_CONTRACTION_PART_WIDTH, LinearProjectionEncoding,
 };
-use qwen35::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AttentionWeights;
-use qwen35::qwen3_5_core::neural_engine::neural_engine_mixer_out_offload::NeuralEngineMixerOutOffload;
-use qwen35::qwen4_exp::layer_weights::flash_next_layer_weights;
-use qwen35::qwen4_exp::request_state::layer_and_qwen4_exp_state;
-use qwen35::{LaneMixingLayerInputs, Qwen3_5MoEPagedExecutionMode, Qwen3_5TextModel};
+use qwen4_hybrid::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AttentionWeights;
+use qwen4_hybrid::qwen3_5_core::neural_engine::neural_engine_mixer_out_offload::NeuralEngineMixerOutOffload;
+use qwen4_hybrid::qwen4_exp::layer_weights::flash_next_layer_weights;
+use qwen4_hybrid::qwen4_exp::request_state::layer_and_qwen4_exp_state;
+use qwen4_hybrid::{LaneMixingLayerInputs, Qwen3_5MoEPagedExecutionMode, Qwen3_5TextModel};
 
 use super::qwen4_phase0_model::{
     compute_final_mixed_and_tail_logits, dequantize_projection_f32, embed_initial_lanes,

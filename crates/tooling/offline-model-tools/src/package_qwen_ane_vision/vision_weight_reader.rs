@@ -9,7 +9,7 @@ use std::path::Path;
 use neural_engine::documents::vision_tower::VisionTowerShape;
 use neural_engine::documents::vision_tower_weights::OwnedVisionTowerWeights;
 use neural_engine::weights::half_precision::f32_to_f16_bits;
-use qwen35::Qwen3_5VisionConfig;
+use qwen_format::vision::Qwen3_5VisionConfig;
 use serde_json::Value;
 
 use crate::package_bonsai_ane::vision_encoder::{

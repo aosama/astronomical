@@ -248,6 +248,12 @@ impl Qwen3_5ShardIndex {
         &self.tensor_name_to_shard_file_name
     }
 
+    /// Returns the mapping from canonical tensor names to their stored shard spellings.
+    #[must_use]
+    pub fn stored_tensor_names_by_canonical_name(&self) -> &BTreeMap<String, String> {
+        &self.stored_tensor_name_by_canonical_name
+    }
+
     /// Returns the number of executable model shards.
     #[must_use]
     pub fn shard_count(&self) -> usize {

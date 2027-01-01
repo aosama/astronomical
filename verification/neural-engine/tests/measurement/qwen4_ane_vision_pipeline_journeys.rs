@@ -27,8 +27,8 @@ use ipc_protocol::{
     ChatMessage, ChatToolChoice, RequestId, WorkerChunkingConfiguration,
 };
 use model_primitives::{PerformanceAttribution, PerformanceAttributionLog};
-use qwen35::qwen3_5_text::inference_execution::Qwen3_5InferenceExecution;
-use qwen35::{
+use qwen4_hybrid::qwen3_5_text::inference_execution::Qwen3_5InferenceExecution;
+use qwen4_hybrid::{
     PromptProcessingChunkSizer, Qwen3_5ArtifactValidator, Qwen3_5Tokenizer,
     TextExecutionCoreSettings, TextInferenceRequest,
 };
@@ -117,7 +117,7 @@ fn load_hybrid_execution(
     }
     .validate()?;
     let core = TextExecutionCore::new(validated_settings);
-    let mut settings = qwen35::TextEngineSettings::default();
+    let mut settings = qwen4_hybrid::TextEngineSettings::default();
     settings.astro_neural_engine_program_cache_directory =
         Some(program_cache_directory.to_path_buf());
     let mut execution = Qwen3_5InferenceExecution::new_on_owner_thread(core, settings);

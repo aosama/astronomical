@@ -15,10 +15,10 @@ use neural_engine::documents::mil_graph::MilGraph;
 use neural_engine::documents::mil_graph_operations::{BinaryOperation, UnaryOperation};
 use neural_engine::graph_interface::GraphFeature;
 use neural_engine::mlx_hand_off::{channel_major_fp16, write_graph_input_fp16};
-use qwen35::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5DecoderFeedForwardWeights;
-use qwen35::qwen3_5_text::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
-use qwen35::qwen4_exp::layer_weights::flash_next_layer_weights;
-use qwen35::{Qwen3_5TextModel, Qwen4ExpModelBaseExt as _, RequestDecoderStateStack};
+use qwen4_hybrid::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5DecoderFeedForwardWeights;
+use qwen4_hybrid::qwen3_5_text::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
+use qwen4_hybrid::qwen4_exp::layer_weights::flash_next_layer_weights;
+use qwen4_hybrid::{Qwen3_5TextModel, Qwen4ExpModelBaseExt as _, RequestDecoderStateStack};
 use runtime_integration::MlxRuntime;
 
 use super::parity_harness::{read_mlx_reference_f32, read_surface_channel_major};

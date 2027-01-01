@@ -18,8 +18,11 @@ use ipc_protocol::WorkerAutoregressiveModelConfiguration;
 use crate::boxed_chat_engine;
 use crate::chat_generation_processor::ChatGenerationProcessor;
 use crate::{ChatFamilySettings, EnginePlacement, ModelFamilyInferenceEngine};
-#[cfg(feature = "family-qwen35")]
-use crate::{Qwen3_5ChatStartup, Qwen3_5ModelStartupError, initialize_qwen3_5_model};
+#[cfg(feature = "family-qwen4-hybrid")]
+use crate::{
+    Qwen3_5ChatStartup, Qwen3_5ModelStartupError, Qwen4HybridHostServices,
+    initialize_qwen4_hybrid_model_with_host_services,
+};
 
 /// A chat family's unloaded runtime: its processor, its engine, and the
 /// startup placement, which says whether the MLX memory limit holds the
@@ -46,33 +49,78 @@ pub trait ChatFamilyConstruction {
     ) -> Result<ChatRuntimeParts, String>;
 }
 
-/// The Qwen 3.5 chat family.
-#[cfg(feature = "family-qwen35")]
-pub struct Qwen3_5ChatFamily;
+/// The isolated 4-lane Qwen4 Hybrid chat family (`qwen4_hybrid`).
+#[cfg(feature = "family-qwen4-hybrid")]
+pub struct Qwen4HybridChatFamily;
 
-#[cfg(feature = "family-qwen35")]
-impl ChatFamilyConstruction for Qwen3_5ChatFamily {
-    const INITIALIZATION_TASK_FAILURE: &'static str = "Qwen3.5 initialization task failed";
+#[cfg(feature = "family-qwen4-hybrid")]
+impl ChatFamilyConstruction for Qwen4HybridChatFamily {
+    const INITIALIZATION_TASK_FAILURE: &'static str = "Qwen4 Hybrid initialization task failed";
 
     fn build_chat_runtime(
         chat_family_settings: ChatFamilySettings,
         model_directory_path: PathBuf,
         model_configuration: WorkerAutoregressiveModelConfiguration,
     ) -> Result<ChatRuntimeParts, String> {
-        initialize_qwen3_5_model(
+        let host_services = Qwen4HybridHostServices {
+            program_cache_directory_resolver: Some(resolve_qwen4_program_cache_directory),
+            #[cfg(target_os = "macos")]
+            program_set_reclaimer: Some(std::sync::Arc::new(ConfigProgramSetReclaimer)),
+        };
+        initialize_qwen4_hybrid_model_with_host_services(
             model_directory_path,
             chat_family_settings,
             model_configuration,
+            host_services,
         )
         .map(chat_runtime_parts)
         .map_err(public_failure_reason)
     }
 }
 
-#[cfg(feature = "family-qwen35")]
+#[cfg(feature = "family-qwen4-hybrid")]
+fn resolve_qwen4_program_cache_directory(
+    program_directory: &std::path::Path,
+    model_directory: &std::path::Path,
+    model_id: &str,
+    model_revision: &str,
+) -> Option<PathBuf> {
+    let model_program_directory = config::astro_neural_engine_program_cache_directory_for_model(
+        program_directory,
+        model_id,
+        model_revision,
+        &config::model_weights_fingerprint(model_directory)?,
+    );
+    config::remove_other_weights_of_model(program_directory, model_id, &model_program_directory);
+    Some(model_program_directory)
+}
+
+#[cfg(all(feature = "family-qwen4-hybrid", target_os = "macos"))]
+#[derive(Debug)]
+struct ConfigProgramSetReclaimer;
+
+#[cfg(all(feature = "family-qwen4-hybrid", target_os = "macos"))]
+impl ::qwen4_hybrid::qwen3_5_core::model::loading::optional_accelerators::NeuralEngineProgramSetReclaimer
+    for ConfigProgramSetReclaimer
+{
+    fn reclaim(
+        &self,
+        mlp_set_directory: Option<&std::path::Path>,
+        output_gate_set_directory: Option<&std::path::Path>,
+    ) -> Result<u64, String> {
+        config::reclaim_not_worthwhile_program_sets(
+            mlp_set_directory,
+            output_gate_set_directory,
+            &config::MacTrashCommand::new(),
+        )
+        .map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(feature = "family-qwen4-hybrid")]
 fn chat_runtime_parts(startup: Qwen3_5ChatStartup) -> ChatRuntimeParts {
     ChatRuntimeParts {
-        generation_processor: ChatGenerationProcessor::Qwen3_5(Box::new(
+        generation_processor: ChatGenerationProcessor::Qwen4Hybrid(Box::new(
             startup.generation_processor,
         )),
         inference_engine: startup.inference_engine,
@@ -81,7 +129,7 @@ fn chat_runtime_parts(startup: Qwen3_5ChatStartup) -> ChatRuntimeParts {
 }
 
 /// The reason the worker reports. It names no local path.
-#[cfg(feature = "family-qwen35")]
+#[cfg(feature = "family-qwen4-hybrid")]
 fn public_failure_reason(startup_error: Qwen3_5ModelStartupError) -> String {
     startup_error.public_model_load_failure_reason()
 }

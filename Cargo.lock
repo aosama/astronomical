@@ -45,6 +45,7 @@ dependencies = [
  "lowercase-hex",
  "memory-policy",
  "safetensors",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
@@ -102,9 +103,9 @@ dependencies = [
  "native-build",
  "ngram-database-contract",
  "prism-ternary",
- "qwen35",
  "qwen35-dense",
  "qwen35-moe",
+ "qwen4-hybrid",
  "qwen4-ngram-compiler",
  "qwen4-ngram-store",
  "rest-contract",
@@ -237,7 +238,7 @@ dependencies = [
  "model-discovery",
  "model-primitives",
  "neural-engine",
- "qwen35",
+ "qwen4-hybrid",
  "runtime-integration",
  "serde_json",
  "serial_test",
@@ -1786,9 +1787,9 @@ dependencies = [
  "phonon",
  "prism-ternary",
  "qwen-image-21",
- "qwen35",
  "qwen35-dense",
  "qwen35-moe",
+ "qwen4-hybrid",
  "qwen4-ngram-compiler",
  "runtime-integration",
  "serde_json",
@@ -1940,14 +1941,16 @@ dependencies = [
  "artifact-validation",
  "bonsai-ane",
  "download-catalog",
+ "engine-core",
  "lowercase-hex",
  "memory-policy",
  "model-discovery",
  "neural-engine",
- "qwen35",
+ "qwen-format",
  "serde_json",
  "sha2",
  "tempfile",
+ "thiserror",
  "tokenizers",
 ]
 
@@ -2142,64 +2145,10 @@ dependencies = [
 [[package]]
 name = "qwen-backbone"
 version = "0.2.184"
-dependencies = [
- "artifact-validation",
- "astro-expert-cache",
- "engine-core",
- "expert-atlas",
- "expert-record-reader",
- "graph-host-step",
- "ipc-protocol",
- "libc",
- "memory-policy",
- "mlx-bridge",
- "model-primitives",
- "qwen-core",
- "qwen-model-core",
- "qwen4-flash-next",
- "runtime-integration",
- "serde_json",
- "serial_test",
- "tempfile",
- "test-harness",
- "text-generation",
- "thiserror",
- "tokio",
- "tracing",
-]
 
 [[package]]
 name = "qwen-core"
 version = "0.2.184"
-dependencies = [
- "artifact-validation",
- "base64 0.23.1",
- "chat-protocol",
- "config",
- "engine-core",
- "expert-atlas",
- "fancy-regex 0.22.0",
- "image",
- "ipc-protocol",
- "memory-policy",
- "mlx-bridge",
- "model-discovery",
- "model-primitives",
- "qwen-format",
- "qwen4-ngram-store",
- "runtime-integration",
- "safetensors",
- "serde",
- "serde_json",
- "serial_test",
- "sha2",
- "tempfile",
- "test-harness",
- "text-generation",
- "thiserror",
- "tokenizers",
- "tracing",
-]
 
 [[package]]
 name = "qwen-decision-backbone"
@@ -2277,54 +2226,10 @@ dependencies = [
 [[package]]
 name = "qwen-model-core"
 version = "0.2.184"
-dependencies = [
- "artifact-validation",
- "config",
- "engine-core",
- "graph-host-step",
- "ipc-protocol",
- "memory-policy",
- "metal-kernel-declarations",
- "mlx-bridge",
- "model-primitives",
- "neural-engine",
- "neural-engine-runtime",
- "qwen-core",
- "runtime-integration",
- "serde_json",
- "serial_test",
- "tempfile",
- "test-harness",
- "text-generation",
- "thiserror",
- "tracing",
-]
 
 [[package]]
 name = "qwen35"
 version = "0.2.184"
-dependencies = [
- "artifact-validation",
- "config",
- "engine-core",
- "ipc-protocol",
- "libc",
- "memory-policy",
- "mlx-bridge",
- "model-primitives",
- "qwen-backbone",
- "qwen-core",
- "qwen-model-core",
- "qwen4-flash-next",
- "runtime-integration",
- "serial_test",
- "tempfile",
- "test-harness",
- "text-generation",
- "thiserror",
- "tokio",
- "tracing",
-]
 
 [[package]]
 name = "qwen35-dense"
@@ -2377,18 +2282,43 @@ dependencies = [
 [[package]]
 name = "qwen4-flash-next"
 version = "0.2.184"
+
+[[package]]
+name = "qwen4-hybrid"
+version = "0.2.184"
 dependencies = [
+ "artifact-validation",
+ "astro-expert-cache",
+ "base64 0.23.1",
+ "chat-protocol",
  "engine-core",
+ "expert-atlas",
+ "expert-record-reader",
+ "fancy-regex 0.22.0",
+ "graph-host-step",
+ "image",
+ "ipc-protocol",
+ "libc",
  "memory-policy",
  "metal-kernel-declarations",
  "mlx-bridge",
  "model-primitives",
- "qwen-core",
- "qwen-model-core",
+ "neural-engine",
+ "neural-engine-runtime",
+ "qwen-format",
+ "qwen4-ngram-store",
  "runtime-integration",
+ "safetensors",
+ "serde",
+ "serde_json",
  "serial_test",
+ "sha2",
  "tempfile",
+ "test-harness",
  "text-generation",
+ "thiserror",
+ "tokenizers",
+ "tokio",
  "tracing",
 ]
 

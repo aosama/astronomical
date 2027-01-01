@@ -15,9 +15,9 @@ use neural_engine::documents::gated_delta_layout::{
     LOG_DECAYS_NAME, QUERIES_NAME, RECURRENCE_OUTPUTS_NAME, UPDATE_RATES_NAME, VALUES_NAME,
 };
 use neural_engine::mlx_hand_off::write_graph_input_fp16;
-use qwen35::qwen3_5_core::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels;
-use qwen35::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
-use qwen35::qwen3_5_core::model_math::gated_delta_sequence::{
+use qwen4_hybrid::qwen3_5_core::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels;
+use qwen4_hybrid::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
+use qwen4_hybrid::qwen3_5_core::model_math::gated_delta_sequence::{
     qwen3_5_gated_delta_kernel, qwen3_5_gated_delta_sequence,
 };
 use runtime_integration::MlxRuntime;

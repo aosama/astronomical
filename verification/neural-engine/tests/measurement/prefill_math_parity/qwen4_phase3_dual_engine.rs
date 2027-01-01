@@ -22,15 +22,15 @@ use std::time::Instant;
 use neural_engine::core_ml::{compile_model_to, system_wired_bytes};
 use neural_engine::documents::mixer_out::MixerOutShape;
 use neural_engine::documents::package_layout::write_named_ml_package;
-use qwen35::Qwen3_5TextModel;
-use qwen35::qwen3_5_core::model_math::decoder_layer_weights::{
+use qwen4_hybrid::Qwen3_5TextModel;
+use qwen4_hybrid::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
 };
-use qwen35::qwen3_5_core::neural_engine::neural_engine_attention_in_offload::{
+use qwen4_hybrid::qwen3_5_core::neural_engine::neural_engine_attention_in_offload::{
     NeuralEngineAttentionInOffload, NeuralEngineAttnGateOverlap,
 };
-use qwen35::qwen3_5_core::neural_engine::neural_engine_mixer_out_offload::NeuralEngineMixerOutOffload;
-use qwen35::qwen3_5_core::neural_engine::neural_engine_shared_expert_overlap::NeuralEngineSharedExpertOverlap;
+use qwen4_hybrid::qwen3_5_core::neural_engine::neural_engine_mixer_out_offload::NeuralEngineMixerOutOffload;
+use qwen4_hybrid::qwen3_5_core::neural_engine::neural_engine_shared_expert_overlap::NeuralEngineSharedExpertOverlap;
 
 use super::qwen4_phase0_model::{
     dequantize_affine_f32, dequantize_projection_f32, encode_coding_fixture_tokens,
