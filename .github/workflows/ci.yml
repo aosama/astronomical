@@ -1484,12 +1484,23 @@ jobs:
           owner: native-archives
           path: ~/Library/Caches/Astronomical/native-dependencies
           key: astronomical-v2-native-archives-${{ runner.os }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**') }}
+      - name: Restore Metal kernel check stamps from the github_actions_cache
+        id: metal-kernel-check-cache
+        if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: metal-kernel-check
+          path: target/metal-kernel-check
+          key: astronomical-v2-metal-kernel-check-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**', 'crates/foundation/metal-kernel-declarations/**', 'xtask/src/check_metal_kernels/**', '**/metal/**', '**/metal_common/**') }}
+          restore-keys: |
+            astronomical-v2-metal-kernel-check-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**') }}-
       - name: Compile every Metal kernel offline
         if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
         run: |
           xtask bootstrap-native-dependencies
           xtask provision-bindgen-headers
-          xtask check-metal-kernels --fresh
+          xtask check-metal-kernels
         timeout-minutes: 15
       - name: Run the shared test-fixture unit tests
         if: ${{ needs.detect-changes.outputs.test_fixture_tests_required == 'true' }}
@@ -1508,6 +1519,15 @@ jobs:
           owner: neural-engine-sccache
           path: ~/Library/Caches/Astronomical/neural-engine-sccache
           key: astronomical-v2-neural-engine-sccache-${{ runner.os }}-${{ runner.arch }}-with-standalone-builds-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}
+      - name: Save Metal kernel check stamps to the github_actions_cache
+        id: metal-kernel-check-cache-save
+        if: ${{ !cancelled() && needs.detect-changes.outputs.metal_kernel_check_required == 'true' && github.ref_name == github.event.repository.default_branch && steps.metal-kernel-check-cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: save
+          owner: metal-kernel-check
+          path: target/metal-kernel-check
+          key: astronomical-v2-metal-kernel-check-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**', 'crates/foundation/metal-kernel-declarations/**', 'xtask/src/check_metal_kernels/**', '**/metal/**', '**/metal_common/**') }}
       - name: Print sccache statistics
         if: always()
         run: sccache --show-stats

@@ -243,6 +243,12 @@ fn github_actions_cache_owners_are_disjoint_composite_users() {
         &["~/Library/Caches/Astronomical/neural-engine-sccache"],
         &mut restored_paths,
     );
+    assert_composite_github_actions_cache_owner(
+        &neural_engine_steps,
+        "metal-kernel-check-cache",
+        &["target/metal-kernel-check"],
+        &mut restored_paths,
+    );
     let mut deduplicated_paths = restored_paths.clone();
     deduplicated_paths.sort();
     deduplicated_paths.dedup();

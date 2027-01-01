@@ -26,11 +26,56 @@ const MATH_MODE_FLAG: &str = "-fmetal-math-mode=safe";
 /// rules or optimization flags change.
 const AIR_SPILL_CHECK_POLICY_VERSION: &str = "air-o2-alloca-spill-v1";
 
+/// Resolved path and version signature of Apple's offline Metal compiler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetalCompilerToolchain {
+    pub(crate) compiler_path: PathBuf,
+    pub(crate) version_signature: String,
+}
+
+/// Resolves the Metal compiler binary and version once through `xcrun`,
+/// failing closed with `toolchain_hint` if the toolchain is missing.
+pub(crate) fn resolve_metal_compiler(
+    toolchain_hint: &str,
+) -> Result<MetalCompilerToolchain, String> {
+    let find_run = Command::new("xcrun")
+        .args(["-sdk", "macosx", "--find", "metal"])
+        .output()
+        .map_err(|_| toolchain_hint.to_owned())?;
+    if !find_run.status.success() {
+        return Err(toolchain_hint.to_owned());
+    }
+    let resolved_path_text = String::from_utf8_lossy(&find_run.stdout).trim().to_owned();
+    if resolved_path_text.is_empty() {
+        return Err(toolchain_hint.to_owned());
+    }
+    let compiler_path = PathBuf::from(resolved_path_text);
+    let version_run = Command::new(&compiler_path)
+        .arg("--version")
+        .output()
+        .map_err(|_| toolchain_hint.to_owned())?;
+    if !version_run.status.success() {
+        return Err(toolchain_hint.to_owned());
+    }
+    let version_signature = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&version_run.stdout).trim(),
+        String::from_utf8_lossy(&version_run.stderr).trim()
+    )
+    .trim()
+    .to_owned();
+    Ok(MetalCompilerToolchain {
+        compiler_path,
+        version_signature,
+    })
+}
+
 /// Where the compiler is and what it compiles against.
 pub(crate) struct OfflineCompiler {
     pub(crate) mlx_source_directory: PathBuf,
     pub(crate) compiled_source_store: PathBuf,
     pub(crate) scratch_directory: PathBuf,
+    pub(crate) metal_toolchain: MetalCompilerToolchain,
 }
 
 /// One job that did not compile, with the compiler's words.
@@ -45,22 +90,26 @@ impl OfflineCompiler {
         repository_root: &Path,
         mlx_source_directory: PathBuf,
         scratch_directory: PathBuf,
+        metal_toolchain: MetalCompilerToolchain,
     ) -> Self {
         Self {
             mlx_source_directory,
             compiled_source_store: repository_root.join(COMPILED_SOURCE_STORE),
             scratch_directory,
+            metal_toolchain,
         }
     }
 
-    /// The digest a job's compile is remembered by: the source, the language
-    /// and the flags, so a flag change compiles everything again.
+    /// The digest a job's compile is remembered by: the source, language,
+    /// compiler version, and flags, so any flag or toolchain change compiles
+    /// everything again.
     fn job_digest(&self, compile_job: &CompileJob) -> String {
         let mut hasher = Sha256::new();
         hasher.update(compile_job.full_source.as_bytes());
         hasher.update(compile_job.language_version.as_bytes());
         hasher.update(MATH_MODE_FLAG.as_bytes());
         hasher.update(AIR_SPILL_CHECK_POLICY_VERSION.as_bytes());
+        hasher.update(self.metal_toolchain.version_signature.as_bytes());
         hasher.update(array_alloca_budget_for_job(&compile_job.description).to_le_bytes());
         hasher.update(self.mlx_source_directory.to_string_lossy().as_bytes());
         lowercase_hex::encode_lowercase_hex(&hasher.finalize())
@@ -157,8 +206,8 @@ impl OfflineCompiler {
         // Emit optimized textual AIR LLVM IR (-S -O2) in the same single
         // compiler pass so syntax/type validation and static thread-memory
         // alloca spill checks share one invocation per kernel instantiation.
-        let compiler_run = Command::new("xcrun")
-            .args(["-sdk", "macosx", "metal", "-S", "-O2", "-w", MATH_MODE_FLAG])
+        let compiler_run = Command::new(&self.metal_toolchain.compiler_path)
+            .args(["-S", "-O2", "-w", MATH_MODE_FLAG])
             .arg(format!("-std={}", compile_job.language_version))
             .arg("-I")
             .arg(&self.mlx_source_directory)
@@ -167,7 +216,12 @@ impl OfflineCompiler {
             .arg("-o")
             .arg(&air_ir_file)
             .output()
-            .map_err(|launch_error| failure(format!("xcrun could not start: {launch_error}")))?;
+            .map_err(|launch_error| {
+                failure(format!(
+                    "{} could not start: {launch_error}",
+                    self.metal_toolchain.compiler_path.display()
+                ))
+            })?;
         if !compiler_run.status.success() {
             let _ = std::fs::remove_file(&air_ir_file);
             return Err(self.keep_failed_source(
