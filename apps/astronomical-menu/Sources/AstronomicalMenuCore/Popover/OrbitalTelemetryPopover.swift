@@ -32,6 +32,7 @@ struct OrbitalTelemetryPopover: View {
   @Environment(\.colorScheme) private var colorScheme
   @ObservedObject var telemetryStore: TelemetryStore
   @ObservedObject var updateNoticeStore: UpdateNoticeStore
+  @ObservedObject var viewportBudget: PopoverViewportBudget
   let applicationIdentity: ApplicationIdentity
   let openObservatory: () -> Void
   let openDownloadModels: () -> Void
@@ -52,13 +53,83 @@ struct OrbitalTelemetryPopover: View {
   let showSettings: () -> Void
   let quitApplication: () -> Void
 
-  // The popover is one vertical stack. Each section below is a view builder
-  // rather than a nested container, so the stack still spaces every row
-  // individually and the layout is the same as one long body.
+  @State private var measuredPinnedHeaderHeight: CGFloat = 0
+  @State private var measuredScrollableBodyHeight: CGFloat = 0
+  @State private var measuredPinnedFooterHeight: CGFloat = 0
+
+  // The header and footer stay pinned while the telemetry body scrolls inside
+  // the remaining display height budget (#3789), so expanded technical details
+  // can never push the footer's ⋯ menu (and its "Show technical details"
+  // toggle) off the bottom of a shorter display. Hairline dividers use opacity
+  // overlays instead of conditional layout views so flipping `isScrollable`
+  // near the height threshold can never oscillate.
   var body: some View {
     let statusDocument = telemetryStore.statusDocument
-    VStack(alignment: .leading, spacing: 10) {
+    let bodyAllocation = popoverScrollableBodyAllocation(
+      naturalBodyHeight: measuredScrollableBodyHeight,
+      pinnedHeaderHeight: measuredPinnedHeaderHeight,
+      pinnedFooterHeight: measuredPinnedFooterHeight,
+      maximumPopoverHeight: viewportBudget.maximumHeight
+    )
+
+    VStack(alignment: .leading, spacing: 0) {
       PopoverModelHeader(applicationIdentity: applicationIdentity, statusDocument: statusDocument)
+        .padding(.horizontal, PopoverLayout.edgePadding)
+        .padding(.top, PopoverLayout.edgePadding)
+        .padding(.bottom, 6)
+        .overlay(alignment: .bottom) {
+          Divider().opacity(bodyAllocation.isScrollable ? 1 : 0)
+        }
+        .background(PopoverHeightReporter<PopoverPinnedHeaderHeightKey>())
+
+      ScrollView(.vertical) {
+        scrollableTelemetryBody(statusDocument)
+          .padding(.horizontal, PopoverLayout.edgePadding)
+          .padding(.top, 4)
+          .padding(.bottom, 6)
+          .frame(width: PopoverLayout.width, alignment: .leading)
+          .background(PopoverHeightReporter<PopoverScrollableBodyHeightKey>())
+      }
+      .scrollIndicators(bodyAllocation.isScrollable ? .visible : .hidden)
+      .scrollBounceBehavior(.basedOnSize)
+      .frame(height: bodyAllocation.resolvedHeight, alignment: .top)
+      .frame(maxHeight: bodyAllocation.maximumHeight)
+
+      VStack(alignment: .leading, spacing: 10) {
+        footer(statusDocument)
+      }
+      .padding(.horizontal, PopoverLayout.edgePadding)
+      .padding(.top, 4)
+      .padding(.bottom, PopoverLayout.edgePadding)
+      .overlay(alignment: .top) {
+        Divider().opacity(bodyAllocation.isScrollable ? 1 : 0)
+      }
+      .background(PopoverHeightReporter<PopoverPinnedFooterHeightKey>())
+    }
+    .font(PopoverTypography.body)
+    .frame(width: PopoverLayout.width)
+    .frame(maxHeight: viewportBudget.maximumHeight)
+    .background(orbitalTelemetryBackgroundColor(colorScheme: colorScheme))
+    .onPreferenceChange(PopoverPinnedHeaderHeightKey.self) { updatedHeight in
+      if abs(updatedHeight - measuredPinnedHeaderHeight) > 0.5 {
+        measuredPinnedHeaderHeight = updatedHeight
+      }
+    }
+    .onPreferenceChange(PopoverScrollableBodyHeightKey.self) { updatedHeight in
+      if abs(updatedHeight - measuredScrollableBodyHeight) > 0.5 {
+        measuredScrollableBodyHeight = updatedHeight
+      }
+    }
+    .onPreferenceChange(PopoverPinnedFooterHeightKey.self) { updatedHeight in
+      if abs(updatedHeight - measuredPinnedFooterHeight) > 0.5 {
+        measuredPinnedFooterHeight = updatedHeight
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func scrollableTelemetryBody(_ statusDocument: DaemonStatusDocument) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
       HStack(alignment: .top, spacing: 16) {
         summaryMetric("Size on disk", statusDocument.modelDiskSizeTitle)
         residencySummary(statusDocument)
@@ -85,12 +156,7 @@ struct OrbitalTelemetryPopover: View {
         Divider()
         buildIdentityRows(statusDocument)
       }
-      footer(statusDocument)
     }
-    .font(PopoverTypography.body)
-    .padding(PopoverLayout.edgePadding).frame(width: PopoverLayout.width).background(
-      orbitalTelemetryBackgroundColor(colorScheme: colorScheme)
-    )
   }
 
   @ViewBuilder
