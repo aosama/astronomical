@@ -243,9 +243,7 @@ pub(super) fn load_named_dense_model(
     )
     .expect("the dense model binds");
     // The programs are built from kept layers only, as serving builds them.
-    model
-        .materialize_and_keep_every_dense_layer()
-        .expect("the dense weights materialize and every layer is kept");
+    crate::common::materialize_bound_weights(&model);
     (model, prompt_token_ids)
 }
 

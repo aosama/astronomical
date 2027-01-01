@@ -57,9 +57,7 @@ pub(super) fn load_materialized_qwen3_5_text_model(
         crate::common::standard_qwen3_5_model_chunking_configuration(),
     )
     .unwrap_or_else(|error| panic!("the {model_label} model should load on the engine: {error}"));
-    streaming_model
-        .materialize_target_weights()
-        .expect("the model weights should materialize");
+    crate::common::materialize_bound_weights(&streaming_model);
     (streaming_model, qwen3_5_config)
 }
 

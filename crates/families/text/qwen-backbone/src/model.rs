@@ -52,19 +52,7 @@ use forward_pass::lane_mixing_decoder_layer;
 pub use forward_pass::layer_submission;
 pub use forward_pass::streaming_model;
 #[cfg(feature = "direct-mlx")]
-use layer_loading::dense_layer_counts;
-#[cfg(feature = "direct-mlx")]
-pub use layer_loading::dense_layer_reads;
-#[cfg(feature = "direct-mlx")]
-use layer_loading::dense_layer_register_order;
-#[cfg(feature = "direct-mlx")]
-pub use layer_loading::dense_layer_streamer;
-#[cfg(feature = "direct-mlx")]
-use layer_loading::dense_streaming_loading;
-#[cfg(feature = "direct-mlx")]
 use layer_loading::streaming_expert_runtime_loading;
-#[cfg(feature = "direct-mlx")]
-pub use memory::dense_layer_mlx_working_buffer_probe;
 #[cfg(feature = "direct-mlx")]
 pub use memory::expert_layer_mlx_working_buffer_probe;
 #[cfg(feature = "direct-mlx")]

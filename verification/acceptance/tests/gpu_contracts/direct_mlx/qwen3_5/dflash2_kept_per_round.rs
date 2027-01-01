@@ -309,14 +309,16 @@ pub(crate) fn load_pair_within_active_memory(active_memory_limit_bytes: usize) -
     )
     .expect("the target loads");
     target
-        .materialize_and_keep_every_dense_layer()
-        .expect("the target weights materialize and every layer is kept");
+        .materialize_target_weights_with(
+            model_serving::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+        )
+        .expect("the target weights materialize");
     configure_sparse_target_for_journey(&mut target, active_memory_limit_bytes);
     // A drafting engine converts its kept projections into register order
     // once this GPU's probe proves the kernel; every row count then uses it.
     let converted_projection_count = target
-        .convert_projections_to_register_order(&mut attribution)
-        .expect("the projections convert");
+        .convert_output_head_to_register_order_if_supported(&mut attribution)
+        .expect("the output head converts");
     let register_order_enabled = converted_projection_count.is_some();
     let converted_projection_count = converted_projection_count.unwrap_or(0);
     eprintln!("[dflash2] register-ordered projections: {converted_projection_count}");

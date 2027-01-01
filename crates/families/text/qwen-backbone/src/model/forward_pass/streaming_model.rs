@@ -26,11 +26,8 @@ use text_generation::AstroSsdPromptCacheBoundaryCheckpointCollector;
 #[derive(Debug)]
 pub struct Qwen3_5TextModel {
     pub base: Qwen3_5ModelBase,
-    /// Sparse models own a pager; dense models have no sparse-expert weights.
+    /// Sparse models own a pager; dense models live in `qwen35-dense`.
     pub expert_pager: Option<Qwen3_5ExpertPager>,
-    /// A dense model's decoder layers, kept or read from the SSD per forward
-    /// (issue #1985); `None` for a sparse model.
-    pub dense_layer_streamer: Option<crate::model::dense_layer_streamer::Qwen3_5DenseLayerStreamer>,
     /// Individual routed experts retained within the paged-mode RAM ceiling.
     pub astro_expert_cache: Option<RefCell<AstroExpertCache>>,
     /// Reads a reply token's missing experts from storage straight into the
@@ -118,7 +115,7 @@ impl text_generation::model::memory_breakdown::TextModelMemoryOwnership for Qwen
     fn held_model_core_payload_bytes(&self) -> u64 {
         // Named explicitly: method syntax would fall through to the base's
         // count, which includes the streamed layers, if this were renamed.
-        Qwen3_5TextModel::resident_model_payload_byte_count(self)
+        self.base.resident_model_payload_byte_count()
     }
 
     fn governed_memory_reserve_snapshot(&self) -> Option<crate::memory::MemoryReserveSnapshot> {
@@ -145,7 +142,7 @@ impl text_generation::model::text_model::TextModel for Qwen3_5TextModel {
     }
 
     fn resident_model_payload_byte_count(&self) -> u64 {
-        Qwen3_5TextModel::resident_model_payload_byte_count(self)
+        self.base.resident_model_payload_byte_count()
     }
 
     crate::qwen3_5_core::model::shared_model_methods::qwen3_5_shared_text_model_forwarding!(

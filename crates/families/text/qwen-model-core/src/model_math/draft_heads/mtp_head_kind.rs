@@ -9,7 +9,6 @@
 //! a full-attention layer with routed experts. An enum keeps every place
 //! that must tell them apart an exhaustive match.
 
-use crate::dense::mtp_head_weights::DenseMtpHeadWeights;
 use crate::model_math::flash_next_attachments::FlashNextMtpHeadAttachment;
 use crate::model_math::moe_mtp_head_weights::MoeMtpHeadWeights;
 
@@ -17,8 +16,6 @@ use crate::model_math::moe_mtp_head_weights::MoeMtpHeadWeights;
 pub enum MtpHead {
     /// Shipped inside a Flash-Next checkpoint as its `mtp.*` tensors.
     FlashNext(Box<dyn FlashNextMtpHeadAttachment>),
-    /// Shipped beside a dense Qwen 3.5 pack in its `mtp/` folder.
-    DenseQwen3_5(Box<DenseMtpHeadWeights>),
     /// Fused into a Qwen 3.5 mixture-of-experts checkpoint as its
     /// `language_model.mtp.*` tensors.
     Qwen35Moe(Box<MoeMtpHeadWeights>),
@@ -105,7 +102,6 @@ impl MtpHead {
     pub fn payload_byte_count(&self) -> u64 {
         match self {
             Self::FlashNext(head) => head.payload_byte_count(),
-            Self::DenseQwen3_5(head) => head.payload_byte_count,
             Self::Qwen35Moe(head) => head.payload_byte_count,
         }
     }
@@ -115,7 +111,6 @@ impl MtpHead {
     pub const fn kind(&self) -> MtpHeadKind {
         match self {
             Self::FlashNext(_) => MtpHeadKind::FlashNext,
-            Self::DenseQwen3_5(_) => MtpHeadKind::DenseQwen3_5,
             Self::Qwen35Moe(_) => MtpHeadKind::Qwen35Moe,
         }
     }

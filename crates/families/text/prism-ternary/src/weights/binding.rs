@@ -11,15 +11,11 @@ use mlx_bridge::{MlxArray, MlxDtype};
 use model_primitives::PerformanceAttribution;
 use qwen_format::artifacts::Qwen3_5ShardIndex;
 use qwen_format::configuration::Qwen3_5Config;
-use qwen_format::decoder::astro_decoder_state_cache_dtype_flow::{
-    AffineDtypeContract, DenseMlpDtypeFlow, FullAttentionDtypeFlow, LinearAttentionDtypeFlow,
-    dense_mlp_output_dtype, embedding_output_dtype, full_attention_dtypes, linear_attention_dtypes,
-    promote_floating_dtypes,
-};
-use qwen_format::decoder::qwen3_5_astro_decoder_state_cache_layout;
+use qwen_format::decoder::hybrid_layout_derivation::{self as layout, AffineDtypeContract};
 use qwen_format::vision::{Qwen3_5VisionModel, VisionTensorLocation};
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 use text_generation::execution_error::TextExecutionError;
+use text_generation::layers::hybrid_weights::fuse_all_hybrid_layers;
 
 use super::folded_rotations::PrismFoldedRotations;
 use super::fusion::{FusedProjectionCounts, fuse_decoder_layer_shared_projections};
@@ -93,12 +89,21 @@ pub fn bind_prism_artifact(
         &config,
     )?);
     folded_rotations.apply_to_model(runtime, &mut weights)?;
-    let mut fused_projection_counts = FusedProjectionCounts::default();
-    for layer in &mut weights.decoder_layer_weights {
-        fused_projection_counts.add_assign(fuse_decoder_layer_shared_projections(runtime, layer)?);
-    }
-    let astro_decoder_state_cache_layout =
-        derive_decoder_state_layout(&config, &weights, kv_growth_tokens)?;
+    let fused_projection_counts = fuse_all_hybrid_layers(
+        runtime,
+        &mut weights.decoder_layer_weights,
+        fuse_decoder_layer_shared_projections,
+    )?;
+    let astro_decoder_state_cache_layout = layout::derive_hybrid_decoder_state_layout_from_layers(
+        &config,
+        &weights.embedding_weights,
+        &weights.decoder_layer_weights,
+        kv_growth_tokens,
+        prism_layer_dtype_inputs,
+    )
+    .map_err(
+        |description| TextExecutionError::InvalidAstroDecoderStateCacheLayout { description },
+    )?;
     Ok(BoundPrismArtifact {
         config,
         weights,
@@ -411,80 +416,44 @@ fn vision_tensor_locations(
         .collect()
 }
 
-fn derive_decoder_state_layout(
-    config: &Qwen3_5Config,
-    weights: &PrismModelWeights,
-    kv_growth_tokens: usize,
-) -> Result<AstroDecoderStateCacheLayout, TextExecutionError> {
-    let mut activation_dtype =
-        embedding_output_dtype(&affine_contract(&weights.embedding_weights))?;
-    let mut layer_dtypes = Vec::with_capacity(weights.decoder_layer_weights.len());
-    for layer in &weights.decoder_layer_weights {
-        let norm_input =
-            promote_floating_dtypes(activation_dtype, layer.input_normalization_weight.dtype())?;
-        let (cache_dtypes, attn_out) = match &layer.attention_weights {
-            PrismAttentionWeights::Linear(linear) => {
-                linear_attention_dtypes(&LinearAttentionDtypeFlow {
-                    normalized_input_dtype: norm_input,
-                    invariant_scale_dtype: MlxDtype::Float16,
-                    input_queries_keys_values_projection: proj_contract(&linear.qkv_projection),
-                    convolution_weight_dtype: linear.convolution_weight.dtype(),
-                    normalization_weight_dtype: linear.normalization_weight.dtype(),
-                    output_gate_projection: proj_contract(&linear.output_gate_projection),
-                    output_projection: proj_contract(&linear.output_projection),
-                })?
-            }
-            PrismAttentionWeights::Full(full) => full_attention_dtypes(&FullAttentionDtypeFlow {
-                normalized_input_dtype: norm_input,
-                query_projection: proj_contract(&full.query_projection),
-                query_normalization_weight_dtype: full.query_normalization_weight.dtype(),
-                key_projection: proj_contract(&full.key_projection),
-                key_normalization_weight_dtype: full.key_normalization_weight.dtype(),
-                value_projection: proj_contract(&full.value_projection),
-                output_projection: proj_contract(&full.output_projection),
-            })?,
-        };
-        let residual = promote_floating_dtypes(activation_dtype, attn_out)?;
-        let norm_attn =
-            promote_floating_dtypes(residual, layer.post_attention_normalization_weight.dtype())?;
-        let mlp_out = dense_mlp_output_dtype(&DenseMlpDtypeFlow {
-            normalized_attention_dtype: norm_attn,
-            gate_projection: proj_contract(&layer.mlp_weights.gate_projection),
-            up_projection: proj_contract(&layer.mlp_weights.up_projection),
-            down_projection: proj_contract(&layer.mlp_weights.down_projection),
-        })?;
-        activation_dtype = promote_floating_dtypes(residual, mlp_out)?;
-        layer_dtypes.push(cache_dtypes);
+fn prism_layer_dtype_inputs(layer: &PrismDecoderLayerWeights) -> layout::HybridLayerDtypeInputs {
+    let input_norm = layer.input_normalization_weight.dtype();
+    let post_norm = layer.post_attention_normalization_weight.dtype();
+    let mlp = (
+        proj_contract(&layer.mlp_weights.gate_projection),
+        proj_contract(&layer.mlp_weights.up_projection),
+        proj_contract(&layer.mlp_weights.down_projection),
+    );
+    match &layer.attention_weights {
+        PrismAttentionWeights::Linear(linear) => layout::hybrid_linear_layer_dtype_inputs(
+            input_norm,
+            post_norm,
+            MlxDtype::Float16,
+            (
+                proj_contract(&linear.qkv_projection),
+                linear.convolution_weight.dtype(),
+                linear.normalization_weight.dtype(),
+                proj_contract(&linear.output_gate_projection),
+                proj_contract(&linear.output_projection),
+            ),
+            mlp,
+        ),
+        PrismAttentionWeights::Full(full) => layout::hybrid_full_layer_dtype_inputs(
+            input_norm,
+            post_norm,
+            (
+                proj_contract(&full.query_projection),
+                full.query_normalization_weight.dtype(),
+                proj_contract(&full.key_projection),
+                full.key_normalization_weight.dtype(),
+                proj_contract(&full.value_projection),
+                proj_contract(&full.output_projection),
+            ),
+            mlp,
+        ),
     }
-    qwen3_5_astro_decoder_state_cache_layout(config, kv_growth_tokens, &layer_dtypes).map_err(
-        |err| TextExecutionError::InvalidAstroDecoderStateCacheLayout {
-            description: err.to_string(),
-        },
-    )
 }
 
 fn proj_contract(proj: &PrismProjection) -> AffineDtypeContract {
-    match proj.stored_affine_weights() {
-        Some(weights) => affine_contract(weights),
-        None => AffineDtypeContract::Quantized {
-            scales: MlxDtype::Float16,
-            biases: MlxDtype::Float16,
-        },
-    }
-}
-
-fn affine_contract(weights: &PrismAffineWeights) -> AffineDtypeContract {
-    match weights {
-        PrismAffineWeights::Quantized {
-            quantization_scales,
-            quantization_biases,
-            ..
-        } => AffineDtypeContract::Quantized {
-            scales: quantization_scales.dtype(),
-            biases: quantization_biases.dtype(),
-        },
-        PrismAffineWeights::Unquantized { weight } => AffineDtypeContract::Native {
-            weight: weight.dtype(),
-        },
-    }
+    layout::projection_affine_dtype_contract(proj.stored_affine_weights(), MlxDtype::Float16)
 }

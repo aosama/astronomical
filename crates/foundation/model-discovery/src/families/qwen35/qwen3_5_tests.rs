@@ -113,9 +113,13 @@ fn should_discover_qwen4_moe_directory_with_formal_reasoning_efforts() {
     .expect("shard should write");
 
     let discovered_model =
-        crate::families::qwen35::discover_qwen3_5_model(&temporary_directory, "Qwen4-35B-A3B")
+        crate::families::qwen35::discover_qwen3_5_moe_model(&temporary_directory, "Qwen4-35B-A3B")
             .expect("qwen4_moe folder should discover");
     let _ = std::fs::remove_dir_all(&temporary_directory);
+    assert_eq!(
+        discovered_model.model_family,
+        crate::families::qwen35::QWEN3_5_MOE_MODEL_FAMILY
+    );
 
     let crate::ModelCapabilities::Chat(chat_capabilities) = discovered_model.capabilities else {
         panic!("qwen4_moe must discover as a chat model");

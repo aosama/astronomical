@@ -2,7 +2,7 @@
 //! whether they may run at all, and writes the compile input for each.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ipc_protocol::{NeuralEnginePrefillStatus, WorkerChunkingConfiguration};
 use memory_policy::neural_engine_admission::{
@@ -11,8 +11,6 @@ use memory_policy::neural_engine_admission::{
 use neural_engine::core_ml::CoreMlProgram;
 use neural_engine::core_ml::compute_device_report::report_compute_devices;
 use neural_engine::documents::contraction_split::contraction_part_width;
-use neural_engine::documents::mlp::{MlpFp16Weights, encode_ml_program_mlp};
-use neural_engine::documents::package_layout::write_ml_package;
 use neural_engine::program_shape::ProgramShape;
 
 use crate::model_math::dense_projection::Qwen3_5DenseProjection;
@@ -20,9 +18,7 @@ use mlx_bridge::MlxDtype;
 use runtime_integration::MlxRuntime;
 
 use super::{NeuralEngineMlpPrefill, neural_engine_tokens_for_chunk};
-use crate::dense::mlp::Qwen3_5DenseMlpWeights;
 use crate::model::base::Qwen3_5ModelBase;
-use crate::model_math::decoder_layer_weights::Qwen3_5DecoderFeedForwardWeights;
 use crate::neural_engine::astro_neural_engine_program_cache::{
     AstroNeuralEngineProgramSetCache, kept_program_path,
 };
@@ -75,9 +71,11 @@ pub fn unavailable(reason: &str) -> NeuralEnginePrefillStatus {
 /// The MLP programs a model will get, once it has been decided they may run.
 pub struct MlpProgramPlan {
     shape: ProgramShape,
+    #[allow(dead_code)]
     intermediate_channels: usize,
     chunk_token_count: u32,
     neural_engine_token_count: u32,
+    #[allow(dead_code)]
     contraction_part_width: usize,
     weight_bytes_per_program: u64,
     surface_bytes_per_program: u64,
@@ -295,24 +293,9 @@ impl MlpProgramPlan {
         )
     }
 
-    /// One layer's compile input, read from the model as fp16.
-    pub fn write_package(&self, request: &LayerPackageRequest<'_>) -> PackageWritten {
-        let written_package = request.write_from_layer(WEIGHT_READ_FAILURE, &mut |layer_weights| {
-            let Qwen3_5DecoderFeedForwardWeights::Dense(dense_mlp_weights) =
-                &layer_weights.mlp_weights
-            else {
-                return None;
-            };
-            let program_source = MlpProgramSource {
-                runtime: request.host.model_base().runtime(),
-                dense_mlp_weights,
-                shape: self.shape,
-                intermediate_channels: self.intermediate_channels,
-                contraction_part_width: self.contraction_part_width,
-            };
-            Some(program_source.write_package(request.package_directory))
-        });
-        written_package.map_err(|_| WEIGHT_READ_FAILURE)
+    /// Dense MLP programs moved to the isolated `qwen35-dense` crate.
+    pub fn write_package(&self, _request: &LayerPackageRequest<'_>) -> PackageWritten {
+        Err(WEIGHT_READ_FAILURE)
     }
 
     /// Puts the finished programs in the model's path, which takes effect at the next
@@ -452,59 +435,6 @@ pub fn weight_rows_as_fp16_bits(
         .get(start..end)
         .map(<[u16]>::to_vec)
         .ok_or("fused projection weight did not cover the requested row slice")
-}
-
-/// One decoder layer's whole MLP, read from the model as fp16 when it is compiled.
-struct MlpProgramSource<'model> {
-    runtime: &'model MlxRuntime,
-    dense_mlp_weights: &'model Qwen3_5DenseMlpWeights,
-    shape: ProgramShape,
-    intermediate_channels: usize,
-    contraction_part_width: usize,
-}
-
-impl MlpProgramSource<'_> {
-    /// `(gate then up, down)`, the two blocks the encoder takes.
-    fn fp16_weights(&self) -> Result<(Vec<u16>, Vec<u16>), &'static str> {
-        let gate_and_up = if let Some(fused) = &self.dense_mlp_weights.fused_gate_up_projection {
-            weight_rows_as_fp16_bits(
-                self.runtime,
-                &fused.combined,
-                0,
-                (fused.gate_width + fused.up_width) as usize,
-                self.shape.input_channels(),
-            )?
-        } else {
-            let mut separate =
-                weight_as_fp16_bits(self.runtime, &self.dense_mlp_weights.gate_projection)?;
-            separate.extend(weight_as_fp16_bits(
-                self.runtime,
-                &self.dense_mlp_weights.up_projection,
-            )?);
-            separate
-        };
-        let down = weight_as_fp16_bits(self.runtime, &self.dense_mlp_weights.down_projection)?;
-        Ok((gate_and_up, down))
-    }
-
-    fn write_package(&self, package_directory: &Path) -> Result<PathBuf, &'static str> {
-        let (gate_and_up, down) = self.fp16_weights()?;
-        let Ok(package_contents) = encode_ml_program_mlp(
-            self.shape,
-            self.intermediate_channels,
-            MlpFp16Weights {
-                gate_and_up: &gate_and_up,
-                down: &down,
-            },
-            self.contraction_part_width,
-        ) else {
-            return Err("the model's MLP weights do not fit a Neural Engine program");
-        };
-        match write_ml_package(package_directory, &package_contents) {
-            Ok(package_path) => Ok(package_path),
-            Err(_) => Err("could not write the MLP program package"),
-        }
-    }
 }
 
 /// Plans one Neural Engine program per requested decoder layer.

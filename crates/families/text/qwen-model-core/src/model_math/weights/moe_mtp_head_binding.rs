@@ -19,7 +19,7 @@ use crate::configuration::Qwen3_5Config;
 use crate::model_math::feed_forward_weights::bind_qwen3_5_moe_feed_forward_weights;
 use crate::model_math::moe_mtp_head_weights::MoeMtpHeadWeights;
 
-use super::dense_mtp_head_binding::refuse_unexpected_head_tensors;
+use super::mtp_head_binding_steps::refuse_unexpected_head_tensors;
 use super::mtp_head_binding_steps::{
     IndexedHeadTensors, bind_indexed_head_tensors, refuse_unassigned_head_tensors,
     take_mtp_head_experts, take_mtp_head_layer_weights,

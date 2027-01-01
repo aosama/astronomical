@@ -11,6 +11,8 @@ pub mod dispatch_plan;
 #[cfg(feature = "direct-mlx")]
 pub mod prepared_input_cache;
 #[cfg(feature = "direct-mlx")]
+pub mod projection_helpers;
+#[cfg(feature = "direct-mlx")]
 pub mod register_order_restoration;
 #[cfg(feature = "direct-mlx")]
 pub mod register_ordered_matmul;
@@ -28,6 +30,11 @@ mod register_ordered_plan_tests;
 pub use dispatch_plan::{ROW_BATCHED_MATMUL_MAXIMUM_ROWS, RowBatchedDispatchRefusal};
 #[cfg(feature = "direct-mlx")]
 pub use prepared_input_cache::PlainRegisterOrderedInputCache;
+#[cfg(feature = "direct-mlx")]
+pub use projection_helpers::{
+    dequantize_register_ordered_rows, try_convert_owned_affine_to_register_order,
+    try_convert_quantized_to_register_order,
+};
 #[cfg(feature = "direct-mlx")]
 pub use register_order_restoration::RestoredMlxRows;
 #[cfg(feature = "direct-mlx")]

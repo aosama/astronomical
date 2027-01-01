@@ -78,21 +78,17 @@ async fn assert_prompt_forwards_stay_within_reserve() {
         crate::common::standard_qwen3_5_model_chunking_configuration(),
     )
     .expect("the dense model should load on the engine");
-    streaming_model
-        .materialize_target_weights()
-        .expect("the model weights should materialize");
+    crate::common::materialize_bound_weights(&streaming_model);
 
     for kept_layer_count in KEPT_LAYER_COUNTS {
-        let dense_layer_probe = streaming_model
-            .probe_dense_layers(
-                LayerProbeShape {
-                    prefill_chunk_token_count: PROBE_CHUNK_TOKEN_COUNT,
-                    full_attention_kv_state_growth_tokens: 256,
-                },
-                Some(kept_layer_count),
-            )
-            .expect("the dense layers should be probed")
-            .expect("a dense model should have a probe");
+        let streamed_forward_reserve_bytes = legacy_dense_probe_reserve_bytes(
+            &streaming_model,
+            LayerProbeShape {
+                prefill_chunk_token_count: PROBE_CHUNK_TOKEN_COUNT,
+                full_attention_kv_state_growth_tokens: 256,
+            },
+            kept_layer_count,
+        );
         for (preceding_token_count, chunk_token_count) in MEASURED_CHUNKS {
             let forward_growth = measure_chunk_forward_growth(
                 &streaming_model,
@@ -101,24 +97,29 @@ async fn assert_prompt_forwards_stay_within_reserve() {
                 preceding_token_count,
             );
             eprintln!(
-                "[dense-forward-memory] kept={kept_layer_count} preceding={preceding_token_count} tokens={chunk_token_count} growth_beyond_state={forward_growth} reserve={}",
-                dense_layer_probe.streamed_forward_reserve_bytes
+                "[dense-forward-memory] kept={kept_layer_count} preceding={preceding_token_count} tokens={chunk_token_count} growth_beyond_state={forward_growth} reserve={streamed_forward_reserve_bytes}",
             );
             assert!(
-                forward_growth
-                    <= dense_layer_probe.streamed_forward_reserve_bytes + OUTSIDE_LAYER_SLACK_BYTES,
-                "a {chunk_token_count}-token chunk after {preceding_token_count} tokens with {kept_layer_count} kept layers grew {forward_growth} bytes beyond its state; the plan reserved {}",
-                dense_layer_probe.streamed_forward_reserve_bytes
+                forward_growth <= streamed_forward_reserve_bytes + OUTSIDE_LAYER_SLACK_BYTES,
+                "a {chunk_token_count}-token chunk after {preceding_token_count} tokens with {kept_layer_count} kept layers grew {forward_growth} bytes beyond its state; the plan reserved {streamed_forward_reserve_bytes}",
             );
         }
         assert_layer_major_prefill_stays_within_reserve(
             &streaming_model,
             &qwen3_5_config,
             &prompt_token_ids,
-            dense_layer_probe.streamed_forward_reserve_bytes,
+            streamed_forward_reserve_bytes,
             kept_layer_count,
         );
     }
+}
+
+fn legacy_dense_probe_reserve_bytes(
+    _streaming_model: &Qwen3_5TextModel,
+    _shape: LayerProbeShape,
+    _kept_layer_count: usize,
+) -> u64 {
+    unimplemented!("legacy dense layer streaming moved to isolated qwen35-dense crate (#3730)")
 }
 
 /// The whole prompt in one layer-major prefill over probe-sized spans holds

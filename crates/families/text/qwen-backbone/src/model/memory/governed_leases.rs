@@ -5,6 +5,7 @@
 use ::astro_expert_cache::governance::GovernedMemory;
 pub(in crate::model) use ::astro_expert_cache::governance::layer_major_group_workspace_budget_bytes;
 use memory_policy::ledger::{LeaseId, LeasePurpose, MemoryGovernor};
+use text_generation::model::memory_breakdown::TextModelMemoryOwnership;
 
 use crate::model::Qwen3_5Model;
 
@@ -161,7 +162,7 @@ impl Qwen3_5Model {
         workspace_bytes: u64,
         always_flush_mlx_buffer_cache: bool,
     ) -> u64 {
-        let kept_weight_bytes_before_lease = self.reclaimable_retained_payload_bytes();
+        let kept_weight_bytes_before_lease = self.held_expert_payload_bytes();
         let capacity = {
             let mut memory_governor = self.governed_memory.governor.borrow_mut();
             let Some(memory_governor) = memory_governor.as_mut() else {
@@ -173,8 +174,8 @@ impl Qwen3_5Model {
             capacity
         };
         self.apply_kept_weight_capacity(capacity);
-        let released_bytes = kept_weight_bytes_before_lease
-            .saturating_sub(self.reclaimable_retained_payload_bytes());
+        let released_bytes =
+            kept_weight_bytes_before_lease.saturating_sub(self.held_expert_payload_bytes());
         if always_flush_mlx_buffer_cache || released_bytes > 0 {
             let _ = self
                 .runtime()

@@ -219,7 +219,9 @@ pub(super) fn load_model_from_fixture(
             .expect("synthetic model weights should materialize and seat");
     } else {
         model
-            .materialize_target_weights()
+            .materialize_target_weights_with(
+                model_serving::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+            )
             .expect("synthetic core weights should materialize");
     }
     model

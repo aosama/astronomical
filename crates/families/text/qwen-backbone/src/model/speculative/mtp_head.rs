@@ -213,11 +213,7 @@ impl Qwen3_5Model {
     #[must_use]
     pub fn supports_wide_context_copy_window(&self) -> bool {
         if self.optional_accelerators.draft_runtime.is_some() {
-            return if self.config.expert_count() == 0 {
-                self.dense_layer_streamer.is_none()
-            } else {
-                self.resident_model_with_drafting_fits_under_memory_ceiling()
-            };
+            return self.resident_model_with_drafting_fits_under_memory_ceiling();
         }
         match self.hosted_mtp_head_kind() {
             Some(MtpHeadKind::Qwen4Moe {
@@ -335,13 +331,7 @@ impl Qwen3_5Model {
     /// projections across both base decoder layers and kept dense streamer layers.
     #[must_use]
     pub fn total_fused_projection_padding_bytes(&self) -> u64 {
-        let kept_streamer_padding_bytes = self
-            .dense_layer_streamer
-            .as_ref()
-            .map_or(0, |streamer| streamer.total_fused_padding_bytes());
-        self.optional_accelerators
-            .fused_projection_padding_bytes
-            .saturating_add(kept_streamer_padding_bytes)
+        self.optional_accelerators.fused_projection_padding_bytes
     }
 
     /// Runs the head over `token_indices` (`[1, tokens]` int32), each paired
@@ -379,16 +369,6 @@ impl Qwen3_5Model {
                     performance_attribution,
                 )
             }
-            MtpHead::DenseQwen3_5(dense_head) => self.forward_qwen3_5_mtp_head(
-                &dense_head.layer,
-                MtpHeadFeedForward::DenseMlp(&dense_head.mlp),
-                MtpHeadInputs {
-                    token_indices,
-                    preceding_hidden_states: preceding_states,
-                },
-                head_state,
-                performance_attribution,
-            ),
             MtpHead::Qwen35Moe(moe_head) => self.forward_qwen3_5_mtp_head(
                 &moe_head.layer,
                 MtpHeadFeedForward::WholeExperts {
@@ -417,9 +397,7 @@ impl Qwen3_5Model {
     ) -> Result<MlxArray, TextExecutionError> {
         match head {
             MtpHead::FlashNext(_) => Ok(target_rows.retain()?),
-            MtpHead::DenseQwen3_5(_) | MtpHead::Qwen35Moe(_) => {
-                self.final_normalized_states(target_rows)
-            }
+            MtpHead::Qwen35Moe(_) => self.final_normalized_states(target_rows),
         }
     }
 }

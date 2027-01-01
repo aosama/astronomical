@@ -104,14 +104,14 @@ impl Qwen3_5ModelBase {
         let (recurrent_output, next_recurrent_state, boundary_recurrent_states) = self
             .run_recurrence_phase(
                 boundary_checkpoint_collector.as_deref(),
-                &GatedDeltaInputs {
-                    queries: &queries,
-                    keys: &keys,
-                    values: &values,
-                    decays: &decays,
-                    update_rates: &update_rates,
-                    recurrent_state: &current_recurrent_state,
-                },
+                &GatedDeltaInputs::new(
+                    &queries,
+                    &keys,
+                    &values,
+                    &decays,
+                    &update_rates,
+                    &current_recurrent_state,
+                ),
                 completed_prefill_chunk_tokens.as_deref(),
             )?;
         let resolved_gate = self.resolve_linear_attention_output_gate(

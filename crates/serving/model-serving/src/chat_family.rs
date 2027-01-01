@@ -11,7 +11,8 @@ use ipc_protocol::WorkerAutoregressiveModelConfiguration;
 #[cfg(any(
     feature = "family-inkling2",
     feature = "family-bonsai-ane",
-    feature = "family-prism-ternary"
+    feature = "family-prism-ternary",
+    feature = "family-qwen35-dense"
 ))]
 use crate::boxed_chat_engine;
 use crate::chat_generation_processor::ChatGenerationProcessor;
@@ -272,5 +273,62 @@ fn prism_ternary_runtime_parts(
 fn prism_ternary_failure_reason(
     startup_error: ::prism_ternary::PrismTernaryStartupError,
 ) -> String {
+    startup_error.to_string()
+}
+
+/// The isolated native dense Qwen 3.5 chat family (`qwen3_5`).
+#[cfg(feature = "family-qwen35-dense")]
+pub struct Qwen35DenseChatFamily;
+
+#[cfg(feature = "family-qwen35-dense")]
+impl ChatFamilyConstruction for Qwen35DenseChatFamily {
+    const INITIALIZATION_TASK_FAILURE: &'static str = "Qwen3.5 dense initialization task failed";
+
+    fn build_chat_runtime(
+        chat_family_settings: ChatFamilySettings,
+        model_directory_path: PathBuf,
+        model_configuration: WorkerAutoregressiveModelConfiguration,
+    ) -> Result<ChatRuntimeParts, String> {
+        let ChatFamilySettings {
+            effective_mlx_memory_ceiling_bytes,
+            mlx_buffer_cache_limit_bytes,
+            astro_ssd_prompt_cache_config,
+            astro_ssd_prompt_cache_enabled,
+            neural_engine_program_directory: _,
+            performance_attribution_enabled,
+            decode_astro_expert_cache_policy: _,
+            performance_attribution_log_path: _,
+            requested_parallel_slots: _,
+        } = chat_family_settings;
+        ::qwen35_dense::start_qwen35_dense_chat(::qwen35_dense::Qwen35DenseChatStart {
+            model_directory: model_directory_path,
+            model_id: model_configuration.model_id,
+            active_memory_limit_bytes: effective_mlx_memory_ceiling_bytes,
+            mlx_buffer_cache_limit_bytes,
+            maximum_context_tokens: model_configuration.maximum_context_tokens,
+            maximum_output_tokens: model_configuration.maximum_output_tokens,
+            chunking: model_configuration.chunking,
+            performance_attribution_enabled,
+            astro_ssd_prompt_cache: astro_ssd_prompt_cache_enabled
+                .then_some(astro_ssd_prompt_cache_config),
+        })
+        .map(qwen35_dense_runtime_parts)
+        .map_err(qwen35_dense_failure_reason)
+    }
+}
+
+#[cfg(feature = "family-qwen35-dense")]
+fn qwen35_dense_runtime_parts(startup: ::qwen35_dense::Qwen35DenseChatStartup) -> ChatRuntimeParts {
+    ChatRuntimeParts {
+        generation_processor: ChatGenerationProcessor::Qwen35Dense(Box::new(
+            startup.generation_processor,
+        )),
+        inference_engine: boxed_chat_engine(startup.inference_engine),
+        engine_placement: EnginePlacement::CompleteResidencyFits,
+    }
+}
+
+#[cfg(feature = "family-qwen35-dense")]
+fn qwen35_dense_failure_reason(startup_error: ::qwen35_dense::Qwen35DenseStartupError) -> String {
     startup_error.to_string()
 }

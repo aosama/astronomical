@@ -88,6 +88,25 @@ fn stored_head_tensor(
     )?)
 }
 
+/// A head file must hold only tensors listed in `tensor_profiles`.
+pub(crate) fn refuse_unexpected_head_tensors(
+    shipped_tensor_names: &std::collections::BTreeSet<String>,
+    tensor_profiles: &[TensorProfile],
+) -> Result<(), TextExecutionError> {
+    let expected: std::collections::BTreeSet<&str> = tensor_profiles
+        .iter()
+        .map(|profile| profile.name.as_str())
+        .collect();
+    for shipped_name in shipped_tensor_names {
+        if !expected.contains(shipped_name.as_str()) {
+            return Err(TextExecutionError::UnassignedTensor {
+                tensor_name: shipped_name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The weights every Qwen 3.5 head has, named under `tensor_prefix`.
 pub(super) fn take_mtp_head_layer_weights(
     bound_tensors: &mut HashMap<String, MlxArray>,

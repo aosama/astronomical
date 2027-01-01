@@ -162,14 +162,18 @@ impl Qwen3_5Model {
                 &mut request_decoder_state,
                 layer_index,
             )?;
-        let probe_output = self.forward_unattributed_decoder_layer(
+        let probe_output = self.forward_decoder_layer(
             &probe_input,
             token_count,
             past_token_count,
             layer_index,
             layer_weights,
             layer_model_state,
+            None,
+            None,
+            crate::Qwen3_5MoEPagedExecutionMode::ProductionDefault,
             qwen4_exp_state,
+            &mut crate::PerformanceAttribution::disabled(),
         )?;
         self.runtime.evaluate_arrays(&[&probe_output])?;
         let peak_bytes = self.runtime.memory_snapshot()?.peak_memory_bytes() as u64;

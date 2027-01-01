@@ -12,6 +12,16 @@ pub mod full_attention_layer;
 #[cfg(feature = "direct-mlx")]
 pub mod gated_delta_layer;
 #[cfg(feature = "direct-mlx")]
+pub mod hybrid_forward;
+#[cfg(feature = "direct-mlx")]
+pub mod hybrid_kernels;
+#[cfg(feature = "direct-mlx")]
+pub mod hybrid_model;
+#[cfg(feature = "direct-mlx")]
+pub mod hybrid_runtime_macros;
+#[cfg(feature = "direct-mlx")]
+pub mod hybrid_weights;
+#[cfg(feature = "direct-mlx")]
 pub mod tree_layer_rows;
 
 #[cfg(feature = "direct-mlx")]

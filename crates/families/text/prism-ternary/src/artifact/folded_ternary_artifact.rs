@@ -10,8 +10,8 @@ use std::path::Path;
 use artifact_validation::ValidatedWeightsFile;
 use artifact_validation::{
     ArtifactValidationError, RequiredFileProfile, ValidatedRequiredFile,
-    ValidatedSafetensorsSource, ensure_model_directory_exists, hugging_face_snapshot_model_id,
-    validate_required_file, validate_required_files,
+    ValidatedSafetensorsSource, ensure_model_directory_exists, model_id_from_directory,
+    validate_required_file,
 };
 use engine_core::expert_paging::SafetensorsHeader;
 use prism_hadamard::artifacts::{
@@ -71,24 +71,13 @@ impl ValidatedPrismTernaryArtifact {
     }
 }
 
-/// Validates a folded ternary pack directory before any native GPU allocation.
-#[derive(Debug, Default)]
-pub struct PrismTernaryArtifactValidator;
-
-impl PrismTernaryArtifactValidator {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self
-    }
-
-    pub fn validate(
-        self,
-        model_directory: impl AsRef<Path>,
-        max_output_tokens: u32,
-    ) -> Result<ValidatedPrismTernaryArtifact, PrismTernaryArtifactValidationError> {
-        validate_folded_ternary_pack(model_directory.as_ref(), max_output_tokens)
-    }
-}
+qwen_format::define_qwen_artifact_validator!(
+    PrismTernaryArtifactValidator,
+    ValidatedPrismTernaryArtifact,
+    PrismTernaryArtifactValidationError,
+    validate_folded_ternary_pack,
+    "Validates a folded ternary pack directory before any native GPU allocation."
+);
 
 fn validate_folded_ternary_pack(
     model_directory: &Path,
@@ -126,7 +115,7 @@ fn validate_folded_ternary_pack(
         vision_config.as_ref(),
     )?;
     let total_payload_bytes = indexed_payload_bytes(&weights_header);
-    let model_id = model_id_for_directory(model_directory);
+    let model_id = model_id_from_directory(model_directory);
     Ok(ValidatedPrismTernaryArtifact {
         core: ValidatedQwenArtifactCore {
             total_payload_bytes,
@@ -148,21 +137,11 @@ fn validate_folded_ternary_pack(
 
 /// Returns whether `model_directory`'s `config.json` declares `prism_hadamard_qwen35`.
 pub fn declares_folded_ternary_pack(model_directory: &Path) -> bool {
-    let config_path = model_directory.join("config.json");
-    let Ok(metadata) = std::fs::metadata(&config_path) else {
-        return false;
-    };
-    if metadata.len() > MAXIMUM_CONFIG_BYTES {
-        return false;
-    }
-    let Ok(bytes) = std::fs::read(&config_path) else {
-        return false;
-    };
-    serde_json::from_slice::<serde_json::Value>(&bytes)
-        .ok()
-        .and_then(|value| value.get("model_type")?.as_str().map(str::to_owned))
-        .as_deref()
-        == Some(FOLDED_TERNARY_MODEL_TYPE)
+    qwen_format::artifacts::directory_declares_model_type(
+        model_directory,
+        FOLDED_TERNARY_MODEL_TYPE,
+        MAXIMUM_CONFIG_BYTES,
+    )
 }
 
 /// Translates a folded pack's `config.json` into the underlying Qwen 3.5 shape
@@ -198,16 +177,18 @@ pub fn shared_core_config_bytes(
 fn collect_required_files(
     model_directory: &Path,
 ) -> Result<HashMap<String, ValidatedRequiredFile>, PrismTernaryArtifactValidationError> {
-    let mut profiles = vec![
+    let profiles = vec![
         required_file("config.json"),
         required_file(PACK_HADAMARD_FILE_NAME),
         required_file("tokenizer.json"),
         required_file(PACK_WEIGHTS_FILE_NAME),
     ];
-    if model_directory.join("generation_config.json").is_file() {
-        profiles.push(required_file("generation_config.json"));
-    }
-    Ok(validate_required_files(model_directory, &profiles)?)
+    Ok(
+        qwen_format::artifacts::validate_required_files_with_optional_generation_config(
+            model_directory,
+            profiles,
+        )?,
+    )
 }
 
 fn read_weights_header(
@@ -238,14 +219,9 @@ fn synthesize_shard_index(
         "weight_map": weight_map,
     }))
     .map_err(|err| folded_pack_error(err.to_string()))?;
-    let canonical_names =
-        Qwen3_5ShardIndex::extract_language_and_vision_tensor_names_from_json(&index_bytes)?;
-    config.resolve_unquantized_modules_from_shard_index(&canonical_names);
-    let language_profiles = qwen3_5_language_tensor_profiles(config)?;
-    Ok(Qwen3_5ShardIndex::from_json_bytes(
-        &index_bytes,
-        &language_profiles,
-    )?)
+    let (_language_profiles, shard_index) =
+        qwen_format::artifacts::parse_qwen_shard_index(&index_bytes, config)?;
+    Ok(shard_index)
 }
 
 fn validate_single_source(
@@ -307,20 +283,8 @@ fn indexed_payload_bytes(header: &SafetensorsHeader) -> u64 {
         .sum()
 }
 
-fn model_id_for_directory(model_directory: &Path) -> String {
-    hugging_face_snapshot_model_id(model_directory).unwrap_or_else(|| {
-        model_directory
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "unknown".to_owned())
-    })
-}
-
 fn required_file(file_name: &str) -> RequiredFileProfile {
-    RequiredFileProfile {
-        file_name: file_name.to_owned(),
-        size_bytes: 0,
-    }
+    qwen_format::artifacts::required_file_profile(file_name)
 }
 
 fn folded_pack_refusal(error: FoldedPackValidationError) -> PrismTernaryArtifactValidationError {

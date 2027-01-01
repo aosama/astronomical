@@ -25,6 +25,11 @@ pub use shard_index::{MAXIMUM_INDEX_BYTES, Qwen3_5ArtifactError, Qwen3_5ShardInd
 pub use tensor_spec::qwen3_5_language_tensor_profiles;
 #[cfg(feature = "direct-mlx")]
 pub use tensor_spec::qwen3_5_resident_language_tensor_profiles;
-pub use validated_core::ValidatedQwenArtifactCore;
+pub use validated_core::{
+    ValidatedQwenArtifactCore, captured_required_bytes, collect_qwen_recognized_profiles,
+    directory_declares_model_type, has_validated_vision_tower, parse_qwen_shard_index,
+    read_validated_required_file_bytes, required_file_profile, validate_qwen_shard_sources,
+    validate_required_files_with_optional_generation_config, validate_sharded_qwen_required_files,
+};
 
 pub use artifact_validation::derive_revision_from_config_bytes;

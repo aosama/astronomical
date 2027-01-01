@@ -243,10 +243,7 @@ pub(super) fn load_shared_expert_layer_reference(
         .forward_layer_weights(snapshot.layer_index)
         .expect("layer weights");
     let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(moe_weights) =
-        &weights_guard.decoder_layer_weights().mlp_weights
-    else {
-        return None;
-    };
+        &weights_guard.decoder_layer_weights().mlp_weights;
     let (_, gpu_gated_shared) = gpu_shared_expert_breakdown(
         model,
         compiled_swiglu,
@@ -441,10 +438,7 @@ fn run_one_chained_shared_expert_layer(
         ctx.token_count as i32,
     );
     let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(moe_weights) =
-        &layer_weights.mlp_weights
-    else {
-        panic!("expected MoE weights on layer {}", ctx.layer_index);
-    };
+        &layer_weights.mlp_weights;
     let (moe_output_gpu, _, gpu_gated_shared) = run_gpu_moe_with_shared_breakdown(
         model,
         compiled_swiglu,

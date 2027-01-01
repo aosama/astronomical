@@ -17,23 +17,11 @@ use crate::qwen3_5_core::neural_engine::neural_engine_prefill_loading::prepare_n
 
 impl NeuralEngineHost for Qwen3_5TextModel {
     fn dense_layer_count_in_memory(&self) -> Option<usize> {
-        let dense_layer_streamer = self.dense_layer_streamer.as_ref()?;
-        let decoder_layer_count = dense_layer_streamer.layer_payload_bytes().len();
-        let is_every_layer_kept = decoder_layer_count > 0
-            && dense_layer_streamer.kept_layer_count() == decoder_layer_count;
-        is_every_layer_kept.then_some(decoder_layer_count)
+        None
     }
 
     fn model_payload_bytes_in_memory(&self) -> u64 {
-        let kept_layer_payload_bytes = self
-            .dense_layer_streamer
-            .as_ref()
-            .map_or(0, |dense_layer_streamer| {
-                dense_layer_streamer.kept_layer_payload_bytes()
-            });
-        self.base
-            .resident_model_payload_byte_count()
-            .saturating_add(kept_layer_payload_bytes)
+        self.base.resident_model_payload_byte_count()
     }
 
     fn read_dense_layer(&self, layer_index: usize, read: &mut LayerReader<'_>) -> LayerRead {

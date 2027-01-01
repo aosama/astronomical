@@ -9,9 +9,7 @@
 
 use memory_policy::ledger::ModelMemoryShape;
 
-use crate::{
-    EnginePlacement, Qwen3_5MemoryGeometryError, model_memory_geometry_from_validated_artifact,
-};
+use crate::{EnginePlacement, model_memory_geometry_from_validated_artifact};
 
 use super::qwen3_5_model_startup_error::Qwen3_5ModelStartupError;
 
@@ -106,13 +104,6 @@ fn select_qwen3_5_engine_from_artifact_geometry(
         model_directory_path,
     ) {
         Ok(geometry) => geometry,
-        Err(Qwen3_5MemoryGeometryError::NotSparseMixtureOfExperts) => {
-            return super::qwen3_5_dense_engine_placement::place_dense_artifact(
-                validated_artifact,
-                model_directory_path,
-                active_memory_limit_bytes,
-            );
-        }
         Err(source) => {
             return Err(Qwen3_5ModelStartupError::ArtifactRamGeometry {
                 model_directory: model_directory_path.to_path_buf(),

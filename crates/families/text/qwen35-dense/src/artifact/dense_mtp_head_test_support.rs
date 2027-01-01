@@ -1,13 +1,7 @@
-//! A dense multi-token-prediction head configuration for tests that parse
-//! or locate one.
-
+use qwen_format::configuration::Qwen3_5Config;
 use serde_json::{Value, json};
 
-use super::Qwen3_5Config;
-
-/// A head configuration shaped like Ternary Bonsai 2 9B's `mtp/config.json`,
-/// sized to the model it sits beside.
-pub fn dense_mtp_head_config_document(model_config: &Qwen3_5Config) -> Value {
+pub(crate) fn dense_mtp_head_config_document(model_config: &Qwen3_5Config) -> Value {
     json!({
         "block_size": 2,
         "model_type": "qwen3_5_mtp",

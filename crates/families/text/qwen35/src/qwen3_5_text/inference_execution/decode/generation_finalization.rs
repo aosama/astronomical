@@ -80,26 +80,6 @@ impl Qwen3_5EngineState {
         }
     }
 
-    /// Reads back the dense layers this request gave up for its context, now
-    /// that its state is gone and the memory governor is idle again (issue
-    /// #1985). Without this one long prompt left every later request
-    /// streaming more layers than there is room to keep. It costs at most a
-    /// few layer reads per request, while decode already reads every
-    /// streamed layer for every token. A failure leaves the layers
-    /// streaming, which is still correct, so it is only logged.
-    fn keep_dense_layers_again_at_finalization(&self, request_id: u64) {
-        let Some(model) = self.core.model.as_ref() else {
-            return;
-        };
-        if let Err(keep_error) = model.keep_dense_layers_the_governor_has_room_for() {
-            tracing::warn!(
-                request_id,
-                error = %keep_error,
-                "could not keep the dense layers again after the request"
-            );
-        }
-    }
-
     /// Persists the phase-split expert demand records beside the artifact so
     /// the next session's warm tables start hot instead of at the
     /// first-touch floor (colibri's `.coli_usage` analog). The snapshot ages
@@ -414,7 +394,6 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
             return;
         }
         self.govern_request_end_at_finalization(request_id.value(), retained_context_bytes);
-        self.keep_dense_layers_again_at_finalization(request_id.value());
         if let Some(model) = self.core.model.as_ref() {
             let astro_expert_cache_statistics = model.astro_expert_cache_statistics();
             tracing::info!(
