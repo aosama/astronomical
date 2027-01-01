@@ -36,6 +36,9 @@ fn should_resolve_qwen4_moe_policy_with_ane_overlap_and_resident_macos_file_cach
         &QWEN4_MOE_CANDIDATE_VERIFY_WIDTHS
     );
     assert!(m5_policy.allow_neural_engine_prefill_overlap);
+    assert!(m5_policy.allow_resident_dflash_branching_tree);
+    assert!(m5_policy.should_use_dflash_branching_tree(true));
+    assert!(!m5_policy.should_use_dflash_branching_tree(false));
     assert!(!m5_policy.ngram_always_bypass_macos_file_cache);
     assert!(!m5_policy.should_bypass_ngram_macos_file_cache(true));
     assert!(m5_policy.should_bypass_ngram_macos_file_cache(false));
@@ -92,6 +95,8 @@ fn should_never_enable_neural_engine_prefill_overlap_or_macos_file_cache_on_qwen
     ] {
         let policy = resolve_qwen4_hybrid_execution_policy(&flash_next_config, gpu);
         assert!(!policy.allow_neural_engine_prefill_overlap);
+        assert!(!policy.allow_resident_dflash_branching_tree);
+        assert!(!policy.should_use_dflash_branching_tree(true));
         assert!(policy.ngram_always_bypass_macos_file_cache);
         // Negative: even when every expert layer is marked resident, Flash-Next's
         // 30 GB N-gram table must still use `F_NOCACHE`.
@@ -121,6 +126,8 @@ fn should_classify_and_resolve_legacy_single_lane_qwen35_separately_from_qwen4_s
         &LEGACY_QWEN35_MOE_CANDIDATE_VERIFY_WIDTHS
     );
     assert!(!m5_policy.allow_neural_engine_prefill_overlap);
+    assert!(!m5_policy.allow_resident_dflash_branching_tree);
+    assert!(!m5_policy.should_use_dflash_branching_tree(true));
     assert!(!m5_policy.ngram_always_bypass_macos_file_cache);
 }
 
