@@ -387,7 +387,7 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
             .as_ref()
             .and_then(|state| state.diagnostics.clone());
         let speculation =
-            open_request_speculation_session(loaded, seed, &prompt_tokens[..restored_token_count]);
+            open_request_speculation_session(loaded, seed, prompt_tokens, restored_token_count);
         self.active_request = Some(build_active_request(
             &inference_request,
             restored_token_count,
@@ -427,6 +427,9 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
             .ingest_prompt_tokens(&input_token_ids, &loaded.lexicon)
             .map_err(run_error_to_fatal)?;
         if last_width > 0 {
+            if let Some(speculation) = active.speculation.as_mut() {
+                speculation.record_committed_context_tokens(&input_token_ids);
+            }
             loaded
                 .stack
                 .predict_head_from_last_step(last_width)
@@ -561,14 +564,16 @@ fn sample_next_token_from_stack(
         )
         .map_err(run_error_to_fatal)?;
     let plain_elapsed_ms = plain_started.elapsed().as_secs_f64() * 1_000.0;
-    if let Some(speculation) = active.speculation.as_mut() {
-        let needs_taps =
-            !speculation_is_resident || speculation.note_fallback_token(plain_elapsed_ms);
-        if needs_taps {
-            speculation
-                .record_step_taps(&loaded.stack, step_pos, &[prev_token], None)
-                .map_err(run_error_to_fatal)?;
-        }
+    if let Some(speculation) = active.speculation.as_mut()
+        && speculation.note_fallback_committed_token(
+            prev_token,
+            plain_elapsed_ms,
+            speculation_is_resident,
+        )
+    {
+        speculation
+            .record_step_taps(&loaded.stack, step_pos, &[prev_token], None)
+            .map_err(run_error_to_fatal)?;
     }
     Ok(sampled)
 }
@@ -631,12 +636,7 @@ fn build_prefill_progress_event(
     let (prompt_work_reuse, astro_ssd_prompt_cache_diagnostics) =
         active.cache_state.as_ref().map_or_else(
             || (WorkerPromptWorkReuse::default(), None),
-            |cache_state| {
-                (
-                    cache_state.prompt_work_reuse,
-                    cache_state.diagnostics.clone(),
-                )
-            },
+            |state| (state.prompt_work_reuse, state.diagnostics.clone()),
         );
     GeneratedToken::PrefillProgress {
         processed_token_count: step_len as u32,

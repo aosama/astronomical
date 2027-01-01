@@ -15,10 +15,15 @@
 pub mod chat_family_construction;
 #[cfg(feature = "direct-mlx")]
 pub(crate) mod metal_kernels;
+pub mod policy;
 pub mod qwen3_5_core;
 pub mod qwen3_5_text;
 pub mod qwen4_exp;
 
+pub use policy::{
+    Qwen4SubfamilyExecutionPolicy, Qwen4SubfamilyKind, classify_qwen4_subfamily,
+    resolve_qwen4_hybrid_execution_policy,
+};
 pub use qwen3_5_core::kernel_capability;
 
 #[cfg(feature = "direct-mlx")]

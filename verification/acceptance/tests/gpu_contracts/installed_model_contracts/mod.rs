@@ -1,4 +1,6 @@
 #[cfg(feature = "direct-mlx")]
+mod bonsai_ane_profiler_audit;
+#[cfg(feature = "direct-mlx")]
 mod checkpoint_parity_support;
 #[cfg(feature = "direct-mlx")]
 mod clef_decision_latency;
@@ -35,6 +37,8 @@ mod flux2_klein_phase_memory;
 #[cfg(feature = "direct-mlx")]
 mod greedy_answer;
 #[cfg(feature = "direct-mlx")]
+mod hybrid_family_profiler_support;
+#[cfg(feature = "direct-mlx")]
 mod inkling2_engine_serving;
 #[cfg(feature = "direct-mlx")]
 mod inkling2_installed_pack;
@@ -70,9 +74,15 @@ mod ornith_load;
 #[cfg(feature = "direct-mlx")]
 mod phonon_speech;
 #[cfg(feature = "direct-mlx")]
+mod prism_ternary_profiler_audit;
+#[cfg(feature = "direct-mlx")]
 mod qwen35_dense_decode_profiler;
 #[cfg(feature = "direct-mlx")]
 mod qwen35_dense_profiler_audit;
+#[cfg(feature = "direct-mlx")]
+mod qwen35_moe_profiler_audit;
+#[cfg(feature = "direct-mlx")]
+mod qwen4_hybrid_profiler_audit;
 #[cfg(feature = "direct-mlx")]
 mod qwen4_ngram_phase3_compile_speed;
 #[cfg(feature = "direct-mlx")]

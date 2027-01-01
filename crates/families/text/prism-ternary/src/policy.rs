@@ -28,7 +28,11 @@ pub const fn resolve_prism_ternary_execution_policy(hidden_size: usize) -> Famil
     } else if hidden_size <= COMPACT_4B_TERNARY_MAX_HIDDEN_SIZE {
         (2, 4, &PRISM_COMPACT_VERIFY_WIDTHS, false)
     } else {
-        (1, 3, &PRISM_LARGE_VERIFY_WIDTHS, false)
+        // On 64-layer Ternary-Bonsai-2.5-27B (H = 5,120), submitting every 4
+        // prefill layers beat per-layer submission 12/12 rounds in
+        // `mlx-performance-profiler` (1,264.07 ms vs 1,276.50 ms per 512-token
+        // span, cutting GPU idle synchronization wait from 20.76 ms to 5.44 ms).
+        (4, 3, &PRISM_LARGE_VERIFY_WIDTHS, false)
     };
     FamilyExecutionPolicy {
         use_two_tier_draft_shortlist: true,

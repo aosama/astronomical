@@ -39,14 +39,20 @@ pub(in crate::qwen3_5_text::inference_execution) fn ensure_model_draft_policy(
     }
 }
 
-/// Discrete candidate verify widths for `model`.
+/// Discrete candidate verify widths for `model`, governed by the subfamily's
+/// explicit [`crate::policy::Qwen4SubfamilyExecutionPolicy`] unless overridden
+/// by a hosted `DFlash2` drafter.
 #[must_use]
 pub(in crate::qwen3_5_text::inference_execution) fn candidate_verify_widths_for_model(
     model: &Qwen3_5Model,
 ) -> &'static [usize] {
-    shared_policy::candidate_verify_widths(
+    let execution_policy = crate::policy::resolve_qwen4_hybrid_execution_policy(
+        &model.config,
+        crate::policy::detected_host_prompt_chunk_gpu(),
+    );
+    execution_policy.candidate_verify_widths_for_drafter(
         model.config.expert_count(),
-        max_verify_rows_for_model(model),
+        hosted_dflash_tree_node_budget(model),
     )
 }
 
@@ -203,13 +209,20 @@ fn is_streamed_moe(model: &Qwen3_5Model) -> bool {
     model.config.expert_count() > 0 && !model.all_streamable_weights_are_resident()
 }
 
-fn max_verify_rows_for_model(model: &Qwen3_5Model) -> usize {
-    let draft_tree_node_budget = model
+fn hosted_dflash_tree_node_budget(model: &Qwen3_5Model) -> Option<usize> {
+    model
         .optional_accelerators
         .draft_runtime
         .as_deref()
-        .map(|draft_runtime| draft_runtime.tree_options.node_budget);
-    shared_policy::max_verify_rows_for_target(draft_tree_node_budget, model.config.expert_count())
+        .map(|draft_runtime| draft_runtime.tree_options.node_budget)
+}
+
+fn max_verify_rows_for_model(model: &Qwen3_5Model) -> usize {
+    let execution_policy = crate::policy::resolve_qwen4_hybrid_execution_policy(
+        &model.config,
+        crate::policy::detected_host_prompt_chunk_gpu(),
+    );
+    execution_policy.max_verify_rows(hosted_dflash_tree_node_budget(model))
 }
 
 /// Upper bound on verify rows planned for one draft-tree or context-copy round.

@@ -129,7 +129,7 @@ impl MeasuredJob for Verify16ProfileJob<'_> {
     }
 }
 
-fn profile_single_family(family: SyntheticFamily, report_directory: &Path) {
+fn profile_qwen4_four_lane(family: SyntheticFamily, report_directory: &Path) {
     let runtime = initialize_harness_runtime();
     let fixture = build_synthetic_fixture(&runtime, family, COMPACT_PREFILL_TOKENS);
     let mut model = load_model_from_fixture(runtime, &fixture, true);
@@ -139,7 +139,6 @@ fn profile_single_family(family: SyntheticFamily, report_directory: &Path) {
     model.set_tree_pass_built_whole_for_measurement(true);
     let tree_rows = build_sixteen_row_branching_tree(fixture.anchor_token_id);
 
-    // Warm up both prefill and 16-row verify so kernel compilation is excluded.
     let mut warmup_state = empty_decoder_state(&model);
     let _ = model
         .forward_chunk(&fixture.prompt_tokens, 0, &mut warmup_state)
@@ -154,32 +153,28 @@ fn profile_single_family(family: SyntheticFamily, report_directory: &Path) {
         .expect("verify16 warmup should succeed");
 
     let mut prefill_state = empty_decoder_state(&model);
-    let prefill_summary = measure_job(
+    measure_and_log_family_job(
+        family,
+        "prefill",
+        report_directory,
+        "Four-family isolation prefill baseline",
         &mut PrefillProfileJob {
             job_name: format!("{}_prefill", family.label()),
             model: &model,
             prompt_tokens: &fixture.prompt_tokens,
             decoder_state: &mut prefill_state,
         },
-        ReportLocation {
-            title: "Four-family isolation prefill baseline",
-            directory: report_directory,
-            file_base: &format!("{}_prefill", family.label()),
-        },
-    )
-    .expect("prefill profile should succeed");
-    eprintln!(
-        "[four-family-isolation-profile] family={} phase=prefill launches={} gpu_ms={:.3}",
-        family.label(),
-        prefill_summary.executed_node_count,
-        prefill_summary.gpu_execution_microseconds / 1_000.0
     );
 
     let mut verify_base_state = empty_decoder_state(&model);
     let _ = model
         .forward_chunk(&fixture.prompt_tokens, 0, &mut verify_base_state)
         .expect("verify base prefill should succeed");
-    let verify_summary = measure_job(
+    measure_and_log_family_job(
+        family,
+        "verify16",
+        report_directory,
+        "Four-family isolation verify16 baseline",
         &mut Verify16ProfileJob {
             job_name: format!("{}_verify16", family.label()),
             model: &model,
@@ -187,29 +182,85 @@ fn profile_single_family(family: SyntheticFamily, report_directory: &Path) {
             anchor_position: fixture.prompt_tokens.len() as u32,
             decoder_state: &mut verify_base_state,
         },
-        ReportLocation {
-            title: "Four-family isolation verify16 baseline",
-            directory: report_directory,
-            file_base: &format!("{}_verify16", family.label()),
-        },
-    )
-    .expect("verify16 profile should succeed");
-    eprintln!(
-        "[four-family-isolation-profile] family={} phase=verify16 launches={} gpu_ms={:.3}",
-        family.label(),
-        verify_summary.executed_node_count,
-        verify_summary.gpu_execution_microseconds / 1_000.0
     );
 }
 
-struct PrismPrefillJob<'model> {
+trait IsolatedHybridMeasurementModel {
+    fn enable_tree_verify(&mut self);
+    fn new_state(&self, kv_growth_tokens: i32) -> RequestDecoderStateStack;
+    fn eager_prefill(&self, prompt_tokens: &[u32], state: &mut RequestDecoderStateStack);
+    fn lazy_prefill_logits(
+        &self,
+        prompt_tokens: &[u32],
+        state: &mut RequestDecoderStateStack,
+    ) -> Result<MlxArray, String>;
+    fn lazy_verify16_outputs(
+        &self,
+        tree_rows: &TreeRows,
+        anchor_position: u32,
+        state: &mut RequestDecoderStateStack,
+    ) -> Result<(MlxArray, Vec<MlxArray>), String>;
+}
+
+macro_rules! impl_isolated_hybrid_measurement_model {
+    ($model_ty:path) => {
+        impl IsolatedHybridMeasurementModel for $model_ty {
+            fn enable_tree_verify(&mut self) {
+                self.enable_draft_tree_verification()
+                    .expect("draft-tree verification enables");
+            }
+
+            fn new_state(&self, kv_growth_tokens: i32) -> RequestDecoderStateStack {
+                self.empty_decoder_state(kv_growth_tokens)
+                    .expect("decoder state allocates")
+            }
+
+            fn eager_prefill(&self, prompt_tokens: &[u32], state: &mut RequestDecoderStateStack) {
+                let _ = self
+                    .forward_chunk(prompt_tokens, 0, state)
+                    .expect("eager prefill succeeds");
+            }
+
+            fn lazy_prefill_logits(
+                &self,
+                prompt_tokens: &[u32],
+                state: &mut RequestDecoderStateStack,
+            ) -> Result<MlxArray, String> {
+                self.forward_chunk_lazy(
+                    prompt_tokens,
+                    0,
+                    state,
+                    None,
+                    &mut PerformanceAttribution::disabled(),
+                )
+                .map_err(|error| error.to_string())
+            }
+
+            fn lazy_verify16_outputs(
+                &self,
+                tree_rows: &TreeRows,
+                anchor_position: u32,
+                state: &mut RequestDecoderStateStack,
+            ) -> Result<(MlxArray, Vec<MlxArray>), String> {
+                self.verify_draft_tree_for_measurement(tree_rows, anchor_position, state, &[])
+                    .map_err(|error| error.to_string())
+            }
+        }
+    };
+}
+
+impl_isolated_hybrid_measurement_model!(prism_ternary::forward::PrismTernaryModel);
+impl_isolated_hybrid_measurement_model!(qwen35_dense::forward::Qwen35DenseModel);
+impl_isolated_hybrid_measurement_model!(qwen35_moe::forward::Qwen35MoeModel);
+
+struct IsolatedPrefillJob<'model, M: IsolatedHybridMeasurementModel> {
     job_name: String,
-    model: &'model prism_ternary::forward::PrismTernaryModel,
+    model: &'model M,
     prompt_tokens: &'model [u32],
     decoder_state: &'model mut RequestDecoderStateStack,
 }
 
-impl MeasuredJob for PrismPrefillJob<'_> {
+impl<M: IsolatedHybridMeasurementModel> MeasuredJob for IsolatedPrefillJob<'_, M> {
     fn name(&self) -> &str {
         &self.job_name
     }
@@ -221,14 +272,7 @@ impl MeasuredJob for PrismPrefillJob<'_> {
             .map_err(|error| error.to_string())?;
         let logits = self
             .model
-            .forward_chunk_lazy(
-                self.prompt_tokens,
-                0,
-                self.decoder_state,
-                None,
-                &mut PerformanceAttribution::disabled(),
-            )
-            .map_err(|error| error.to_string())?;
+            .lazy_prefill_logits(self.prompt_tokens, self.decoder_state)?;
         self.decoder_state
             .restore_checkpoint(checkpoint)
             .map_err(|error| error.to_string())?;
@@ -236,15 +280,15 @@ impl MeasuredJob for PrismPrefillJob<'_> {
     }
 }
 
-struct PrismVerify16Job<'model> {
+struct IsolatedVerify16Job<'model, M: IsolatedHybridMeasurementModel> {
     job_name: String,
-    model: &'model prism_ternary::forward::PrismTernaryModel,
+    model: &'model M,
     tree_rows: &'model TreeRows,
     anchor_position: u32,
     decoder_state: &'model mut RequestDecoderStateStack,
 }
 
-impl MeasuredJob for PrismVerify16Job<'_> {
+impl<M: IsolatedHybridMeasurementModel> MeasuredJob for IsolatedVerify16Job<'_, M> {
     fn name(&self) -> &str {
         &self.job_name
     }
@@ -254,15 +298,11 @@ impl MeasuredJob for PrismVerify16Job<'_> {
             .decoder_state
             .checkpoint()
             .map_err(|error| error.to_string())?;
-        let (per_row_logits, taps) = self
-            .model
-            .verify_draft_tree_for_measurement(
-                self.tree_rows,
-                self.anchor_position,
-                self.decoder_state,
-                &[],
-            )
-            .map_err(|error| error.to_string())?;
+        let (per_row_logits, taps) = self.model.lazy_verify16_outputs(
+            self.tree_rows,
+            self.anchor_position,
+            self.decoder_state,
+        )?;
         self.decoder_state
             .restore_checkpoint(checkpoint)
             .map_err(|error| error.to_string())?;
@@ -272,17 +312,85 @@ impl MeasuredJob for PrismVerify16Job<'_> {
     }
 }
 
-fn profile_prism_ternary(report_directory: &Path) {
-    use prism_ternary::PrismTernaryArtifactValidator;
-    use prism_ternary::forward::PrismTernaryModel;
+fn measure_and_log_family_job(
+    family: SyntheticFamily,
+    phase: &str,
+    report_directory: &Path,
+    title: &str,
+    job: &mut dyn MeasuredJob,
+) {
+    let summary = measure_job(
+        job,
+        ReportLocation {
+            title,
+            directory: report_directory,
+            file_base: &format!("{}_{phase}", family.label()),
+        },
+    )
+    .expect("family profiler job should succeed");
+    eprintln!(
+        "[four-family-isolation-profile] family={} phase={phase} launches={} gpu_ms={:.3}",
+        family.label(),
+        summary.executed_node_count,
+        summary.gpu_execution_microseconds / 1_000.0
+    );
+}
 
+fn profile_loaded_isolated_family<M: IsolatedHybridMeasurementModel>(
+    family: SyntheticFamily,
+    mut model: M,
+    prompt_tokens: &[u32],
+    anchor_token_id: u32,
+    report_directory: &Path,
+) {
+    model.enable_tree_verify();
+    let tree_rows = build_sixteen_row_branching_tree(anchor_token_id);
+
+    let mut warmup_state = model.new_state(256);
+    model.eager_prefill(prompt_tokens, &mut warmup_state);
+    let _ = model
+        .lazy_verify16_outputs(&tree_rows, prompt_tokens.len() as u32, &mut warmup_state)
+        .expect("verify16 warmup succeeds");
+
+    let mut prefill_state = model.new_state(256);
+    measure_and_log_family_job(
+        family,
+        "prefill",
+        report_directory,
+        "Four-family isolation prefill baseline",
+        &mut IsolatedPrefillJob {
+            job_name: format!("{}_prefill", family.label()),
+            model: &model,
+            prompt_tokens,
+            decoder_state: &mut prefill_state,
+        },
+    );
+
+    let mut verify_base_state = model.new_state(256);
+    model.eager_prefill(prompt_tokens, &mut verify_base_state);
+    measure_and_log_family_job(
+        family,
+        "verify16",
+        report_directory,
+        "Four-family isolation verify16 baseline",
+        &mut IsolatedVerify16Job {
+            job_name: format!("{}_verify16", family.label()),
+            model: &model,
+            tree_rows: &tree_rows,
+            anchor_position: prompt_tokens.len() as u32,
+            decoder_state: &mut verify_base_state,
+        },
+    );
+}
+
+fn profile_prism_ternary(report_directory: &Path) {
     let family = SyntheticFamily::PrismTernary;
     let runtime = initialize_harness_runtime();
     let fixture = build_synthetic_fixture(&runtime, family, COMPACT_PREFILL_TOKENS);
-    let mut artifact = PrismTernaryArtifactValidator::new()
+    let mut artifact = prism_ternary::PrismTernaryArtifactValidator::new()
         .validate(&fixture.model_directory, 64)
         .expect("prism-ternary validates synthetic fixture");
-    let mut model = PrismTernaryModel::load_from_artifact(
+    let model = prism_ternary::forward::PrismTernaryModel::load_from_artifact(
         runtime,
         &mut artifact,
         false,
@@ -290,154 +398,23 @@ fn profile_prism_ternary(report_directory: &Path) {
         &mut PerformanceAttribution::disabled(),
     )
     .expect("prism-ternary loads synthetic fixture");
-    model
-        .enable_draft_tree_verification()
-        .expect("prism draft-tree verification enables");
-    let tree_rows = build_sixteen_row_branching_tree(fixture.anchor_token_id);
-
-    let mut warmup_state = model.empty_decoder_state(256).expect("warmup state");
-    let _ = model
-        .forward_chunk(&fixture.prompt_tokens, 0, &mut warmup_state)
-        .expect("prism prefill warmup");
-    let _ = model
-        .verify_draft_tree_for_measurement(
-            &tree_rows,
-            fixture.prompt_tokens.len() as u32,
-            &mut warmup_state,
-            &[],
-        )
-        .expect("prism verify16 warmup");
-
-    let mut prefill_state = model.empty_decoder_state(256).expect("prefill state");
-    let prefill_summary = measure_job(
-        &mut PrismPrefillJob {
-            job_name: format!("{}_prefill", family.label()),
-            model: &model,
-            prompt_tokens: &fixture.prompt_tokens,
-            decoder_state: &mut prefill_state,
-        },
-        ReportLocation {
-            title: "Four-family isolation prefill baseline",
-            directory: report_directory,
-            file_base: &format!("{}_prefill", family.label()),
-        },
-    )
-    .expect("prism prefill profile succeeds");
-    eprintln!(
-        "[four-family-isolation-profile] family={} phase=prefill launches={} gpu_ms={:.3}",
-        family.label(),
-        prefill_summary.executed_node_count,
-        prefill_summary.gpu_execution_microseconds / 1_000.0
+    profile_loaded_isolated_family(
+        family,
+        model,
+        &fixture.prompt_tokens,
+        fixture.anchor_token_id,
+        report_directory,
     );
-
-    let mut verify_base_state = model.empty_decoder_state(256).expect("verify base state");
-    let _ = model
-        .forward_chunk(&fixture.prompt_tokens, 0, &mut verify_base_state)
-        .expect("prism verify base prefill");
-    let verify_summary = measure_job(
-        &mut PrismVerify16Job {
-            job_name: format!("{}_verify16", family.label()),
-            model: &model,
-            tree_rows: &tree_rows,
-            anchor_position: fixture.prompt_tokens.len() as u32,
-            decoder_state: &mut verify_base_state,
-        },
-        ReportLocation {
-            title: "Four-family isolation verify16 baseline",
-            directory: report_directory,
-            file_base: &format!("{}_verify16", family.label()),
-        },
-    )
-    .expect("prism verify16 profile succeeds");
-    eprintln!(
-        "[four-family-isolation-profile] family={} phase=verify16 launches={} gpu_ms={:.3}",
-        family.label(),
-        verify_summary.executed_node_count,
-        verify_summary.gpu_execution_microseconds / 1_000.0
-    );
-}
-
-struct DensePrefillJob<'model> {
-    job_name: String,
-    model: &'model qwen35_dense::forward::Qwen35DenseModel,
-    prompt_tokens: &'model [u32],
-    decoder_state: &'model mut RequestDecoderStateStack,
-}
-
-impl MeasuredJob for DensePrefillJob<'_> {
-    fn name(&self) -> &str {
-        &self.job_name
-    }
-
-    fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
-        let checkpoint = self
-            .decoder_state
-            .checkpoint()
-            .map_err(|error| error.to_string())?;
-        let logits = self
-            .model
-            .forward_chunk_lazy(
-                self.prompt_tokens,
-                0,
-                self.decoder_state,
-                None,
-                &mut PerformanceAttribution::disabled(),
-            )
-            .map_err(|error| error.to_string())?;
-        self.decoder_state
-            .restore_checkpoint(checkpoint)
-            .map_err(|error| error.to_string())?;
-        Ok(vec![logits])
-    }
-}
-
-struct DenseVerify16Job<'model> {
-    job_name: String,
-    model: &'model qwen35_dense::forward::Qwen35DenseModel,
-    tree_rows: &'model TreeRows,
-    anchor_position: u32,
-    decoder_state: &'model mut RequestDecoderStateStack,
-}
-
-impl MeasuredJob for DenseVerify16Job<'_> {
-    fn name(&self) -> &str {
-        &self.job_name
-    }
-
-    fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
-        let checkpoint = self
-            .decoder_state
-            .checkpoint()
-            .map_err(|error| error.to_string())?;
-        let (per_row_logits, taps) = self
-            .model
-            .verify_draft_tree_for_measurement(
-                self.tree_rows,
-                self.anchor_position,
-                self.decoder_state,
-                &[],
-            )
-            .map_err(|error| error.to_string())?;
-        self.decoder_state
-            .restore_checkpoint(checkpoint)
-            .map_err(|error| error.to_string())?;
-        let mut outputs = vec![per_row_logits];
-        outputs.extend(taps);
-        Ok(outputs)
-    }
 }
 
 fn profile_dense_qwen35(report_directory: &Path) {
-    use qwen35_dense::Qwen35DenseArtifactValidator;
-    use qwen35_dense::forward::Qwen35DenseModel;
-
     let family = SyntheticFamily::DenseQwen35;
     let runtime = initialize_harness_runtime();
     let fixture = build_synthetic_fixture(&runtime, family, COMPACT_PREFILL_TOKENS);
-    let mut artifact = Qwen35DenseArtifactValidator::new()
+    let mut artifact = qwen35_dense::Qwen35DenseArtifactValidator::new()
         .validate(&fixture.model_directory, 64)
         .expect("qwen35-dense validates synthetic fixture");
-    let mut model = Qwen35DenseModel::load_from_artifact(
+    let model = qwen35_dense::forward::Qwen35DenseModel::load_from_artifact(
         runtime,
         &mut artifact,
         Some(&fixture.model_directory),
@@ -446,154 +423,23 @@ fn profile_dense_qwen35(report_directory: &Path) {
         &mut PerformanceAttribution::disabled(),
     )
     .expect("qwen35-dense loads synthetic fixture");
-    model
-        .enable_draft_tree_verification()
-        .expect("dense draft-tree verification enables");
-    let tree_rows = build_sixteen_row_branching_tree(fixture.anchor_token_id);
-
-    let mut warmup_state = model.empty_decoder_state(256).expect("warmup state");
-    let _ = model
-        .forward_chunk(&fixture.prompt_tokens, 0, &mut warmup_state)
-        .expect("dense prefill warmup");
-    let _ = model
-        .verify_draft_tree_for_measurement(
-            &tree_rows,
-            fixture.prompt_tokens.len() as u32,
-            &mut warmup_state,
-            &[],
-        )
-        .expect("dense verify16 warmup");
-
-    let mut prefill_state = model.empty_decoder_state(256).expect("prefill state");
-    let prefill_summary = measure_job(
-        &mut DensePrefillJob {
-            job_name: format!("{}_prefill", family.label()),
-            model: &model,
-            prompt_tokens: &fixture.prompt_tokens,
-            decoder_state: &mut prefill_state,
-        },
-        ReportLocation {
-            title: "Four-family isolation prefill baseline",
-            directory: report_directory,
-            file_base: &format!("{}_prefill", family.label()),
-        },
-    )
-    .expect("dense prefill profile succeeds");
-    eprintln!(
-        "[four-family-isolation-profile] family={} phase=prefill launches={} gpu_ms={:.3}",
-        family.label(),
-        prefill_summary.executed_node_count,
-        prefill_summary.gpu_execution_microseconds / 1_000.0
+    profile_loaded_isolated_family(
+        family,
+        model,
+        &fixture.prompt_tokens,
+        fixture.anchor_token_id,
+        report_directory,
     );
-
-    let mut verify_base_state = model.empty_decoder_state(256).expect("verify base state");
-    let _ = model
-        .forward_chunk(&fixture.prompt_tokens, 0, &mut verify_base_state)
-        .expect("dense verify base prefill");
-    let verify_summary = measure_job(
-        &mut DenseVerify16Job {
-            job_name: format!("{}_verify16", family.label()),
-            model: &model,
-            tree_rows: &tree_rows,
-            anchor_position: fixture.prompt_tokens.len() as u32,
-            decoder_state: &mut verify_base_state,
-        },
-        ReportLocation {
-            title: "Four-family isolation verify16 baseline",
-            directory: report_directory,
-            file_base: &format!("{}_verify16", family.label()),
-        },
-    )
-    .expect("dense verify16 profile succeeds");
-    eprintln!(
-        "[four-family-isolation-profile] family={} phase=verify16 launches={} gpu_ms={:.3}",
-        family.label(),
-        verify_summary.executed_node_count,
-        verify_summary.gpu_execution_microseconds / 1_000.0
-    );
-}
-
-struct MoePrefillJob<'model> {
-    job_name: String,
-    model: &'model qwen35_moe::forward::Qwen35MoeModel,
-    prompt_tokens: &'model [u32],
-    decoder_state: &'model mut RequestDecoderStateStack,
-}
-
-impl MeasuredJob for MoePrefillJob<'_> {
-    fn name(&self) -> &str {
-        &self.job_name
-    }
-
-    fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
-        let checkpoint = self
-            .decoder_state
-            .checkpoint()
-            .map_err(|error| error.to_string())?;
-        let logits = self
-            .model
-            .forward_chunk_lazy(
-                self.prompt_tokens,
-                0,
-                self.decoder_state,
-                None,
-                &mut PerformanceAttribution::disabled(),
-            )
-            .map_err(|error| error.to_string())?;
-        self.decoder_state
-            .restore_checkpoint(checkpoint)
-            .map_err(|error| error.to_string())?;
-        Ok(vec![logits])
-    }
-}
-
-struct MoeVerify16Job<'model> {
-    job_name: String,
-    model: &'model qwen35_moe::forward::Qwen35MoeModel,
-    tree_rows: &'model TreeRows,
-    anchor_position: u32,
-    decoder_state: &'model mut RequestDecoderStateStack,
-}
-
-impl MeasuredJob for MoeVerify16Job<'_> {
-    fn name(&self) -> &str {
-        &self.job_name
-    }
-
-    fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
-        let checkpoint = self
-            .decoder_state
-            .checkpoint()
-            .map_err(|error| error.to_string())?;
-        let (per_row_logits, taps) = self
-            .model
-            .verify_draft_tree_for_measurement(
-                self.tree_rows,
-                self.anchor_position,
-                self.decoder_state,
-                &[],
-            )
-            .map_err(|error| error.to_string())?;
-        self.decoder_state
-            .restore_checkpoint(checkpoint)
-            .map_err(|error| error.to_string())?;
-        let mut outputs = vec![per_row_logits];
-        outputs.extend(taps);
-        Ok(outputs)
-    }
 }
 
 fn profile_qwen35_moe(report_directory: &Path) {
-    use qwen35_moe::Qwen35MoeArtifactValidator;
-    use qwen35_moe::forward::Qwen35MoeModel;
-
     let family = SyntheticFamily::SparseQwen35Moe;
     let runtime = initialize_harness_runtime();
     let fixture = build_synthetic_fixture(&runtime, family, COMPACT_PREFILL_TOKENS);
-    let mut artifact = Qwen35MoeArtifactValidator::new()
+    let mut artifact = qwen35_moe::Qwen35MoeArtifactValidator::new()
         .validate(&fixture.model_directory, 64)
         .expect("qwen35-moe validates synthetic fixture");
-    let mut model = Qwen35MoeModel::load_from_artifact(
+    let model = qwen35_moe::forward::Qwen35MoeModel::load_from_artifact(
         runtime,
         &mut artifact,
         &fixture.model_directory,
@@ -603,70 +449,12 @@ fn profile_qwen35_moe(report_directory: &Path) {
         &mut PerformanceAttribution::disabled(),
     )
     .expect("qwen35-moe loads synthetic fixture");
-    model
-        .enable_draft_tree_verification()
-        .expect("qwen35-moe draft-tree verification enables");
-    let tree_rows = build_sixteen_row_branching_tree(fixture.anchor_token_id);
-
-    let mut warmup_state = model.empty_decoder_state(256).expect("warmup state");
-    let _ = model
-        .forward_chunk(&fixture.prompt_tokens, 0, &mut warmup_state)
-        .expect("qwen35-moe prefill warmup");
-    let _ = model
-        .verify_draft_tree_for_measurement(
-            &tree_rows,
-            fixture.prompt_tokens.len() as u32,
-            &mut warmup_state,
-            &[],
-        )
-        .expect("qwen35-moe verify16 warmup");
-
-    let mut prefill_state = model.empty_decoder_state(256).expect("prefill state");
-    let prefill_summary = measure_job(
-        &mut MoePrefillJob {
-            job_name: format!("{}_prefill", family.label()),
-            model: &model,
-            prompt_tokens: &fixture.prompt_tokens,
-            decoder_state: &mut prefill_state,
-        },
-        ReportLocation {
-            title: "Four-family isolation prefill baseline",
-            directory: report_directory,
-            file_base: &format!("{}_prefill", family.label()),
-        },
-    )
-    .expect("qwen35-moe prefill profile succeeds");
-    eprintln!(
-        "[four-family-isolation-profile] family={} phase=prefill launches={} gpu_ms={:.3}",
-        family.label(),
-        prefill_summary.executed_node_count,
-        prefill_summary.gpu_execution_microseconds / 1_000.0
-    );
-
-    let mut verify_base_state = model.empty_decoder_state(256).expect("verify base state");
-    let _ = model
-        .forward_chunk(&fixture.prompt_tokens, 0, &mut verify_base_state)
-        .expect("qwen35-moe verify base prefill");
-    let verify_summary = measure_job(
-        &mut MoeVerify16Job {
-            job_name: format!("{}_verify16", family.label()),
-            model: &model,
-            tree_rows: &tree_rows,
-            anchor_position: fixture.prompt_tokens.len() as u32,
-            decoder_state: &mut verify_base_state,
-        },
-        ReportLocation {
-            title: "Four-family isolation verify16 baseline",
-            directory: report_directory,
-            file_base: &format!("{}_verify16", family.label()),
-        },
-    )
-    .expect("qwen35-moe verify16 profile succeeds");
-    eprintln!(
-        "[four-family-isolation-profile] family={} phase=verify16 launches={} gpu_ms={:.3}",
-        family.label(),
-        verify_summary.executed_node_count,
-        verify_summary.gpu_execution_microseconds / 1_000.0
+    profile_loaded_isolated_family(
+        family,
+        model,
+        &fixture.prompt_tokens,
+        fixture.anchor_token_id,
+        report_directory,
     );
 }
 
@@ -682,7 +470,7 @@ fn should_profile_four_family_isolation_baselines() {
             SyntheticFamily::PrismTernary => profile_prism_ternary(&report_directory),
             SyntheticFamily::SparseQwen35Moe => profile_qwen35_moe(&report_directory),
             SyntheticFamily::Qwen4HybridFourLane => {
-                profile_single_family(family, &report_directory);
+                profile_qwen4_four_lane(family, &report_directory);
             }
         }
     }

@@ -165,6 +165,13 @@ measurements:
     features: ["direct-mlx", "performance-measurement"]
     case_budget_seconds: 180
     builds_workspace_binaries: true
+  - name: flash-next-tiled-expert-verdict
+    description: "Four Qwen3.8-Flash-Next 4-bit group-32 (512E/10, N=640, K=2560) routed-expert layers at 4,096 tokens: group-32 tiled kernels against MLX's sorted gather_qmm (#3765). Fails on any differing bit. No model; under two minutes."
+    test: "performance_measurement"
+    filter: "flash_next_4bit_group_32_tiled_routed_experts_against"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 180
+    builds_workspace_binaries: false
   - name: tiel-6bit-tile-rows
     description: "Tile-schedule races at the 6-bit 35B-A3B's shapes against the served 96-row and 64-row tiles. No model; about a minute."
     test: "performance_measurement"
@@ -408,4 +415,28 @@ measurements:
     test: "installed_model_contracts"
     filter: "should_profile_and_confirm_qwen35_dense_prefill_and_decode"
     case_budget_seconds: 420
+    builds_workspace_binaries: false
+  - name: qwen35-moe-profiler-audit
+    description: "Paired 12-round mlx-performance-profiler races (Hv=32/64 GDN sequential vs NAX chunkwise and DFlash2 GPU-picked+shortlist vs legacy) plus served T=0.7 prefill/decode confirmation on an installed qwen35-moe model (#3765). Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_profile_and_confirm_qwen35_moe_prefill_and_decode"
+    case_budget_seconds: 600
+    builds_workspace_binaries: false
+  - name: prism-ternary-profiler-audit
+    description: "Paired 12-round mlx-performance-profiler races (Hv=16/32/48 GDN NAX chunkwise, prefill cadence, and qg=4/6 DFlash2 GPU-picked+Hadamard shortlist) plus served T=0.7 confirmation on an installed prism-ternary model (#3765). Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_profile_and_confirm_prism_ternary_prefill_and_decode"
+    case_budget_seconds: 540
+    builds_workspace_binaries: false
+  - name: qwen4-hybrid-profiler-audit
+    description: "Served prefill/decode confirmation (including same-sitting Dual ANE+GPU A-B-A prefill race when ANE sidecars are present) on an installed qwen4-hybrid model at native T=1.0 (qwen4_moe) or T=0.7 (qwen4_exp) (#3765). Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_profile_and_confirm_qwen4_hybrid_prefill_and_decode"
+    case_budget_seconds: 720
+    builds_workspace_binaries: false
+  - name: bonsai-ane-profiler-audit
+    description: "Pure-ANE (0.0 GB GPU) served coding prefill, T=0.7 decode, and code-refactoring ContextCopyProposer + DFlash2 confirmation on an installed bonsai-ane bundle (#3765). Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_profile_and_confirm_bonsai_ane_prefill_and_decode"
+    case_budget_seconds: 600
     builds_workspace_binaries: false

@@ -88,7 +88,9 @@ impl Qwen3_5VisionWeights {
                 vision_tensor_name.clone(),
                 VisionTensorLocation {
                     source_file_position,
-                    stored_tensor_name: vision_tensor_name.clone(),
+                    stored_tensor_name: validated_artifact
+                        .shard_index()
+                        .stored_tensor_name_for(vision_tensor_name),
                 },
             );
         }

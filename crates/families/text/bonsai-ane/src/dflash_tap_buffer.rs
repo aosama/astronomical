@@ -166,6 +166,7 @@ impl PendingTapBuffer {
         if !is_contiguous {
             self.first_position = incoming_first_pos;
             self.token_ids.clear();
+            self.prefix_before_first_position = None;
             for tap_buffer in &mut self.taps_by_layer {
                 tap_buffer.clear();
             }
@@ -184,6 +185,7 @@ impl PendingTapBuffer {
             kept_width,
             dropped_width,
         );
+        self.advance_prefix_with_dropped_tokens(incoming_tokens, current_width, dropped_width);
         if dropped_width < current_width {
             self.token_ids.drain(0..dropped_width);
             self.token_ids.extend_from_slice(incoming_tokens);
@@ -196,6 +198,32 @@ impl PendingTapBuffer {
         self.refresh_prefix_before_first_position(full_prompt_tokens);
     }
 
+    /// Extends `prefix_before_first_position` with any contiguous buffered tokens
+    /// sliding out of `sliding_window` during decode/copy steps (`full_prompt_tokens == None`)
+    /// so `prefix_before_first_position.len()` stays strictly equal to `first_position`.
+    fn advance_prefix_with_dropped_tokens(
+        &mut self,
+        incoming_tokens: &[u32],
+        current_width: usize,
+        dropped_width: usize,
+    ) {
+        if dropped_width == 0 {
+            return;
+        }
+        if let Some(prefix) = self.prefix_before_first_position.as_mut() {
+            if prefix.len() == self.first_position {
+                if dropped_width <= current_width {
+                    prefix.extend_from_slice(&self.token_ids[..dropped_width]);
+                } else {
+                    prefix.extend_from_slice(&self.token_ids);
+                    prefix.extend_from_slice(&incoming_tokens[..dropped_width - current_width]);
+                }
+            } else {
+                self.prefix_before_first_position = None;
+            }
+        }
+    }
+
     fn refresh_prefix_before_first_position(&mut self, full_prompt_tokens: Option<&[u32]>) {
         if let Some(prompt_tokens) = full_prompt_tokens
             && self.first_position <= prompt_tokens.len()
@@ -203,6 +231,12 @@ impl PendingTapBuffer {
             self.prefix_before_first_position = Some(prompt_tokens[..self.first_position].to_vec());
         } else if self.first_position == 0 {
             self.prefix_before_first_position = Some(Vec::new());
+        } else if self
+            .prefix_before_first_position
+            .as_ref()
+            .is_some_and(|prefix| prefix.len() != self.first_position)
+        {
+            self.prefix_before_first_position = None;
         }
     }
 }
@@ -313,5 +347,37 @@ mod tests {
         buffer.discard_trailing_tokens(5);
         assert_eq!(buffer.pending_token_count(), 0);
         assert!(buffer.pending_taps()[0].is_empty());
+    }
+
+    #[test]
+    fn should_advance_prefix_before_first_position_when_decode_taps_slide_past_window() {
+        let mut buffer = PendingTapBuffer::new(2, 4, 1);
+        let full_prompt = [10_u32, 11, 12, 13, 14, 15];
+        buffer.append_channel_major_taps(
+            &[vec![1, 2, 3, 4, 10, 20, 30, 40]],
+            &[12, 13, 14, 15],
+            2,
+            Some(&full_prompt),
+        );
+        assert_eq!(buffer.first_pending_position(), 2);
+        assert_eq!(
+            buffer.prefix_before_first_position(),
+            Some(&[10_u32, 11][..])
+        );
+
+        // Appending 3 decode/copy tokens without `full_prompt_tokens` drops [12, 13, 14]
+        // and must extend `prefix_before_first_position` so `prefix.len() == first_position` (5).
+        buffer.append_channel_major_taps(&[vec![5, 6, 7, 50, 60, 70]], &[16, 17, 18], 6, None);
+        assert_eq!(buffer.first_pending_position(), 5);
+        assert_eq!(buffer.pending_token_ids(), &[15, 16, 17, 18]);
+        assert_eq!(
+            buffer.prefix_before_first_position(),
+            Some(&[10_u32, 11, 12, 13, 14][..])
+        );
+
+        // Non-contiguous gap without prompt tokens clears prefix rather than leaving stale length.
+        buffer.append_channel_major_taps(&[vec![9, 90]], &[99], 20, None);
+        assert_eq!(buffer.first_pending_position(), 20);
+        assert_eq!(buffer.prefix_before_first_position(), None);
     }
 }

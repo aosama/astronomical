@@ -1,6 +1,7 @@
 // Helpers of the tiled sorted-expert 2-bit, 4-bit, 5-bit, 6-bit, and 8-bit matmuls
 // (the gate/up kernel with its SwiGLU epilogue, including mixed 4/8 and 8/4
-// gate/up pairs, and the plain kernel the down projection takes). They follow
+// gate/up pairs, and the plain kernel the down projection takes; 4-bit kernels
+// support both group-64 and group-32 affine quantization). They follow
 // astro_primitive_sorted_expert_matmul.h, whose fragments and matrix-unit
 // operation they reuse. Each width dequantizes here as MLX's own `dequantize`
 // does for that width, so a staged weight is MLX's to the bit.
@@ -31,7 +32,7 @@ using namespace astro_sorted_expert;
 
 // Output columns a threadgroup computes, in two 32-column simdgroups.
 constant constexpr int kTileColumns = 64;
-// K depth of one weight step: one 64-value quantization group a weight row.
+// K depth of one weight step: 64 weights (one group-64 block or two group-32 blocks).
 constant constexpr int kStepDepth = 64;
 // A staged weight row: 16 bytes of padding, as MLX pads its tiles.
 constant constexpr int kPaddedStep = kStepDepth + 8;
@@ -283,15 +284,19 @@ struct HeldHalfGroup<8> {
   }
 };
 
-// Bytes of one 64-value group of a weight row at BITS bits.
+// Bytes of one 64-value K step of a weight row at BITS bits.
 template <int BITS>
 inline constexpr int group_bytes() {
   return 8 * BITS;
 }
 
 // One loader thread's share of every weight step: half (thread % 2) of tile
-// row thread / 2, from the stack and row the caller chose.
-template <int BITS>
+// row thread / 2, from the stack and row the caller chose. Because each loader
+// thread already holds one 32-weight half-step (HeldHalfGroup<BITS>), supporting
+// GS == 32 alongside GS == 64 only shifts the initial scale/bias pointer by
+// half_index and advances by 2 groups per 64-deep step — zero extra registers,
+// zero extra threadgroup SRAM, and zero inner-loop changes.
+template <int BITS, int GS = 64>
 struct WeightStepLoader {
   const device uchar* packed;
   const device bfloat* scales;
@@ -302,9 +307,10 @@ struct WeightStepLoader {
   bfloat held_bias;
 
   inline void fetch(int step) thread {
+    constexpr int kGroupsPerStep = kStepDepth / GS;
     held.fetch(packed + step * group_bytes<BITS>());
-    held_scale = scales[step];
-    held_bias = biases[step];
+    held_scale = scales[step * kGroupsPerStep];
+    held_bias = biases[step * kGroupsPerStep];
   }
 
   inline void store(threadgroup bfloat* weight_buffer) thread {
@@ -315,7 +321,7 @@ struct WeightStepLoader {
 // Loader that selects between GATE_BITS and UP_BITS per simdgroup when a
 // paired gate/up layer mixes quantization widths (for example 4-bit gate with
 // 8-bit up on OptiQ layers 1-2, or 8-bit gate with 4-bit up on layer 3).
-template <int GATE_BITS, int UP_BITS>
+template <int GATE_BITS, int UP_BITS, int GS = 64>
 struct PairWeightStepLoader {
   bool reads_up;
   const device uchar* packed;
@@ -335,20 +341,22 @@ struct PairWeightStepLoader {
     reads_up = is_up;
     const int bits = is_up ? UP_BITS : GATE_BITS;
     const int step_bytes = 8 * bits;
+    const int half_group_offset = (GS == 32) ? half_index : 0;
     packed = base_packed + weight_row * (k_width * bits / 8) + (step_bytes / 2) * half_index;
-    scales = base_scales + weight_row * (k_width / 64);
-    biases = base_biases + weight_row * (k_width / 64);
+    scales = base_scales + weight_row * (k_width / GS) + half_group_offset;
+    biases = base_biases + weight_row * (k_width / GS) + half_group_offset;
     slot_offset = tile_slot_offset;
   }
 
   inline void fetch(int step) thread {
+    constexpr int kGroupsPerStep = kStepDepth / GS;
     if (reads_up) {
       held.up.fetch(packed + step * group_bytes<UP_BITS>());
     } else {
       held.gate.fetch(packed + step * group_bytes<GATE_BITS>());
     }
-    held_scale = scales[step];
-    held_bias = biases[step];
+    held_scale = scales[step * kGroupsPerStep];
+    held_bias = biases[step * kGroupsPerStep];
   }
 
   inline void store(threadgroup bfloat* weight_buffer) thread {
@@ -360,17 +368,18 @@ struct PairWeightStepLoader {
   }
 };
 
-template <int BITS>
-struct PairWeightStepLoader<BITS, BITS> {
-  WeightStepLoader<BITS> inner;
+template <int BITS, int GS>
+struct PairWeightStepLoader<BITS, BITS, GS> {
+  WeightStepLoader<BITS, GS> inner;
 
   inline void init(bool /*is_up*/, const device uchar* base_packed, const device bfloat* base_scales,
                    const device bfloat* base_biases, long weight_row, int k_width,
                    int half_index, int tile_slot_offset) thread {
+    const int half_group_offset = (GS == 32) ? half_index : 0;
     inner.packed = base_packed + weight_row * (k_width * BITS / 8) +
                    (group_bytes<BITS>() / 2) * half_index;
-    inner.scales = base_scales + weight_row * (k_width / 64);
-    inner.biases = base_biases + weight_row * (k_width / 64);
+    inner.scales = base_scales + weight_row * (k_width / GS) + half_group_offset;
+    inner.biases = base_biases + weight_row * (k_width / GS) + half_group_offset;
     inner.slot_offset = tile_slot_offset;
   }
 

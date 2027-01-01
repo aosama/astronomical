@@ -121,16 +121,25 @@ impl Qwen3_5TextModel {
         self.all_expert_layers_are_resident()
     }
 
-    /// Synchronizes `NgramTable`'s `macos_file_cache` bypass policy with current
-    /// expert residency: bypass (`F_NOCACHE`) whenever any expert layer streams
-    /// from SSD under memory pressure, and allow `macos_file_cache` reuse when
-    /// every expert layer is resident.
+    /// Synchronizes `NgramTable`'s `macos_file_cache` bypass policy with the
+    /// active subfamily execution policy and live `astro_expert_cache`
+    /// residency: `Qwen4Exp` (`Flash-Next`) always enables `F_NOCACHE` so
+    /// scattered reads across its ~30 GB N-gram table never evict unified
+    /// memory pages, whereas `Qwen4Moe` (`35B-A3B`) reuses `macos_file_cache`
+    /// pages when all 40 expert layers fit in RAM and switches to `F_NOCACHE`
+    /// only when expert layers stream from SSD.
     pub(in crate::qwen3_5_text::model) fn sync_ngram_macos_file_cache_policy(&self) -> bool {
         let every_expert_layer_resident = self.all_expert_layers_are_resident();
         if let Some(ngram_table) =
             crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::ngram_table(&self.base)
         {
-            ngram_table.set_bypass_macos_file_cache(!every_expert_layer_resident);
+            let policy = crate::policy::resolve_qwen4_hybrid_execution_policy(
+                &self.config,
+                crate::policy::detected_host_prompt_chunk_gpu(),
+            );
+            let should_bypass =
+                policy.ngram_always_bypass_macos_file_cache || !every_expert_layer_resident;
+            ngram_table.set_bypass_macos_file_cache(should_bypass);
         }
         every_expert_layer_resident
     }

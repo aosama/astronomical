@@ -1,6 +1,8 @@
-//! Pure-ANE DFlash2 speculative decoding runtime for `bonsai-ane` (issues #3506, #3551).
+//! Pure-ANE DFlash2 + zero-drafter `ContextCopyProposer` speculative decoding
+//! runtime for `bonsai-ane` (issues #3506, #3551, #3765).
 //!
 //! Coordinates lazy loading of `drafter.mlmodelc` + host Q8 `selector_codebooks.bin`,
+//! zero-drafter verbatim suffix/code copy rounds via `ContextCopyProposer`,
 //! sliding-window prompt-tail tap buffering, zero-cost in-memory drafter KV
 //! prefix rewind across multi-turn chats and `astro_ssd_prompt_cache` restores,
 //! linear-chain candidate selection via `engine-core`, `verify_<W>` execution on
@@ -9,35 +11,27 @@
 //! GPU memory.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use engine_core::speculative_decoding::dflash_drafter::{
-    DraftTreeOptions, HostLinearChainInputs, HostQ8Codebook, KeyedNoise, select_host_linear_chain,
-};
-use engine_core::speculative_decoding::keyed_sampling::{RequestKeyedNoise, keyed_sample};
-use engine_core::speculative_decoding::verification_decision::TargetDistribution;
 use ipc_protocol::{DraftingSkipReason, RequestDraftingStatistics};
-use model_discovery::families::bonsai_ane::{
-    BonsaiAneDrafterAttentionKind, BonsaiAneDrafterManifest,
-};
-use neural_engine::core_ml::CoreMlComputeUnits;
-use neural_engine::decoder_run::dflash_drafter_runner::{DFlashDrafterRunner, DrafterRunnerError};
-use neural_engine::decoder_run::dflash_selector_codebooks::{
-    SelectorCodebookFileError, read_selector_codebooks_file,
-};
-use neural_engine::decoder_run::locked_surface_sampling::{
-    FilteredTargetDistribution, SamplingParameters,
-};
+use model_discovery::families::bonsai_ane::BonsaiAneDrafterManifest;
+use neural_engine::decoder_run::dflash_drafter_runner::DrafterRunnerError;
+use neural_engine::decoder_run::dflash_selector_codebooks::SelectorCodebookFileError;
+use neural_engine::decoder_run::locked_surface_sampling::SamplingParameters;
 use neural_engine::decoder_run::packed_ternary_lexicon::PackedTernaryLexicon;
 use neural_engine::decoder_run::run_error::DecoderRunError;
 use neural_engine::decoder_run::stateful_decoder_stack::StatefulDecoderStack;
-use neural_engine::documents::dflash_drafter::{DFlashDrafterShape, DrafterLayerAttentionKind};
+use text_generation::speculative::context_copy_proposer::ContextCopyProposer;
 use thiserror::Error;
 
+use crate::dflash_chain_verification::{
+    build_padded_verify_block, select_linear_draft_tokens, verify_linear_chain,
+};
+pub use crate::dflash_drafter_state::{BonsaiAneDrafterState, drafter_shape_from_manifest};
 use crate::dflash_payoff::AneSpeculationPayoff;
 use crate::dflash_tap_buffer::PendingTapBuffer;
 use crate::loader::LoadedBonsaiAneModel;
+use crate::policy::{BonsaiAneExecutionPolicy, resolve_bonsai_ane_execution_policy};
 
 #[derive(Debug, Error)]
 pub enum AneSpeculationError {
@@ -51,171 +45,31 @@ pub enum AneSpeculationError {
     DecoderRun(#[from] DecoderRunError),
 }
 
-/// Converts a manifest's drafter entry into the `neural-engine` shape descriptor.
-#[must_use]
-pub fn drafter_shape_from_manifest(drafter: &BonsaiAneDrafterManifest) -> DFlashDrafterShape {
-    DFlashDrafterShape {
-        hidden_size: drafter.hidden_channels,
-        intermediate_size: drafter.intermediate_channels,
-        attention_head_count: drafter.attention_heads,
-        key_value_head_count: drafter.key_value_heads,
-        head_dimension: drafter.head_dimension,
-        block_size: drafter.block_size,
-        target_tap_count: drafter.target_layer_ids.len(),
-        sliding_window: drafter.sliding_window,
-        kv_slot_count: drafter.kv_slot_count,
-        ingest_context_width: drafter.ingest_context_width,
-        layer_attention: drafter
-            .layer_attention
-            .iter()
-            .map(|kind| match kind {
-                BonsaiAneDrafterAttentionKind::SlidingWindow => {
-                    DrafterLayerAttentionKind::SlidingWindow
-                }
-                BonsaiAneDrafterAttentionKind::Full => DrafterLayerAttentionKind::Full,
-            })
-            .collect(),
-        block_is_causal: drafter.block_is_causal,
-        conv_kernel_size: drafter.conv_kernel_size,
-        conv_group_size: drafter.conv_group_size,
-        selector_rank: drafter.selector_rank,
-        rms_norm_epsilon: drafter.rms_norm_epsilon,
-        rope_theta: drafter.rope_theta,
-    }
-}
-
-struct HostSelectorCodebooks {
-    predecessor: HostQ8Codebook,
-    successor: HostQ8Codebook,
-}
-
-/// Model-scoped DFlash2 drafter handle held by `LoadedBonsaiAneModel`.
-///
-/// Defers loading `drafter.mlmodelc` and `selector_codebooks.bin` until
-/// background warmup finishes or the first speculative decode round runs.
-pub struct BonsaiAneDrafterState {
-    bundle_directory: PathBuf,
-    manifest: BonsaiAneDrafterManifest,
-    runner: Option<DFlashDrafterRunner>,
-    codebooks: Option<HostSelectorCodebooks>,
-    block_embeddings_scratch: Vec<u16>,
-}
-
-impl BonsaiAneDrafterState {
-    #[must_use]
-    pub fn open(bundle_directory: &Path, manifest: BonsaiAneDrafterManifest) -> Self {
-        let block_buf_len = manifest.hidden_channels * manifest.block_size;
-        Self {
-            bundle_directory: bundle_directory.to_path_buf(),
-            manifest,
-            runner: None,
-            codebooks: None,
-            block_embeddings_scratch: vec![0_u16; block_buf_len],
-        }
-    }
-
-    #[must_use]
-    pub fn manifest(&self) -> &BonsaiAneDrafterManifest {
-        &self.manifest
-    }
-
-    #[must_use]
-    pub(crate) fn is_runner_loaded(&self) -> bool {
-        self.runner.is_some()
-    }
-
-    #[must_use]
-    pub(crate) fn runner_load_target(&self) -> (PathBuf, DFlashDrafterShape) {
-        (
-            self.bundle_directory.join(&self.manifest.drafter_file),
-            drafter_shape_from_manifest(&self.manifest),
-        )
-    }
-
-    /// Rewinds the resident drafter KV buffer to `restored_prefix_tokens` when
-    /// it already holds a valid window covering `[0 .. restored_prefix_tokens.len())`.
-    #[must_use]
-    pub(crate) fn rewind_to_restored_prefix(&mut self, restored_prefix_tokens: &[u32]) -> bool {
-        if restored_prefix_tokens.is_empty() {
-            return false;
-        }
-        self.runner
-            .as_mut()
-            .is_some_and(|runner| runner.rewind_to_matching_prefix(restored_prefix_tokens))
-    }
-
-    /// Installs a pre-loaded [`DFlashDrafterRunner`] and ensures host Q8
-    /// `selector_codebooks.bin` is loaded so the first decode round never
-    /// blocks on Core ML specialization.
-    pub(crate) fn install_loaded_runner(
-        &mut self,
-        runner: DFlashDrafterRunner,
-    ) -> Result<(), AneSpeculationError> {
-        self.runner = Some(runner);
-        self.ensure_codebooks_loaded()
-    }
-
-    /// Ensures `drafter.mlmodelc` and optional `selector_codebooks.bin` are resident.
-    pub fn ensure_loaded(&mut self) -> Result<(), AneSpeculationError> {
-        if self.runner.is_none() {
-            let (model_path, shape) = self.runner_load_target();
-            let runner = DFlashDrafterRunner::load(
-                &model_path,
-                shape,
-                CoreMlComputeUnits::CpuAndNeuralEngine,
-            )?;
-            self.runner = Some(runner);
-        }
-        self.ensure_codebooks_loaded()
-    }
-
-    fn ensure_codebooks_loaded(&mut self) -> Result<(), AneSpeculationError> {
-        if self.codebooks.is_none()
-            && let Some(codebooks_file) = &self.manifest.selector_codebooks_file
-        {
-            let loaded = read_selector_codebooks_file(&self.bundle_directory.join(codebooks_file))?;
-            let predecessor = HostQ8Codebook::from_parts(
-                loaded.predecessor_words,
-                loaded.predecessor_scales_f32,
-                loaded.predecessor_biases_f32,
-                loaded.vocabulary_size,
-                loaded.rank,
-            )
-            .ok_or(AneSpeculationError::InvalidCodebookParts)?;
-            let successor = HostQ8Codebook::from_parts(
-                loaded.successor_words,
-                loaded.successor_scales_f32,
-                loaded.successor_biases_f32,
-                loaded.vocabulary_size,
-                loaded.rank,
-            )
-            .ok_or(AneSpeculationError::InvalidCodebookParts)?;
-            self.codebooks = Some(HostSelectorCodebooks {
-                predecessor,
-                successor,
-            });
-        }
-        Ok(())
-    }
-}
-
-/// Opens a request's DFlash2 speculation session, rewinding resident drafter KV
-/// when `astro_ssd_prompt_cache` restored a shared conversation prefix.
+/// Opens a request's DFlash2 + `ContextCopyProposer` speculation session,
+/// resolving [`BonsaiAneExecutionPolicy`] from `drafter_manifest.hidden_channels`
+/// and rewinding resident drafter KV when `astro_ssd_prompt_cache` restored a
+/// shared conversation prefix.
 #[must_use]
 pub(crate) fn open_request_speculation_session(
     loaded: &mut LoadedBonsaiAneModel,
     keyed_seed: u64,
-    restored_prefix_tokens: &[u32],
+    full_prompt_tokens: &[u32],
+    restored_prefix_len: usize,
 ) -> Option<AneSpeculationSession> {
     let drafter_manifest = loaded.manifest.drafter.as_ref()?;
+    let policy = resolve_bonsai_ane_execution_policy(drafter_manifest.hidden_channels);
+    let clamped_restored = restored_prefix_len.min(full_prompt_tokens.len());
+    let restored_prefix_tokens = &full_prompt_tokens[..clamped_restored];
     let drafter_already_aligned = loaded
         .drafter
         .as_mut()
         .is_some_and(|drafter| drafter.rewind_to_restored_prefix(restored_prefix_tokens));
-    Some(AneSpeculationSession::new_with_alignment(
+    Some(AneSpeculationSession::new_with_policy(
         keyed_seed,
         drafter_manifest,
         drafter_already_aligned,
+        policy,
+        full_prompt_tokens,
     ))
 }
 
@@ -236,28 +90,50 @@ pub(crate) fn finalize_request_speculation(
 }
 
 /// Per-request speculative decoding state: buffered prompt/round taps, queued
-/// verified tokens waiting for per-tick emission, payoff guard, and telemetry.
+/// verified tokens waiting for per-tick emission, zero-drafter suffix copier,
+/// payoff guard, and telemetry.
 pub(crate) struct AneSpeculationSession {
     keyed_seed: u64,
     sliding_window: usize,
+    minimum_context_copy_match_tokens: usize,
     tap_buffer: PendingTapBuffer,
     drafter_initialized: bool,
     queued_tokens: VecDeque<u32>,
     payoff: AneSpeculationPayoff,
+    context_copy: Option<ContextCopyProposer>,
+    has_indexed_first_reply_token: bool,
     statistics: RequestDraftingStatistics,
 }
 
 impl AneSpeculationSession {
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn new_with_alignment(
         keyed_seed: u64,
         manifest: &BonsaiAneDrafterManifest,
         drafter_already_aligned: bool,
     ) -> Self {
+        let policy = resolve_bonsai_ane_execution_policy(manifest.hidden_channels);
+        Self::new_with_policy(keyed_seed, manifest, drafter_already_aligned, policy, &[])
+    }
+
+    #[must_use]
+    pub(crate) fn new_with_policy(
+        keyed_seed: u64,
+        manifest: &BonsaiAneDrafterManifest,
+        drafter_already_aligned: bool,
+        policy: BonsaiAneExecutionPolicy,
+        full_prompt_tokens: &[u32],
+    ) -> Self {
         let tap_count = manifest.target_layer_ids.len();
+        let wide_copy_enabled = manifest.block_size > 8;
+        let context_copy = policy.enable_zero_drafter_context_copy.then(|| {
+            ContextCopyProposer::from_prompt(full_prompt_tokens, wide_copy_enabled, None, None)
+        });
         Self {
             keyed_seed,
             sliding_window: manifest.sliding_window,
+            minimum_context_copy_match_tokens: policy.minimum_context_copy_match_tokens,
             tap_buffer: PendingTapBuffer::new(
                 manifest.hidden_channels,
                 manifest.sliding_window,
@@ -265,7 +141,11 @@ impl AneSpeculationSession {
             ),
             drafter_initialized: drafter_already_aligned,
             queued_tokens: VecDeque::new(),
-            payoff: AneSpeculationPayoff::new(),
+            payoff: AneSpeculationPayoff::with_initial_break_even(
+                policy.initial_break_even_kept_per_round,
+            ),
+            context_copy,
+            has_indexed_first_reply_token: false,
             statistics: RequestDraftingStatistics::NONE,
         }
     }
@@ -293,6 +173,18 @@ impl AneSpeculationSession {
             statistics.skip_reason = Some(DraftingSkipReason::PayoffStop);
         }
         statistics
+    }
+
+    /// Appends newly committed decoder tokens to `context_copy` in exact
+    /// lockstep with `StatefulDecoderStack` state commits.
+    pub(crate) fn record_committed_context_tokens(&mut self, committed_token_ids: &[u32]) {
+        if committed_token_ids.is_empty() {
+            return;
+        }
+        self.has_indexed_first_reply_token = true;
+        if let Some(proposer) = self.context_copy.as_mut() {
+            proposer.extend_committed(committed_token_ids);
+        }
     }
 
     /// Withdraws unemitted queued speculative tokens and trims trailing tap columns.
@@ -368,17 +260,146 @@ impl AneSpeculationSession {
         stack.can_verify_block(block_size)
     }
 
-    /// Notes one plain `reply_1` fallback token and its wall-clock latency,
-    /// returning `true` when tap capture is needed to keep drafter context contiguous.
-    pub(crate) fn note_fallback_token(&mut self, plain_elapsed_ms: f64) -> bool {
+    /// Records a committed plain `reply_1` fallback token into `context_copy`
+    /// and updates the payoff timer, returning `true` when tap capture is
+    /// required to keep drafter KV continuity unbroken.
+    pub(crate) fn note_fallback_committed_token(
+        &mut self,
+        committed_token_id: u32,
+        plain_elapsed_ms: f64,
+        speculation_is_resident: bool,
+    ) -> bool {
+        self.record_committed_context_tokens(&[committed_token_id]);
         self.payoff.record_plain_token(plain_elapsed_ms);
-        self.payoff.should_record_plain_step_taps()
+        !speculation_is_resident || self.payoff.should_record_plain_step_taps()
     }
 
-    /// Runs one complete pure-ANE DFlash2 speculative round starting from
-    /// `anchor_token_id` (not yet in target state), commits the accepted prefix
-    /// to `stack`, queues the verified tokens, and returns the first token to emit.
+    /// Queries `ContextCopyProposer` for a high-confidence zero-drafter suffix
+    /// continuation (`1..=proposal_slots` tokens) before touching `drafter.mlmodelc`.
+    pub(crate) fn try_propose_zero_drafter_copy(
+        &mut self,
+        proposal_slots: usize,
+    ) -> Option<Vec<u32>> {
+        if self.payoff.is_cooling_down() || proposal_slots == 0 {
+            return None;
+        }
+        let proposer = self.context_copy.as_mut()?;
+        let copied_chain = proposer.propose_for_dflash_skip(proposal_slots);
+        let match_length = proposer.take_last_standalone_match_length().unwrap_or(0);
+        if copied_chain.is_empty() || match_length < self.minimum_context_copy_match_tokens {
+            return None;
+        }
+        Some(copied_chain)
+    }
+
+    /// Runs one complete pure-ANE speculative round starting from
+    /// `anchor_token_id` (not yet in target state), taking the zero-drafter
+    /// `ContextCopyProposer` fast path when a suffix match is available and
+    /// falling back to neural `DFlash2` otherwise.
     pub(crate) fn run_speculative_round(
+        &mut self,
+        drafter: &mut BonsaiAneDrafterState,
+        stack: &mut StatefulDecoderStack,
+        lexicon: &PackedTernaryLexicon,
+        anchor_token_id: u32,
+        sampling: SamplingParameters,
+    ) -> Result<u32, AneSpeculationError> {
+        let block_size = drafter.manifest.block_size;
+        let proposal_slots = block_size - 1;
+        self.record_committed_context_tokens(&[anchor_token_id]);
+
+        if let Some(copied_chain) = self.try_propose_zero_drafter_copy(proposal_slots) {
+            return self.run_zero_drafter_copy_round(
+                stack,
+                lexicon,
+                anchor_token_id,
+                &copied_chain,
+                block_size,
+                sampling,
+            );
+        }
+
+        self.run_neural_dflash_round(drafter, stack, lexicon, anchor_token_id, sampling)
+    }
+
+    fn run_zero_drafter_copy_round(
+        &mut self,
+        stack: &mut StatefulDecoderStack,
+        lexicon: &PackedTernaryLexicon,
+        anchor_token_id: u32,
+        copied_chain: &[u32],
+        block_size: usize,
+        sampling: SamplingParameters,
+    ) -> Result<u32, AneSpeculationError> {
+        let verify_was_cold =
+            !stack.is_verify_block_resident(block_size) || !stack.are_speculative_heads_loaded();
+        let round_started = Instant::now();
+        let anchor_position = stack.position() as u64;
+        let verify_tokens = build_padded_verify_block(anchor_token_id, copied_chain, block_size);
+        let distributions =
+            stack.step_verify_block_distributions_only(&verify_tokens, lexicon, sampling)?;
+        let (emitted_chain, accepted_draft_count) = verify_linear_chain(
+            copied_chain,
+            &distributions,
+            anchor_position,
+            sampling,
+            self.keyed_seed,
+        );
+        let committed_count = accepted_draft_count + 1;
+        let mut verified_taps = Vec::new();
+        stack.commit_verified_prefix_and_read_taps(committed_count, &mut verified_taps)?;
+        let round_elapsed_ms = if verify_was_cold {
+            0.0
+        } else {
+            round_started.elapsed().as_secs_f64() * 1_000.0
+        };
+        Ok(self.finish_zero_drafter_copy_round(
+            &verify_tokens[..committed_count],
+            &verified_taps,
+            anchor_position as usize,
+            copied_chain.len(),
+            accepted_draft_count,
+            emitted_chain,
+            round_elapsed_ms,
+        ))
+    }
+
+    /// Commits a verified zero-drafter copy round into `PendingTapBuffer`
+    /// (preserving un-ingested prompt/previous taps!), `ContextCopyProposer`,
+    /// and drafting telemetry, then queues remaining emitted tokens.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finish_zero_drafter_copy_round(
+        &mut self,
+        committed_verify_tokens: &[u32],
+        verified_taps: &[Vec<u16>],
+        anchor_position: usize,
+        proposed_copy_count: usize,
+        accepted_draft_count: usize,
+        emitted_chain: Vec<u32>,
+        round_elapsed_ms: f64,
+    ) -> u32 {
+        self.tap_buffer.append_channel_major_taps(
+            verified_taps,
+            committed_verify_tokens,
+            anchor_position,
+            None,
+        );
+        if committed_verify_tokens.len() > 1 {
+            self.record_committed_context_tokens(&committed_verify_tokens[1..]);
+        }
+        if let Some(proposer) = self.context_copy.as_mut() {
+            proposer.observe_round(accepted_draft_count, proposed_copy_count);
+        }
+        self.statistics
+            .record_round(proposed_copy_count as u32, accepted_draft_count as u32);
+        if accepted_draft_count > 0 {
+            self.payoff
+                .record_speculative_round(accepted_draft_count, round_elapsed_ms);
+        }
+        self.enqueue_and_take_first_emitted(emitted_chain)
+    }
+
+    fn run_neural_dflash_round(
         &mut self,
         drafter: &mut BonsaiAneDrafterState,
         stack: &mut StatefulDecoderStack,
@@ -449,19 +470,25 @@ impl AneSpeculationSession {
             anchor_position as usize,
         );
         stack.commit_verified_prefix_and_read_taps(committed_count, taps_out)?;
+        if committed_count > 1 {
+            self.record_committed_context_tokens(&verify_tokens[1..committed_count]);
+        }
         let round_elapsed_ms = if was_cold {
             0.0
         } else {
             round_started.elapsed().as_secs_f64() * 1_000.0
         };
         self.record_round_stats(proposal_slots, accepted_draft_count, round_elapsed_ms);
+        Ok(self.enqueue_and_take_first_emitted(emitted_chain))
+    }
 
+    fn enqueue_and_take_first_emitted(&mut self, emitted_chain: Vec<u32>) -> u32 {
         let mut emitted_iter = emitted_chain.into_iter();
         let first_emitted = emitted_iter
             .next()
             .expect("verify always produces >= 1 token");
         self.queued_tokens.extend(emitted_iter);
-        Ok(first_emitted)
+        first_emitted
     }
 
     fn sync_pending_taps_into_drafter(
@@ -495,7 +522,11 @@ impl AneSpeculationSession {
         let first_pos = self.tap_buffer.first_pending_position();
         let is_contiguous = self.drafter_initialized && runner.next_context_position() == first_pos;
         if !is_contiguous {
-            if let Some(prefix_before) = self.tap_buffer.prefix_before_first_position() {
+            if let Some(prefix_before) = self
+                .tap_buffer
+                .prefix_before_first_position()
+                .filter(|prefix| prefix.len() == first_pos)
+            {
                 runner.reset_with_prefix(prefix_before)?;
             } else {
                 runner.reset(first_pos)?;
@@ -524,92 +555,6 @@ impl AneSpeculationSession {
         self.payoff
             .record_speculative_round(accepted_draft_count, round_elapsed_ms);
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn select_linear_draft_tokens(
-    codebooks: Option<&HostSelectorCodebooks>,
-    candidate_ids: &[u32],
-    unary_scores: &[f32],
-    selector_projected: &[f32],
-    proposal_slots: usize,
-    top_k: usize,
-    selector_rank: usize,
-    anchor_token_id: u32,
-    anchor_position: u64,
-    sampling: SamplingParameters,
-    keyed_seed: u64,
-) -> Vec<u32> {
-    if let Some(codebooks) = codebooks
-        && selector_rank > 0
-        && selector_projected.len() == proposal_slots * selector_rank
-    {
-        let keyed_noise = RequestKeyedNoise { seed: keyed_seed };
-        let (noise, sampling_temperature): (Option<&dyn KeyedNoise>, f64) =
-            if sampling.temperature > 0.0 {
-                (Some(&keyed_noise), f64::from(sampling.temperature))
-            } else {
-                (None, 1.0)
-            };
-        let options = DraftTreeOptions {
-            sampling_temperature,
-            ..DraftTreeOptions::linear_causal_chain(proposal_slots)
-        };
-        let tree = select_host_linear_chain(
-            &codebooks.predecessor,
-            &codebooks.successor,
-            &HostLinearChainInputs {
-                depth: proposal_slots,
-                candidate_count: top_k,
-                rank: selector_rank,
-                candidate_ids,
-                unary_scores,
-                projected: selector_projected,
-                anchor_token_id,
-                anchor_position,
-            },
-            &options,
-            noise,
-        );
-        return tree.token_ids;
-    }
-    (0..proposal_slots)
-        .map(|slot| candidate_ids[slot * top_k])
-        .collect()
-}
-
-fn verify_linear_chain(
-    draft_tokens: &[u32],
-    distributions: &[FilteredTargetDistribution],
-    anchor_position: u64,
-    sampling: SamplingParameters,
-    keyed_seed: u64,
-) -> (Vec<u32>, usize) {
-    let mut emitted = Vec::with_capacity(distributions.len());
-    let mut accepted_draft_count = 0_usize;
-    for (col, dist) in distributions.iter().enumerate() {
-        let target_pick = if sampling.temperature == 0.0 {
-            dist.argmax_token_id
-        } else {
-            let target_pos = anchor_position + 1 + col as u64;
-            keyed_sample(
-                keyed_seed,
-                target_pos,
-                &TargetDistribution {
-                    token_ids: &dist.token_ids,
-                    probabilities: &dist.probabilities,
-                },
-            )
-            .unwrap_or(dist.argmax_token_id)
-        };
-        emitted.push(target_pick);
-        if col < draft_tokens.len() && target_pick == draft_tokens[col] {
-            accepted_draft_count += 1;
-        } else {
-            break;
-        }
-    }
-    (emitted, accepted_draft_count)
 }
 
 #[cfg(test)]

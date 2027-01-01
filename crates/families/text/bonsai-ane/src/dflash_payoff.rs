@@ -1,10 +1,10 @@
 //! Adaptive wall-clock payoff guard for pure-ANE DFlash2 speculative decoding.
 //!
 //! Compares 16-round decision windows against the measured break-even ratio
-//! (`round_ms / plain_token_ms`, defaulting to `1.45` kept tokens/round when no
-//! plain token has been timed yet), requiring two consecutive below-break-even
-//! windows before entering exponential-backoff plain-decode cooldown
-//! (`32 -> 64 -> 128` tokens, aligned with `DraftRoundPayoff` in `qwen35`).
+//! (`round_ms / plain_token_ms`, seeded from [`BonsaiAneExecutionPolicy`] when
+//! no plain token has been timed yet), requiring two consecutive
+//! below-break-even windows before entering exponential-backoff plain-decode
+//! cooldown (`32 -> 64 -> 128` tokens, aligned with `DraftRoundPayoff`).
 //! Because `COOLDOWN_TAP_WARMUP_TOKENS` matches `INITIAL_COOLDOWN_TOKENS` (`32`),
 //! an initial cooldown captures every plain token's taps with zero position gap
 //! so re-probing never resets `DFlashDrafterRunner`'s conversation KV state
@@ -19,7 +19,7 @@ const MAX_COOLDOWN_TOKENS: usize = 128;
 /// unbroken tap continuity and never triggers `DFlashDrafterRunner::reset`.
 const COOLDOWN_TAP_WARMUP_TOKENS: usize = 32;
 /// Real ANE `round_ms / plain_token_ms` sits around `1.46` on 9B (`114 ms / 78 ms`)
-/// and `~1.55` on 2B/4B; `1.45` avoids false cooldowns before a plain token is timed.
+/// and `~1.52–1.55` on 2B/4B (`BonsaiAneExecutionPolicy` supplies the per-tier prior).
 const DEFAULT_BREAK_EVEN_KEPT: f64 = 1.45;
 const MIN_BREAK_EVEN_KEPT: f64 = 1.25;
 const MAX_BREAK_EVEN_KEPT: f64 = 3.50;
@@ -30,6 +30,7 @@ const BREAK_EVEN_HYSTERESIS: f64 = 0.05;
 /// Per-request adaptive payoff controller for pure-ANE DFlash2 speculation.
 #[derive(Clone, Debug)]
 pub(crate) struct AneSpeculationPayoff {
+    initial_break_even_kept: f64,
     window_rounds: usize,
     window_kept_tokens: usize,
     short_windows_in_a_row: usize,
@@ -42,9 +43,21 @@ pub(crate) struct AneSpeculationPayoff {
 }
 
 impl AneSpeculationPayoff {
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn new() -> Self {
+        Self::with_initial_break_even(DEFAULT_BREAK_EVEN_KEPT)
+    }
+
+    #[must_use]
+    pub(crate) fn with_initial_break_even(initial_break_even: f64) -> Self {
+        let sanitized_initial = if initial_break_even.is_finite() {
+            initial_break_even.clamp(MIN_BREAK_EVEN_KEPT, MAX_BREAK_EVEN_KEPT)
+        } else {
+            DEFAULT_BREAK_EVEN_KEPT
+        };
         Self {
+            initial_break_even_kept: sanitized_initial,
             window_rounds: 0,
             window_kept_tokens: 0,
             short_windows_in_a_row: 0,
@@ -76,7 +89,7 @@ impl AneSpeculationPayoff {
             (Some(round_ms), Some(plain_ms)) if plain_ms > 0.1 => {
                 (round_ms / plain_ms).clamp(MIN_BREAK_EVEN_KEPT, MAX_BREAK_EVEN_KEPT)
             }
-            _ => DEFAULT_BREAK_EVEN_KEPT,
+            _ => self.initial_break_even_kept,
         }
     }
 
@@ -151,13 +164,15 @@ impl AneSpeculationPayoff {
     }
 }
 
-fn update_ewma(slot: &mut Option<f64>, sample: f64) {
-    if !sample.is_finite() || sample <= 0.0 {
+fn update_ewma(ewma_slot: &mut Option<f64>, latency_sample_ms: f64) {
+    if !latency_sample_ms.is_finite() || latency_sample_ms <= 0.0 {
         return;
     }
-    *slot = Some(match *slot {
-        Some(prev) => TIMING_EWMA_ALPHA * sample + (1.0 - TIMING_EWMA_ALPHA) * prev,
-        None => sample,
+    *ewma_slot = Some(match *ewma_slot {
+        Some(previous_ms) => {
+            TIMING_EWMA_ALPHA * latency_sample_ms + (1.0 - TIMING_EWMA_ALPHA) * previous_ms
+        }
+        None => latency_sample_ms,
     });
 }
 
