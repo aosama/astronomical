@@ -21,9 +21,10 @@
 //!    with the GPU contracts and capability probes.
 //!
 //! A source that compiled is remembered by digest under
-//! `target/metal-kernel-check`, so the hook compiles only what changed;
-//! `--fresh` compiles everything, as CI does. `--skip-compile` runs only the
-//! first two checks, for a machine without the Metal toolchain.
+//! `target/metal-kernel-check`, so both the hook and CI compile only what
+//! changed (and recompile everything whenever the Metal compiler version
+//! changes); `--fresh` forces a full recompile. `--skip-compile` runs only
+//! the first two checks, for a machine without the Metal toolchain.
 
 mod alloca_spill_check;
 mod compile_jobs;
@@ -55,7 +56,7 @@ use compile_jobs::kernel_compile_jobs;
 use embedded_kernel_ratchet::embedded_kernel_sites;
 use embedded_program_text::embedded_program_text_sites;
 use kernel_inventory::{KernelInventory, kernel_inventory};
-use offline_compiler::OfflineCompiler;
+use offline_compiler::{OfflineCompiler, resolve_metal_compiler};
 
 const TOOLCHAIN_HINT: &str = "the Metal toolchain is missing: install it with `xcodebuild -downloadComponent MetalToolchain`";
 
@@ -130,6 +131,9 @@ fn compile_failures(
 ) -> Result<Vec<String>, String> {
     let provisioned_sources = native_build::provisioned_mlx_sources(repository_root)
         .map_err(|provisioning_error| provisioning_error.to_string())?;
+    // Resolve the Metal compiler path and version once so every digest
+    // invalidates on toolchain updates and jobs skip repeated xcrun forks.
+    let metal_toolchain = resolve_metal_compiler(TOOLCHAIN_HINT)?;
     let scratch_directory =
         std::env::temp_dir().join(format!("astro-metal-kernel-check-{}", std::process::id()));
     std::fs::create_dir_all(&scratch_directory).map_err(|create_error| create_error.to_string())?;
@@ -137,6 +141,7 @@ fn compile_failures(
         repository_root,
         provisioned_sources.mlx_source_directory,
         scratch_directory.clone(),
+        metal_toolchain,
     );
     let compile_outcome = compile_with(&compiler, inventory, is_fresh_run);
     // Removed whatever the outcome, so a failed run leaves nothing behind.
@@ -157,9 +162,6 @@ fn compile_with(
     }
     let job_count = compile_jobs.len();
     let pending_jobs = compiler.pending_jobs(compile_jobs, is_fresh_run);
-    if !pending_jobs.is_empty() {
-        check_toolchain()?;
-    }
     println!(
         "[check-metal-kernels] compiling {} of {job_count} kernel sources (the rest compiled before)",
         pending_jobs.len()
@@ -173,18 +175,4 @@ fn compile_with(
         ));
     }
     Ok(violations)
-}
-
-/// CI and the hook fail, never skip, when the compiler is missing: a check
-/// that silently does nothing is the failure this check exists to prevent.
-fn check_toolchain() -> Result<(), String> {
-    let version_run = std::process::Command::new("xcrun")
-        .args(["-sdk", "macosx", "metal", "--version"])
-        .output()
-        .map_err(|_| TOOLCHAIN_HINT.to_owned())?;
-    if version_run.status.success() {
-        Ok(())
-    } else {
-        Err(TOOLCHAIN_HINT.to_owned())
-    }
 }

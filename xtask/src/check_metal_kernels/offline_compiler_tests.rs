@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::compile_jobs::CompileJob;
-use super::offline_compiler::OfflineCompiler;
+use super::offline_compiler::{MetalCompilerToolchain, OfflineCompiler};
 
 fn compile_job(full_source: &str, language_version: &'static str) -> CompileJob {
     CompileJob {
@@ -12,10 +12,21 @@ fn compile_job(full_source: &str, language_version: &'static str) -> CompileJob 
 }
 
 fn compiler_in(repository_root: &std::path::Path) -> OfflineCompiler {
+    compiler_with_version(repository_root, "Apple metal version 32023.928")
+}
+
+fn compiler_with_version(
+    repository_root: &std::path::Path,
+    version_signature: &str,
+) -> OfflineCompiler {
     let compiler = OfflineCompiler::new(
         repository_root,
         PathBuf::from("/mlx-src"),
         repository_root.join("scratch"),
+        MetalCompilerToolchain {
+            compiler_path: PathBuf::from("/usr/bin/metal"),
+            version_signature: version_signature.to_owned(),
+        },
     );
     std::fs::create_dir_all(&compiler.compiled_source_store).expect("the store is created");
     compiler
@@ -69,5 +80,31 @@ fn should_find_nothing_to_compile_in_an_empty_list() {
         compiler_in(repository.path())
             .pending_jobs(Vec::new(), true)
             .is_empty()
+    );
+}
+
+#[test]
+fn should_recompile_when_metal_compiler_version_changes() {
+    let repository = tempfile::tempdir().expect("a temporary folder");
+    let previous_compiler =
+        compiler_with_version(repository.path(), "Apple metal version 32023.900");
+    let upgraded_compiler =
+        compiler_with_version(repository.path(), "Apple metal version 32023.928");
+    let first_pending =
+        previous_compiler.pending_jobs(vec![compile_job("kernel A", "metal4.0")], false);
+    let (job_digest, _) = &first_pending[0];
+    std::fs::write(previous_compiler.compiled_source_store.join(job_digest), "")
+        .expect("the compile is remembered");
+    assert!(
+        previous_compiler
+            .pending_jobs(vec![compile_job("kernel A", "metal4.0")], false)
+            .is_empty()
+    );
+    assert_eq!(
+        upgraded_compiler
+            .pending_jobs(vec![compile_job("kernel A", "metal4.0")], false)
+            .len(),
+        1,
+        "a toolchain version change must invalidate cached stamps"
     );
 }
