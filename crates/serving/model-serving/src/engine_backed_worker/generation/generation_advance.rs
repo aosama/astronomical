@@ -232,6 +232,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 expert_residency,
                 mlx_memory_telemetry,
             } => {
+                self.emit_live_neural_engine_telemetry_if_changed(event_writer)
+                    .await?;
                 crate::engine_backed_worker::generation_advance_prefill::emit_generation_preparation_started(
                     &active_generation,
                     expert_residency,

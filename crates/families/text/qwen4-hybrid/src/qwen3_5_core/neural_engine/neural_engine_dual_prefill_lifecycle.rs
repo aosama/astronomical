@@ -262,16 +262,30 @@ pub(crate) fn settle_dual_prefill_engines(
                 .to_owned(),
         });
     }
+    poll_dual_prefill_counters(model, current_status)
+}
+
+/// Read-only live counter poll for active dual-engine prefill slices mid-request
+/// without mutating or releasing active handles (#3794).
+pub(crate) fn poll_dual_prefill_counters(
+    model: &Qwen3_5ModelBase,
+    current_status: &NeuralEnginePrefillStatus,
+) -> Option<NeuralEnginePrefillStatus> {
     let se_snap = model
         .optional_accelerators
         .shared_expert_overlap_engine
         .as_ref()
+        .filter(|e| !e.has_failed())
         .map(|e| e.telemetry_snapshot());
     let attn_snap = model
         .optional_accelerators
         .attention_in_engine
         .as_ref()
+        .filter(|e| !e.has_failed())
         .map(|e| e.telemetry_snapshot());
+    if se_snap.is_none() && attn_snap.is_none() {
+        return None;
+    }
     let new_loaded = u32::try_from(
         se_snap.map_or(0, |t| t.loaded_layer_count) + attn_snap.map_or(0, |t| t.loaded_layer_count),
     )

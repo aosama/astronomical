@@ -168,6 +168,20 @@ where
         self.advance_owner_neural_engine_preparation().await
     }
 
+    async fn poll_live_neural_engine_telemetry(
+        &mut self,
+    ) -> Result<crate::inference_engine::LiveNeuralEngineTelemetryUpdate, InferenceEngineError>
+    {
+        if !Execution::PREPARES_NEURAL_ENGINE_PROGRAMS {
+            return Ok((None, None));
+        }
+        let (completion_sender, completion_receiver) = oneshot::channel();
+        self.send_command(MlxInferenceCommand::PollLiveNeuralEngineTelemetry(
+            completion_sender,
+        ))?;
+        receive_owner_result(completion_receiver).await
+    }
+
     async fn pulse_agx_residency(&mut self) -> Result<(), InferenceEngineError> {
         let (completion_sender, completion_receiver) = oneshot::channel();
         self.send_command(MlxInferenceCommand::PulseAgxResidency(completion_sender))?;
@@ -287,6 +301,9 @@ where
         completion_sender: OwnerResultSender<GenerationFinalization>,
     },
     AdvanceNeuralEnginePreparation(OwnerResultSender<Option<NeuralEnginePrefillStatus>>),
+    PollLiveNeuralEngineTelemetry(
+        OwnerResultSender<crate::inference_engine::LiveNeuralEngineTelemetryUpdate>,
+    ),
     PulseAgxResidency(OwnerResultSender<()>),
     CollectAstroSsdPromptCacheStats(OwnerResultSender<Option<WorkerEvent>>),
     ClearAstroSsdPromptCache {
@@ -395,6 +412,23 @@ fn serve_idle_or_maintenance_command<Execution>(
         execution.pulse_agx_residency();
         let _receiver_was_dropped = completion_sender.send(Ok(())).is_err();
     } else {
+        serve_live_telemetry_or_maintenance_command(execution, command);
+    }
+}
+
+/// Serves mid-request live Neural Engine telemetry polls before delegating
+/// between-request maintenance commands.
+fn serve_live_telemetry_or_maintenance_command<Execution>(
+    execution: &mut Execution,
+    command: MlxInferenceCommand<Execution>,
+) where
+    Execution: MlxInferenceExecution,
+{
+    if let MlxInferenceCommand::PollLiveNeuralEngineTelemetry(completion_sender) = command {
+        let _receiver_was_dropped = completion_sender
+            .send(Ok(execution.poll_live_neural_engine_telemetry()))
+            .is_err();
+    } else {
         serve_maintenance_command(execution, command);
     }
 }
@@ -439,13 +473,14 @@ fn serve_maintenance_command<Execution>(
                 .send(execution.update_mlx_memory_limit(requested_mlx_memory_ceiling_bytes))
                 .is_err();
         }
-        // `run_mlx_owner` serves these itself. Named rather than a catch-all, so a new
-        // command cannot be silently ignored here.
+        // `run_mlx_owner` and the helpers above serve these themselves. Named rather than a
+        // catch-all, so a new command cannot be silently ignored here.
         MlxInferenceCommand::Load { .. }
         | MlxInferenceCommand::StartGeneration { .. }
         | MlxInferenceCommand::DecodeNextToken { .. }
         | MlxInferenceCommand::InjectInputTokens { .. }
         | MlxInferenceCommand::CancelGeneration { .. }
+        | MlxInferenceCommand::PollLiveNeuralEngineTelemetry(_)
         | MlxInferenceCommand::PulseAgxResidency(_)
         | MlxInferenceCommand::Shutdown => {}
         #[cfg(feature = "direct-mlx")]

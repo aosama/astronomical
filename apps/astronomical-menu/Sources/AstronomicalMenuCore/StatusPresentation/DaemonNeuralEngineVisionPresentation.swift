@@ -216,6 +216,12 @@ extension DaemonStatusDocument {
       statusBadge = "VISION · \(vision.idleResidencyShortTitle.uppercased())"
     }
 
+    let isPipelinedVisionDuringGpuPrefill =
+      vision.isEncoding
+      && activity == "prompt_processing"
+      && progress != nil
+      && progress?.phase != "encoding_images"
+
     let anePrimary: String
     let aneDetail: String
     if vision.isCompiling {
@@ -225,6 +231,17 @@ extension DaemonStatusDocument {
       } else {
         anePrimary = "Compiling Vision"
         aneDetail = "Building Neural Engine graph"
+      }
+    } else if isPipelinedVisionDuringGpuPrefill {
+      if let activeBucket = vision.activeBucketPatches {
+        anePrimary = "Encoding \(groupedPatchCount(activeBucket))p image"
+      } else {
+        anePrimary = "Encoding image on ANE"
+      }
+      if vision.imagesEncodedCount > 0 {
+        aneDetail = "Pipelined with GPU · \(vision.imagesEncodedCount) done"
+      } else {
+        aneDetail = "Pipelined with GPU prefill"
       }
     } else if vision.isEncoding, let activeBucket = vision.activeBucketPatches {
       anePrimary = "Encoding \(groupedPatchCount(activeBucket))p image"
@@ -272,7 +289,9 @@ extension DaemonStatusDocument {
     }
 
     let gpuValue: String
-    if isEncodingImagesOnNeuralEngine {
+    if isPipelinedVisionDuringGpuPrefill {
+      gpuValue = "Parallel with ANE vision"
+    } else if isEncodingImagesOnNeuralEngine {
       gpuValue = vision.isCompiling ? "Free during ANE compile" : "Free during vision pass"
     } else if activity == "prompt_processing", let hybridPrefill {
       gpuValue = hybridPrefill.isConcurrentOverlap ? "Parallel with ANE" : "Rests on ANE tiles"

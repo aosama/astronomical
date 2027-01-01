@@ -140,6 +140,47 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 })
                 .await?;
         }
+        self.emit_live_neural_engine_telemetry_if_changed(event_writer)
+            .await?;
+        Ok(())
+    }
+
+    /// Polls changed live Apple Neural Engine prefill counters and background
+    /// vision status during active prompt prefill or request transitions and
+    /// emits `NeuralEnginePrefillChanged` / `NeuralEngineVisionChanged` (#3794).
+    pub(in crate::engine_backed_worker) async fn emit_live_neural_engine_telemetry_if_changed<
+        WriteTransport,
+    >(
+        &mut self,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<(), WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        let Some(LoadedRuntime::Autoregressive(loaded_model)) = self.loaded_runtime.as_mut() else {
+            return Ok(());
+        };
+        let Ok((prefill_update, vision_update)) = loaded_model
+            .engine
+            .poll_live_neural_engine_telemetry()
+            .await
+        else {
+            return Ok(());
+        };
+        if let Some(neural_engine_prefill) = prefill_update {
+            event_writer
+                .send_event(&WorkerEvent::NeuralEnginePrefillChanged {
+                    neural_engine_prefill,
+                })
+                .await?;
+        }
+        if let Some(neural_engine_vision) = vision_update {
+            event_writer
+                .send_event(&WorkerEvent::NeuralEngineVisionChanged {
+                    neural_engine_vision,
+                })
+                .await?;
+        }
         Ok(())
     }
 

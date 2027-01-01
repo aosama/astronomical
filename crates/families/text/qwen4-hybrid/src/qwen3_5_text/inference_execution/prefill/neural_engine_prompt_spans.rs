@@ -54,4 +54,24 @@ impl Qwen3_5EngineState {
         }
         status
     }
+
+    /// Polls changed live Apple Neural Engine prefill counters and background
+    /// vision status mid-request so `/v1/status` stays current across every
+    /// prefill chunk and pipelined image completion (#3794).
+    pub(in crate::qwen3_5_text::inference_execution) fn poll_live_neural_engine_telemetry(
+        &mut self,
+    ) -> (
+        Option<ipc_protocol::NeuralEnginePrefillStatus>,
+        Option<ipc_protocol::NeuralEngineVisionStatus>,
+    ) {
+        let Some(model) = self.core.model.as_ref() else {
+            return (None, None);
+        };
+        let prefill_update = self.neural_engine_prefill.poll_live_counters(model);
+        let vision_update = model
+            .vision_model
+            .as_ref()
+            .and_then(|vision| vision.poll_changed_live_status());
+        (prefill_update, vision_update)
+    }
 }

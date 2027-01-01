@@ -1,11 +1,14 @@
-//! Shared metadata, telemetry, FP16-to-MLX conversion, and in-flight
-//! background completion handle for [`super::neural_engine_vision_tower::QwenNeuralEngineVisionTower`]
-//! (issues #3660, #3689).
+//! Shared metadata, lock-free live worker telemetry, FP16-to-MLX conversion,
+//! and background completion handle for
+//! [`super::neural_engine_vision_tower::QwenNeuralEngineVisionTower`]
+//! (issues #3660, #3689, #3792, #3793, #3794).
 
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use engine_core::inference_engine::LoadProgressReporter;
 use ipc_protocol::{NeuralEngineVisionState, NeuralEngineVisionStatus};
@@ -18,14 +21,27 @@ use runtime_integration::{MlxRuntime, array_from_raw_bytes};
 use text_generation::execution_error::TextExecutionError;
 
 use super::ane_sidecar_program_cache::{sanitize_host_key, sidecar_program_cache_entry_directory};
-use super::vision_in_flight_guard::VisionInFlightPauseGuard;
 use crate::qwen3_5_core::artifacts::{QwenAneVisionWeightEncoding, ValidatedQwenAneVisionSidecar};
 use crate::qwen3_5_core::vision::PendingSingleImageEncode;
 
 pub(super) const ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX: &str = "qwen-ane-vision";
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct AneVisionTelemetryCounters {
+/// Lock-free atomic vision execution counters updated directly on the
+/// `"ane-vision-encoder"` worker thread as each image completes (#3794).
+#[derive(Debug, Default)]
+pub(super) struct SharedAneVisionTelemetry {
+    images_encoded_count: AtomicU64,
+    visual_tokens_encoded_count: AtomicU64,
+    total_encode_ms: AtomicU64,
+    has_completed_encode: AtomicBool,
+    last_encode_ms: AtomicU64,
+    last_bucket_patches: AtomicU32,
+    last_visual_token_count: AtomicU32,
+    last_queued_bucket_patches: AtomicU32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct AneVisionTelemetrySnapshot {
     pub(super) images_encoded_count: u64,
     pub(super) visual_tokens_encoded_count: u64,
     pub(super) total_encode_ms: u64,
@@ -34,10 +50,58 @@ pub(super) struct AneVisionTelemetryCounters {
     pub(super) last_visual_token_count: Option<u32>,
 }
 
+impl SharedAneVisionTelemetry {
+    pub(super) fn note_queued_bucket(&self, selected_bucket: u32) {
+        self.last_queued_bucket_patches
+            .store(selected_bucket, Ordering::Release);
+    }
+
+    pub(super) fn last_queued_bucket(&self) -> Option<u32> {
+        let bucket = self.last_queued_bucket_patches.load(Ordering::Acquire);
+        (bucket > 0).then_some(bucket)
+    }
+
+    pub(super) fn record_completed_encode(
+        &self,
+        selected_bucket: u32,
+        merged_tokens: usize,
+        encode_elapsed_ms: u64,
+    ) {
+        let merged_tokens_u32 = u32::try_from(merged_tokens).unwrap_or(u32::MAX);
+        self.images_encoded_count.fetch_add(1, Ordering::AcqRel);
+        self.visual_tokens_encoded_count
+            .fetch_add(u64::from(merged_tokens_u32), Ordering::AcqRel);
+        self.total_encode_ms
+            .fetch_add(encode_elapsed_ms, Ordering::AcqRel);
+        self.last_encode_ms
+            .store(encode_elapsed_ms, Ordering::Release);
+        self.last_bucket_patches
+            .store(selected_bucket, Ordering::Release);
+        self.last_visual_token_count
+            .store(merged_tokens_u32, Ordering::Release);
+        self.has_completed_encode.store(true, Ordering::Release);
+    }
+
+    pub(super) fn snapshot(&self) -> AneVisionTelemetrySnapshot {
+        let has_completed = self.has_completed_encode.load(Ordering::Acquire);
+        AneVisionTelemetrySnapshot {
+            images_encoded_count: self.images_encoded_count.load(Ordering::Acquire),
+            visual_tokens_encoded_count: self.visual_tokens_encoded_count.load(Ordering::Acquire),
+            total_encode_ms: self.total_encode_ms.load(Ordering::Acquire),
+            last_encode_ms: has_completed.then(|| self.last_encode_ms.load(Ordering::Acquire)),
+            last_bucket_patches: has_completed
+                .then(|| self.last_bucket_patches.load(Ordering::Acquire)),
+            last_visual_token_count: has_completed
+                .then(|| self.last_visual_token_count.load(Ordering::Acquire)),
+        }
+    }
+}
+
 pub(super) struct AneVisionTowerMetadata {
     pub(super) sidecar: ValidatedQwenAneVisionSidecar,
     pub(super) effective_patch_buckets: Vec<usize>,
     pub(super) output_dtype: MlxDtype,
+    pub(super) telemetry: Arc<SharedAneVisionTelemetry>,
 }
 
 impl AneVisionTowerMetadata {
@@ -52,6 +116,7 @@ impl AneVisionTowerMetadata {
             .runner
             .as_ref()
             .map_or(0, AsyncVisionEncoderRunner::loaded_bucket_count);
+        let snap = self.telemetry.snapshot();
         NeuralEngineVisionStatus {
             layer_count: u32::try_from(manifest.depth).unwrap_or(u32::MAX),
             weight_encoding: ane_vision_weight_encoding_label(manifest.weight_encoding).to_owned(),
@@ -64,35 +129,38 @@ impl AneVisionTowerMetadata {
             state: execution_state,
             active_bucket_patches,
             loaded_bucket_count: u32::try_from(loaded_bucket_count).unwrap_or(u32::MAX),
-            images_encoded_count: state.telemetry.images_encoded_count,
-            visual_tokens_encoded_count: state.telemetry.visual_tokens_encoded_count,
-            total_encode_ms: state.telemetry.total_encode_ms,
-            last_encode_ms: state.telemetry.last_encode_ms,
-            last_bucket_patches: state.telemetry.last_bucket_patches,
-            last_visual_token_count: state.telemetry.last_visual_token_count,
+            images_encoded_count: snap.images_encoded_count,
+            visual_tokens_encoded_count: snap.visual_tokens_encoded_count,
+            total_encode_ms: snap.total_encode_ms,
+            last_encode_ms: snap.last_encode_ms,
+            last_bucket_patches: snap.last_bucket_patches,
+            last_visual_token_count: snap.last_visual_token_count,
         }
     }
 
     pub(super) fn emit_progress_status(
         &self,
         progress_reporter: Option<&LoadProgressReporter>,
-        state: &LazyAneVisionState,
+        state: &mut LazyAneVisionState,
         execution_state: NeuralEngineVisionState,
         active_bucket_patches: Option<u32>,
     ) {
-        if let Some(reporter) = progress_reporter {
-            reporter.report_neural_engine_vision(self.build_status_from_state(
-                state,
-                execution_state,
-                active_bucket_patches,
-            ));
+        let status = self.build_status_from_state(state, execution_state, active_bucket_patches);
+        // Record `last_emitted_status` only when a live startup progress channel
+        // actually accepted `status`; once `start_generation` drops its receiver,
+        // `poll_changed_live_status()` must still observe the delta and emit
+        // `WorkerEvent::NeuralEngineVisionChanged` to the daemon (#3794).
+        if let Some(reporter) = progress_reporter
+            && reporter.report_neural_engine_vision(status.clone())
+        {
+            state.last_emitted_status = Some(status);
         }
     }
 
     pub(super) fn emit_ready_status(
         &self,
         progress_reporter: Option<&LoadProgressReporter>,
-        state: &LazyAneVisionState,
+        state: &mut LazyAneVisionState,
     ) {
         self.emit_progress_status(
             progress_reporter,
@@ -109,7 +177,7 @@ pub(super) struct LazyAneVisionState {
     /// Temporary compile directory held alive only when no persistent
     /// `astro_neural_engine_program_cache` directory was configured.
     pub(super) ephemeral_compile_directory: Option<PathBuf>,
-    pub(super) telemetry: AneVisionTelemetryCounters,
+    pub(super) last_emitted_status: Option<NeuralEngineVisionStatus>,
 }
 
 impl Drop for LazyAneVisionState {
@@ -121,22 +189,27 @@ impl Drop for LazyAneVisionState {
     }
 }
 
-/// In-flight background ANE vision encode handle (#3689).
+/// In-flight background ANE vision encode handle (#3689, #3792, #3793).
 ///
-/// Field declaration order is a safety invariant: `pending` MUST precede
-/// `_pause_guard` so Rust drops and drains `pending` on early cancellation or
-/// error BEFORE `_pause_guard` decrements `vision_in_flight_count` back to `0`.
+/// The `VisionInFlightPauseGuard` is owned by the worker-thread exit hook
+/// inside `AsyncVisionEncoderRunner` rather than by this handle, so text-prefill
+/// ANE slices resume immediately on the worker thread once Core ML `predict()`
+/// returns—while `PendingAsyncVisionEncode::drop` still blocks until that exit
+/// hook completes if this handle is dropped early (#3793).
 pub(super) struct PendingAneVisionEncode {
     pub(super) pending: PendingAsyncVisionEncode,
-    pub(super) _pause_guard: VisionInFlightPauseGuard,
     pub(super) state: Rc<RefCell<LazyAneVisionState>>,
     pub(super) metadata: Rc<AneVisionTowerMetadata>,
-    pub(super) selected_bucket: usize,
+    pub(super) vision_in_flight_count: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) actual_patches: usize,
     pub(super) merged_tokens: usize,
 }
 
 impl PendingSingleImageEncode for PendingAneVisionEncode {
+    fn is_ready(&self) -> bool {
+        self.pending.is_ready()
+    }
+
     fn finish(
         self: Box<Self>,
         runtime: &MlxRuntime,
@@ -144,27 +217,26 @@ impl PendingSingleImageEncode for PendingAneVisionEncode {
     ) -> Result<MlxArray, TextExecutionError> {
         let PendingAneVisionEncode {
             pending,
-            _pause_guard,
             state,
             metadata,
-            selected_bucket,
+            vision_in_flight_count,
             actual_patches,
             merged_tokens,
         } = *self;
-        let encode_result = pending.wait();
-        // Release the ANE exclusion latch immediately once `predict()` exits
-        // so subsequent text-prefill spans can resume Dual ANE + GPU overlap.
-        drop(_pause_guard);
-        let encode_outcome = match encode_result {
+        let encode_outcome = match pending.wait() {
             Ok(outcome) => outcome,
             Err(error) => {
-                metadata.emit_ready_status(progress_reporter, &state.borrow());
+                emit_settled_or_active_vision_status(
+                    &metadata,
+                    &mut state.borrow_mut(),
+                    &vision_in_flight_count,
+                    progress_reporter,
+                );
                 return Err(TextExecutionError::TextModelForward {
                     description: format!("qwen ANE background vision encode failed: {error}"),
                 });
             }
         };
-        let selected_bucket_u32 = u32::try_from(selected_bucket).unwrap_or(u32::MAX);
         tracing::info!(
             bucket_patches = encode_outcome.bucket_patches,
             actual_patches,
@@ -175,16 +247,12 @@ impl PendingSingleImageEncode for PendingAneVisionEncode {
             pipelined = true,
             "encoded image on Apple Neural Engine vision tower in background"
         );
-        {
-            let mut state_mut = state.borrow_mut();
-            record_ane_vision_encode(
-                &mut state_mut.telemetry,
-                selected_bucket_u32,
-                merged_tokens,
-                encode_outcome.predict_ms,
-            );
-            metadata.emit_ready_status(progress_reporter, &state_mut);
-        }
+        emit_settled_or_active_vision_status(
+            &metadata,
+            &mut state.borrow_mut(),
+            &vision_in_flight_count,
+            progress_reporter,
+        );
         fp16_bits_to_mlx_visual_embeddings(
             runtime,
             &encode_outcome.row_major_fp16,
@@ -193,6 +261,48 @@ impl PendingSingleImageEncode for PendingAneVisionEncode {
             metadata.output_dtype,
         )
     }
+}
+
+pub(super) fn compute_live_vision_execution_state(
+    state: &LazyAneVisionState,
+    telemetry: &SharedAneVisionTelemetry,
+    vision_in_flight_count: &std::sync::atomic::AtomicUsize,
+) -> (NeuralEngineVisionState, Option<u32>) {
+    if let Some(runner) = state.runner.as_ref()
+        && let Some((active_bucket, is_loading)) = runner.active_worker_bucket()
+    {
+        let exec_state = if is_loading {
+            NeuralEngineVisionState::Compiling
+        } else {
+            NeuralEngineVisionState::Encoding
+        };
+        return (exec_state, Some(active_bucket));
+    }
+    if vision_in_flight_count.load(Ordering::Acquire) > 0 {
+        let queued_bucket = telemetry.last_queued_bucket();
+        let is_loaded = match (state.runner.as_ref(), queued_bucket) {
+            (Some(runner), Some(bucket)) => runner.is_bucket_loaded(bucket as usize),
+            _ => true,
+        };
+        let exec_state = if is_loaded {
+            NeuralEngineVisionState::Encoding
+        } else {
+            NeuralEngineVisionState::Compiling
+        };
+        return (exec_state, queued_bucket);
+    }
+    (NeuralEngineVisionState::Ready, None)
+}
+
+fn emit_settled_or_active_vision_status(
+    metadata: &AneVisionTowerMetadata,
+    state: &mut LazyAneVisionState,
+    vision_in_flight_count: &std::sync::atomic::AtomicUsize,
+    progress_reporter: Option<&LoadProgressReporter>,
+) {
+    let (exec_state, active_bucket) =
+        compute_live_vision_execution_state(state, &metadata.telemetry, vision_in_flight_count);
+    metadata.emit_progress_status(progress_reporter, state, exec_state, active_bucket);
 }
 
 pub(super) fn fp16_bits_to_mlx_visual_embeddings(
@@ -234,23 +344,6 @@ pub(super) fn ane_vision_weight_encoding_label(
         QwenAneVisionWeightEncoding::Lut4 => "lut4",
         QwenAneVisionWeightEncoding::Fp16AttnLut4Mlp => "fp16_attn_lut4_mlp",
     }
-}
-
-pub(super) fn record_ane_vision_encode(
-    telemetry: &mut AneVisionTelemetryCounters,
-    selected_bucket: u32,
-    merged_tokens: usize,
-    encode_elapsed_ms: u64,
-) {
-    let merged_tokens_u32 = u32::try_from(merged_tokens).unwrap_or(u32::MAX);
-    telemetry.images_encoded_count = telemetry.images_encoded_count.saturating_add(1);
-    telemetry.visual_tokens_encoded_count = telemetry
-        .visual_tokens_encoded_count
-        .saturating_add(u64::from(merged_tokens_u32));
-    telemetry.total_encode_ms = telemetry.total_encode_ms.saturating_add(encode_elapsed_ms);
-    telemetry.last_encode_ms = Some(encode_elapsed_ms);
-    telemetry.last_bucket_patches = Some(selected_bucket);
-    telemetry.last_visual_token_count = Some(merged_tokens_u32);
 }
 
 fn fp16_bits_as_little_endian_bytes(fp16_bits: &[u16]) -> Vec<u8> {

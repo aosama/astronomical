@@ -149,16 +149,23 @@ impl LoadProgressReporter {
     }
 
     /// Emits a discrete Apple Neural Engine vision tower status update
-    /// (`compiling`, `encoding`, or settled `ready`) over the progress channel.
-    pub fn report_neural_engine_vision(&self, neural_engine_vision: NeuralEngineVisionStatus) {
-        if let Some(sender) = &self.sender {
-            let elapsed_millis =
-                u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let _ = sender.send(LoadProgressUpdate::neural_engine_vision(
+    /// (`compiling`, `encoding`, or settled `ready`) over the progress channel,
+    /// returning `true` when an active receiver accepted the event (#3794).
+    pub fn report_neural_engine_vision(
+        &self,
+        neural_engine_vision: NeuralEngineVisionStatus,
+    ) -> bool {
+        let Some(sender) = &self.sender else {
+            return false;
+        };
+        let elapsed_millis =
+            u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        sender
+            .send(LoadProgressUpdate::neural_engine_vision(
                 neural_engine_vision,
                 elapsed_millis,
-            ));
-        }
+            ))
+            .is_ok()
     }
 
     fn report_with_stage(

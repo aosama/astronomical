@@ -535,4 +535,53 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
       AstronomicalBrandPalette.resolveNeuralEngineInk(for: darkAppearance),
       AstronomicalBrandPalette.darkAppearanceNeuralEngineInk)
   }
+
+  func test_should_present_pipelined_vision_during_gpu_prompt_prefill_as_parallel_instead_of_free_gpu()
+    throws
+  {
+    let pipelinedStatus: [String: Any] = [
+      "status": "ready",
+      "activity": "prompt_processing",
+      "ready_model_id": "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
+      "progress": [
+        "phase": "target",
+        "processed_tokens": 68_205,
+        "total_tokens": 269_656,
+        "elapsed_ms": 64_600,
+      ],
+      "neural_engine_vision": [
+        "layer_count": 27,
+        "weight_encoding": "fp16",
+        "patch_buckets": [1024, 2304, 4096],
+        "gpu_memory_saved_bytes": 901_720_481,
+        "state": "encoding",
+        "active_bucket_patches": 2304,
+        "loaded_bucket_count": 2,
+        "images_encoded_count": 14,
+        "visual_tokens_encoded_count": 8400,
+        "total_encode_ms": 11_900,
+      ],
+    ]
+    let encodedData = try JSONSerialization.data(withJSONObject: pipelinedStatus)
+    let decodedDoc = try JSONDecoder().decode(DaemonStatusDocument.self, from: encodedData)
+    let card = try XCTUnwrap(decodedDoc.neuralEngineCardPresentation)
+
+    XCTAssertEqual(card.statusBadge, "ENCODING · 2.3K")
+    XCTAssertEqual(card.siliconRows[0].primaryValue, "Encoding 2,304p image")
+    XCTAssertEqual(card.siliconRows[0].secondaryDetail, "Pipelined with GPU · 14 done")
+    XCTAssertEqual(card.siliconRows[1].primaryValue, "Parallel with ANE vision")
+
+    // Boundary: upfront non-pipelined encoding (`phase == "encoding_images"`) still reports free GPU.
+    var upfrontStatus = pipelinedStatus
+    upfrontStatus["progress"] = [
+      "phase": "encoding_images",
+      "completed_steps": 1,
+      "total_steps": 4,
+      "elapsed_ms": 900,
+    ]
+    let upfrontData = try JSONSerialization.data(withJSONObject: upfrontStatus)
+    let upfrontDoc = try JSONDecoder().decode(DaemonStatusDocument.self, from: upfrontData)
+    let upfrontCard = try XCTUnwrap(upfrontDoc.neuralEngineCardPresentation)
+    XCTAssertEqual(upfrontCard.siliconRows[1].primaryValue, "Free during vision pass")
+  }
 }

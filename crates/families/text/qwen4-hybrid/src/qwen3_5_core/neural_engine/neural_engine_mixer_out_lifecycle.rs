@@ -247,6 +247,33 @@ pub fn settle_mixer_out_thermal_offload(
             "Apple Neural Engine Mixer OUT failed, so prefill stays on the GPU until reload",
         ));
     }
+    sync_mixer_out_engine_counters(engine.as_ref(), current_status)
+}
+
+/// Read-only live counter poll for hybrid ANE prefill (`ConcurrentOverlap` or
+/// `ThermalOffload`) during active prompt processing (#3794).
+pub fn poll_live_hybrid_prefill_counters(
+    model: &Qwen3_5ModelBase,
+    current_status: &NeuralEnginePrefillStatus,
+) -> Option<NeuralEnginePrefillStatus> {
+    if let Some(updated) = super::neural_engine_dual_prefill_lifecycle::poll_dual_prefill_counters(
+        model,
+        current_status,
+    ) {
+        return Some(updated);
+    }
+    let engine = model
+        .optional_accelerators
+        .mixer_out_engine
+        .as_ref()
+        .filter(|e| !e.has_failed())?;
+    sync_mixer_out_engine_counters(engine.as_ref(), current_status)
+}
+
+fn sync_mixer_out_engine_counters(
+    engine: &dyn MixerOutEngine,
+    current_status: &NeuralEnginePrefillStatus,
+) -> Option<NeuralEnginePrefillStatus> {
     let telemetry = engine.telemetry_snapshot();
     let new_loaded = u32::try_from(telemetry.loaded_layer_count).unwrap_or(u32::MAX);
     let new_tokens = telemetry.offloaded_tokens;
