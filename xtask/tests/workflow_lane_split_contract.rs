@@ -14,7 +14,8 @@ mod selected_integration_step_assertions;
 use archived_metallib_assertions::assert_unit_lane_reads_the_metallib_from_its_archive;
 use contract_support::{
     MACOS_RUNNER_LABEL, find_step_by_name, is_pinned_action_reference, required_field,
-    required_job, required_text, required_u64, run_text_of, steps_of, workflow_contract,
+    required_job, required_text, required_u64, run_text_of, steps_of, triggers_of,
+    workflow_contract,
 };
 use selected_integration_step_assertions::assert_selected_integration_steps_follow_their_flags;
 use serde_yaml::Value;
@@ -437,18 +438,25 @@ fn packages_in_lane(lane_name: &str) -> Vec<String> {
 /// Both compile with their own features, so they rebuild crates. In the build job
 /// every test lane would wait on them, and removing them outright would lose the proof
 /// that the daemon builds as a release does and the fixture library's tests. The
-/// daemon builds alone once a night, and every crate is checked alone beside it; the
+/// daemon builds alone on demand (`workflow_dispatch`), and every crate is
+/// checked alone beside it without consuming a nightly macOS runner slot; the
 /// fixture tests run beside the build job when the fixture library changes.
 #[test]
 fn should_keep_the_standalone_builds_out_of_the_build_job() {
     let workflow = workflow_contract();
-    let nightly_daemon_workflow = contract_support::standalone_daemon_workflow_contract();
-    let nightly_daemon_steps = steps_of(
-        required_job(&nightly_daemon_workflow, "standalone-daemon"),
+    let standalone_daemon_workflow = contract_support::standalone_daemon_workflow_contract();
+    let standalone_triggers = triggers_of(&standalone_daemon_workflow);
+    assert!(standalone_triggers.get("workflow_dispatch").is_some());
+    assert!(
+        standalone_triggers.get("schedule").is_none(),
+        "standalone-daemon-build.yml must stay on-demand without a schedule"
+    );
+    let standalone_daemon_steps = steps_of(
+        required_job(&standalone_daemon_workflow, "standalone-daemon"),
         "standalone-daemon",
     );
     let daemon_step = find_step_by_name(
-        &nightly_daemon_steps,
+        &standalone_daemon_steps,
         "Build the daemon on its own features",
     );
     assert!(
@@ -456,21 +464,14 @@ fn should_keep_the_standalone_builds_out_of_the_build_job() {
             .contains("cargo build --locked --bins -p astronomical-daemon")
     );
     let native_archive_step = find_step_by_name(
-        &nightly_daemon_steps,
+        &standalone_daemon_steps,
         "Provision verified native dependencies",
     );
-    assert!(
-        run_text_of(native_archive_step, "native-archive-provisioning")
-            .contains("cargo xtask bootstrap-native-dependencies"),
-        "every direct-mlx check builds MLX from the pinned native archives"
-    );
-    assert!(
-        run_text_of(native_archive_step, "native-archive-provisioning")
-            .contains("cargo xtask provision-bindgen-headers"),
-        "graph-host-step and the profiler compile against the patched MLX headers"
-    );
+    let native_archive_run = run_text_of(native_archive_step, "native-archive-provisioning");
+    assert!(native_archive_run.contains("cargo xtask bootstrap-native-dependencies"));
+    assert!(native_archive_run.contains("cargo xtask provision-bindgen-headers"));
     let crate_check_step = find_step_by_name(
-        &nightly_daemon_steps,
+        &standalone_daemon_steps,
         "Check each crate on its own features",
     );
     assert!(
@@ -493,7 +494,7 @@ fn should_keep_the_standalone_builds_out_of_the_build_job() {
     .unwrap();
     assert!(
         !pull_request_workflow_text.contains("check-crates-alone"),
-        "checking each crate alone is about 80 cargo runs: it belongs to the night (#2536)"
+        "checking each crate alone is ~115 cargo runs: it belongs to on-demand workflow_dispatch and local checks (#2536)"
     );
     assert!(!compile_text.contains("test-test-harness-fixtures"));
     let parallel_needs = required_field(

@@ -106,13 +106,27 @@ fn path_effect(
     if !package_names.is_empty() {
         return PathEffect::Packages(package_names);
     }
-    if is_static_only_path(changed_path)
-        || is_beneath_one_of(changed_path, NON_RUST_APPLICATION_FOLDERS)
-        || is_beneath_one_of(changed_path, XTASK_ONLY_DATA_FOLDERS)
-    {
+    if is_ignored_non_rust_path(changed_path) {
         return PathEffect::Ignored;
     }
     PathEffect::Everything
+}
+
+fn is_ignored_non_rust_path(changed_path: &str) -> bool {
+    is_static_only_path(changed_path)
+        || is_ci_contract_only_github_path(changed_path)
+        || is_beneath_one_of(changed_path, NON_RUST_APPLICATION_FOLDERS)
+        || is_beneath_one_of(changed_path, XTASK_ONLY_DATA_FOLDERS)
+}
+
+/// Non-`ci.yml` workflows, PR policy scripts, and nightly report templates are
+/// checked by `config-contracts` on Ubuntu and cannot affect macOS product test
+/// binaries. `.github/workflows/ci.yml` and `.github/actions/` stay unplaced so
+/// changes to the main CI pipeline still exercise `macOS build`.
+fn is_ci_contract_only_github_path(changed_path: &str) -> bool {
+    (changed_path.starts_with(".github/workflows/") && changed_path != ".github/workflows/ci.yml")
+        || changed_path.starts_with(".github/scripts/")
+        || changed_path.starts_with(".github/nightly-reports/")
 }
 
 /// Narrows a `Cargo.lock` edit to the workspace packages whose transitive

@@ -85,6 +85,29 @@ fn should_leave_out_a_package_the_lanes_do_not_test() {
 }
 
 #[test]
+fn should_select_nothing_for_non_ci_workflows_and_policy_scripts_while_ci_yml_and_actions_select_all()
+ {
+    assert_eq!(
+        select(&[
+            ".github/workflows/standalone-daemon-build.yml",
+            ".github/workflows/notices-freshness.yml",
+            ".github/scripts/pull-request-issue-compliance.js",
+            ".github/nightly-reports/linux-workspace.md",
+        ]),
+        RustTestSelection::Packages(BTreeSet::new())
+    );
+    for unplaced_ci_path in [
+        ".github/workflows/ci.yml",
+        ".github/actions/astronomical-cache/action.yml",
+    ] {
+        assert!(
+            matches!(select(&[unplaced_ci_path]), RustTestSelection::All { .. }),
+            "{unplaced_ci_path}"
+        );
+    }
+}
+
+#[test]
 fn should_select_everything_for_a_manifest_a_workspace_setting_or_an_unplaced_path() {
     for changed_path in [
         "Cargo.lock",
