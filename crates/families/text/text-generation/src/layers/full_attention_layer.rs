@@ -9,6 +9,9 @@ use model_primitives::fused_norm_rope_gate::{
     FusedQkvNormRopeRequest,
 };
 use model_primitives::gated_delta::gated_delta_tree::UploadedTreeRowChains;
+use model_primitives::row_exact_attention::causal_prefill_sdpa_d256::{
+    CausalPrefillSdpaD256Inputs, CausalPrefillSdpaD256Kernel, causal_prefill_sdpa_d256_accepts,
+};
 use model_primitives::row_exact_attention::row_exact_one_row_attention::{
     RowExactOneRowAttentionInputs, row_exact_one_row_attention, row_exact_one_row_attention_accepts,
 };
@@ -199,13 +202,15 @@ pub fn merge_and_gate_attention_output(
 }
 
 /// Runs scaled dot-product attention (causal for `query_tokens > 1`, full prefix
-/// for `query_tokens == 1`), optionally taking the row-exact single-row kernel,
-/// then reshapes and applies the compiled sigmoid output gate.
+/// for `query_tokens == 1`), taking the M5 NAX `head_dim = 256` causal prefill
+/// kernel when enabled and eligible, or the row-exact single-row kernel on
+/// 1-row decode, then reshapes and applies the compiled sigmoid output gate.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_sdpa_and_output_gate(
     runtime: &MlxRuntime,
     compiled_elementwise_graphs: &MlxCompiledElementwiseGraphs,
     row_exact_kernels: Option<&RowExactTreeAttentionKernels>,
+    causal_prefill_sdpa_d256_kernel: Option<&CausalPrefillSdpaD256Kernel>,
     rotated_queries: &MlxArray,
     kv_state: &FullAttentionKeyValueState,
     active_keys: &MlxArray,
@@ -218,39 +223,52 @@ pub fn apply_sdpa_and_output_gate(
     let query_head_count = query_shape[1];
     let query_token_count = query_shape[2];
     let head_dim = query_shape[3];
-    let attended = if query_token_count == 1
-        && let Some(kernels) = row_exact_kernels
-        && let (Some(key_slab), Some(value_slab)) = (kv_state.keys_state(), kv_state.values_state())
+    let custom_attended = if let (Some(key_slab), Some(value_slab)) =
+        (kv_state.keys_state(), kv_state.values_state())
     {
-        let context_length = kv_state.offset_tokens() - 1;
-        let inputs = RowExactOneRowAttentionInputs {
-            queries: rotated_queries,
-            key_slab,
-            value_slab,
-            context_length,
-            scale: attention_scale,
-        };
-        if row_exact_one_row_attention_accepts(&inputs) {
-            row_exact_one_row_attention(runtime, kernels, &inputs)?
+        if query_token_count > 1
+            && let Some(kernel) = causal_prefill_sdpa_d256_kernel
+            && kernel.is_enabled()
+        {
+            let inputs = CausalPrefillSdpaD256Inputs {
+                queries: rotated_queries,
+                key_slab,
+                value_slab,
+                active_keys: kv_state.offset_tokens(),
+                scale: attention_scale,
+            };
+            causal_prefill_sdpa_d256_accepts(&inputs)
+                .then(|| kernel.run(runtime, &inputs))
+                .transpose()?
+        } else if query_token_count == 1
+            && let Some(kernels) = row_exact_kernels
+        {
+            let inputs = RowExactOneRowAttentionInputs {
+                queries: rotated_queries,
+                key_slab,
+                value_slab,
+                context_length: kv_state.offset_tokens() - 1,
+                scale: attention_scale,
+            };
+            row_exact_one_row_attention_accepts(&inputs)
+                .then(|| row_exact_one_row_attention(runtime, kernels, &inputs))
+                .transpose()?
         } else {
-            scaled_dot_product_attention_by_query_length(
-                runtime,
-                rotated_queries,
-                active_keys,
-                active_values,
-                attention_scale,
-                1,
-            )?
+            None
         }
     } else {
-        scaled_dot_product_attention_by_query_length(
+        None
+    };
+    let attended = match custom_attended {
+        Some(attended) => attended,
+        None => scaled_dot_product_attention_by_query_length(
             runtime,
             rotated_queries,
             active_keys,
             active_values,
             attention_scale,
             query_token_count,
-        )?
+        )?,
     };
     merge_and_gate_attention_output(
         runtime,

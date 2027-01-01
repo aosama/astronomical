@@ -11,6 +11,7 @@ const fn sample_policy() -> FamilyExecutionPolicy {
         prefill_layer_submission_interval: 1,
         decode_layer_submission_interval: 3,
         use_gated_delta_chunkwise_nax_prefill: true,
+        use_causal_prefill_sdpa_d256_nax: false,
         use_row_exact_tree_attention: true,
         use_register_ordered_projections_for_draft_tree: true,
         use_gpu_keyed_draft_verification_sampling: true,

@@ -225,6 +225,7 @@ pub fn run_hybrid_full_attention_sdpa(
         runtime,
         &kernels.compiled_elementwise_graphs,
         kernels.row_exact_tree_attention_kernels.as_ref(),
+        kernels.causal_prefill_sdpa_d256_kernel.as_ref(),
         rotated_queries,
         attention,
         &active_keys,

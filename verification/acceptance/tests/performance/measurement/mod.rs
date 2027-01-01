@@ -2,6 +2,8 @@
 mod agent_prefix_latency;
 mod agent_prefix_latency_support;
 #[cfg(feature = "performance-measurement")]
+mod causal_prefill_sdpa_d256_verdict;
+#[cfg(feature = "performance-measurement")]
 mod draft_output_head_rows_verdict;
 #[cfg(feature = "performance-measurement")]
 mod grouped_dynamic_convolution_verdict;

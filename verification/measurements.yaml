@@ -440,3 +440,10 @@ measurements:
     filter: "should_profile_and_confirm_bonsai_ane_prefill_and_decode"
     case_budget_seconds: 600
     builds_workspace_binaries: false
+  - name: causal-prefill-sdpa-d256-verdict
+    description: "Paired 12-round profiler verdict comparing astro_primitive_causal_prefill_sdpa_d256_nax against MLX steel_attention_dsplit at 24Q/4KV head_dim=256 across 2K, 8K, 16K, 54K, and 100K active keys. No model; ~30 seconds."
+    test: "performance_measurement"
+    filter: "should_give_verdict_for_causal_prefill_sdpa_d256_nax_across_context_lengths"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 180
+    builds_workspace_binaries: false

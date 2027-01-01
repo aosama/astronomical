@@ -39,6 +39,8 @@ pub const fn resolve_prism_ternary_execution_policy(hidden_size: usize) -> Famil
         use_gpu_keyed_draft_verification_sampling: true,
         use_register_ordered_projections_for_draft_tree: true,
         use_row_exact_tree_attention: true,
+        // Keep isolated to `qwen35-dense` until separately measured on ternary packs.
+        use_causal_prefill_sdpa_d256_nax: false,
         use_gated_delta_chunkwise_nax_prefill: true,
         draft_tree_node_budget_override: None,
         candidate_verify_widths: verify_widths,
