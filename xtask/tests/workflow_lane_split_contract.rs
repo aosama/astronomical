@@ -182,9 +182,10 @@ fn every_tier_lane_applies_its_kind_and_archive_filters() {
         "unit",
     );
     assert!(
-        unit_text.contains("-E 'kind(lib) | test(unit_tests)'")
-            && unit_text.contains("unit-lib.tar.zst"),
-        "the unit lane lost its lib/unit_tests filter or lean unit-lib archive"
+        unit_text.contains("kind(lib) | test(unit_tests)")
+            && unit_text.contains("unit-lib.tar.zst")
+            && unit_text.contains("--test-threads=1"),
+        "the unit lane lost its lib/unit_tests filter, lean unit-lib archive, or in-process GPU runner"
     );
     let build_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
     let unit_build_steps = steps_of(required_job(&workflow, "unit-build"), "unit-build");

@@ -1477,6 +1477,30 @@ jobs:
         with:
           tool: cargo-nextest@0.9.154
           fallback: none
+      - name: Resolve macOS Metal shader cache paths
+        if: ${{ matrix.test_slice <= 2 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          darwin_cache_dir="$(getconf DARWIN_USER_CACHE_DIR)"
+          darwin_cache_dir="${darwin_cache_dir%/}"
+          {
+            printf 'METAL_SHADER_CACHE_DIR=%s/com.apple.metal\n' "$darwin_cache_dir"
+            printf 'METAL_FRONTEND_CACHE_DIR=%s/com.apple.metalfe\n' "$darwin_cache_dir"
+          } >> "$GITHUB_ENV"
+      - name: Restore macOS Metal shader cache from the github_actions_cache
+        id: metal-shader-cache
+        if: ${{ matrix.test_slice <= 2 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: metal-shader
+          path: |
+            ${{ env.METAL_SHADER_CACHE_DIR }}
+            ${{ env.METAL_FRONTEND_CACHE_DIR }}
+          key: astronomical-v2-metal-shader-s${{ matrix.test_slice }}-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('**/*.metal', 'third-party/pins/**') }}
+          restore-keys: |
+            astronomical-v2-metal-shader-s${{ matrix.test_slice }}-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-
       - name: Download unit test archive
         if: ${{ matrix.test_slice <= 2 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1490,7 +1514,7 @@ jobs:
           # run still fails on zero tests, which would mean a broken archive.
           NO_TESTS_POLICY: ${{ needs.detect-changes.outputs.rust_test_selection == 'all' && 'fail' || 'warn' }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           # nextest canonicalizes the extract destination and refuses a
           # missing directory, so the extract target is created first.
           mkdir -p "$RUNNER_TEMP/nextest-extract"
@@ -1500,7 +1524,81 @@ jobs:
           # which nextest extracts from the archive before the first test
           # starts; its digest was pinned into these binaries at compile time.
           export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/nextest-extract/target/debug/Resources/share/mlx/mlx.metallib"
-          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib) | test(unit_tests)' --partition "slice:${{ ((matrix.test_slice == 1 || matrix.test_slice == 3) && '1') || '2' }}/2"
+          GPU_MLX_FILTER='(kind(lib) & (package(=astro-expert-cache) | package(=clef) | package(=decision-models) | package(=engine-core) | package(=flux2-klein) | package(=graph-host-step) | package(=image-generation) | package(=inkling2) | package(=kokoro) | package(=laya) | package(=mlx-performance-profiler) | package(=phonon) | package(=prism-ternary) | package(=qwen-decision-backbone) | package(=qwen-format) | package(=qwen-image-21) | package(=qwen4-hybrid) | package(=qwen4-ngram-compiler) | package(=text-generation) | package(=whisper))) | (kind(lib) & package(=model-primitives) & not test(/quantized_kv_attention_validation_tests/)) | (kind(lib) & package(=speech) & test(/mlx_layers/)) | (kind(test) & binary(=unit_tests) & (package(=engine-core) | package(=qwen4-hybrid)))'
+          CPU_FILTER="(kind(lib) | test(unit_tests)) & not ($GPU_MLX_FILTER)"
+          GPU_FILTER="(kind(lib) | test(unit_tests)) & ($GPU_MLX_FILTER)"
+
+          # Pass 1: Pure-CPU tests run in parallel under cargo-nextest.
+          CPU_LIST_JSON="$RUNNER_TEMP/cpu-unit-list.json"
+          cargo-nextest nextest list --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E "$CPU_FILTER" --partition "slice:${{ ((matrix.test_slice == 1 || matrix.test_slice == 3) && '1') || '2' }}/2" --message-format json > "$CPU_LIST_JSON"
+          CPU_MATCHED_COUNT="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(1 for s in d.get("rust-suites",{}).values() for t in s.get("testcases",{}).values() if not t.get("ignored") and t.get("filter-match",{}).get("status")=="matches"))' "$CPU_LIST_JSON")"
+          if [ "$CPU_MATCHED_COUNT" -gt 0 ]; then
+            echo "[cpu-nextest] running $CPU_MATCHED_COUNT pure-CPU tests"
+            cargo-nextest nextest run --no-tests=warn --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E "$CPU_FILTER" --partition "slice:${{ ((matrix.test_slice == 1 || matrix.test_slice == 3) && '1') || '2' }}/2"
+          else
+            echo "[cpu-nextest] 0 matching pure-CPU tests in this slice"
+          fi
+
+          # Pass 2: GPU/MLX tests run in-process per crate binary (--test-threads=1)
+          # so tests share MLX's in-process Metal kernel cache instead of paying
+          # per-test OS process spawn and runtime init under nextest.
+          GPU_LIST_JSON="$RUNNER_TEMP/gpu-unit-list.json"
+          cargo-nextest nextest list --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E "$GPU_FILTER" --partition "slice:${{ ((matrix.test_slice == 1 || matrix.test_slice == 3) && '1') || '2' }}/2" --message-format json > "$GPU_LIST_JSON"
+          python3 - "$GPU_LIST_JSON" "$CPU_MATCHED_COUNT" "$NO_TESTS_POLICY" <<'PY'
+          import json, os, subprocess, sys, time
+
+          list_path, cpu_count_s, no_tests_policy = sys.argv[1], sys.argv[2], sys.argv[3]
+          cpu_count = int(cpu_count_s)
+          doc = json.load(open(list_path))
+          gpu_total = 0
+          failures = []
+          for suite_id, suite in sorted(doc.get("rust-suites", {}).items()):
+              matching = [
+                  name for name, tc in sorted(suite.get("testcases", {}).items())
+                  if not tc.get("ignored") and tc.get("filter-match", {}).get("status") == "matches"
+              ]
+              if not matching:
+                  continue
+              gpu_total += len(matching)
+              binary_path = suite["binary-path"]
+              cwd = suite["cwd"]
+              pkg = suite.get("package-name", suite_id)
+              bin_name = suite.get("binary-name", suite_id)
+              env = dict(os.environ)
+              env["CARGO_MANIFEST_DIR"] = cwd
+              suite_started = time.monotonic()
+              suite_ok = True
+              chunk_size = 250
+              for offset in range(0, len(matching), chunk_size):
+                  chunk = matching[offset:offset + chunk_size]
+                  cmd = [binary_path, "--exact", "--test-threads=1", "-q", *chunk]
+                  proc = subprocess.run(cmd, cwd=cwd, env=env)
+                  if proc.returncode != 0:
+                      suite_ok = False
+              elapsed = time.monotonic() - suite_started
+              status = "pass" if suite_ok else "fail"
+              print(f"[gpu-in-process] package={pkg} binary={bin_name} tests={len(matching)} elapsed={elapsed:.2f}s status={status}", flush=True)
+              if not suite_ok:
+                  failures.append(f"{pkg}::{bin_name}")
+          print(f"[unit-lane] cpu_tests={cpu_count} gpu_tests={gpu_total} total={cpu_count + gpu_total}", flush=True)
+          if no_tests_policy == "fail" and (cpu_count + gpu_total) == 0:
+              print("error: unit lane matched zero tests in a full run", file=sys.stderr)
+              sys.exit(1)
+          if failures:
+              print(f"error: failed gpu-in-process suites: {', '.join(failures)}", file=sys.stderr)
+              sys.exit(1)
+          PY
+      - name: Save macOS Metal shader cache to the github_actions_cache
+        id: metal-shader-cache-save
+        if: ${{ success() && steps.metal-shader-cache.outputs.cache-hit != 'true' && (matrix.test_slice <= 2 || needs.detect-changes.outputs.unit_slice_2_required != 'false') }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: save
+          owner: metal-shader
+          path: |
+            ${{ env.METAL_SHADER_CACHE_DIR }}
+            ${{ env.METAL_FRONTEND_CACHE_DIR }}
+          key: astronomical-v2-metal-shader-s${{ matrix.test_slice }}-${{ runner.os }}-${{ runner.arch }}-${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}-${{ hashFiles('**/*.metal', 'third-party/pins/**') }}
 
   integration-tests:
     name: Integration, REST and end-to-end tests

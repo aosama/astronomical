@@ -6,23 +6,40 @@ use crate::{
     MAX_REQUEST_BODY_BYTES, OpenAiChatCompletionRequest, OpenAiChatCompletionValidationError,
     OpenAiChatMessageParts, OpenAiResponsesRequest, OpenAiResponsesValidationError,
 };
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 
 const MODEL_ID: &str = "astronomical/fake-mixture-of-experts";
 const UNDECODABLE_IMAGE_DATA_URI: &str = "data:image/png;base64,A";
+const THREE_BYTE_FILL_BASE64: &str = "QkJC";
 
 /// Memoize the 7 MiB boundary data URI once so six boundary tests do not
-/// repeatedly allocate and base64-encode 80 MB of synthetic bytes in `-O0`.
+/// repeatedly allocate and construct tens of megabytes of synthetic base64 text.
 static MAX_IMAGE_BUDGET_URI: LazyLock<String> =
     LazyLock::new(|| image_data_uri(MAX_IMAGE_DECODED_BYTES));
 static TINY_ONE_BYTE_IMAGE_URI: LazyLock<String> = LazyLock::new(|| image_data_uri(1));
 
+/// Encodes `decoded_byte_count` copies of `0x42` directly into standard base64
+/// (`[0x42, 0x42, 0x42]` -> `"QkJC"`) without allocating a multi-MiB input
+/// buffer or running `-O0` byte-by-byte base64 encoding.
 fn image_data_uri(decoded_byte_count: usize) -> String {
-    format!(
-        "data:image/png;base64,{}",
-        BASE64_STANDARD.encode(vec![0x42u8; decoded_byte_count])
-    )
+    let full_triplets = decoded_byte_count / 3;
+    let remainder = decoded_byte_count % 3;
+    let encoded_len = (full_triplets + usize::from(remainder > 0)) * 4;
+    let prefix = "data:image/png;base64,";
+    let mut uri = String::with_capacity(prefix.len() + encoded_len);
+    uri.push_str(prefix);
+    let chunk = THREE_BYTE_FILL_BASE64.repeat(256);
+    for _ in 0..(full_triplets / 256) {
+        uri.push_str(&chunk);
+    }
+    for _ in 0..(full_triplets % 256) {
+        uri.push_str(THREE_BYTE_FILL_BASE64);
+    }
+    match remainder {
+        1 => uri.push_str("Qg=="),
+        2 => uri.push_str("QkI="),
+        _ => {}
+    }
+    uri
 }
 
 fn chat_request_with_image_data_uris(image_data_uris: &[&str]) -> OpenAiChatCompletionRequest {

@@ -58,6 +58,10 @@ fn should_classify_cache_key_families_per_platform_and_package() {
             "native-build-macOS-ARM64",
         ),
         (
+            "astronomical-v2-metal-shader-s1-macOS-ARM64-27.2-abc123",
+            "metal-shader-s1-macOS-ARM64",
+        ),
+        (
             "astronomical-v2-cargo-downloads-macOS",
             "cargo-downloads-macOS",
         ),

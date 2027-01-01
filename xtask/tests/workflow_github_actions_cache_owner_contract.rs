@@ -302,6 +302,24 @@ fn should_keep_config_contracts_github_actions_cache_owners_disjoint() {
 }
 
 #[test]
+fn should_keep_unit_tests_metal_shader_cache_owner_paired_and_disjoint() {
+    let workflow = workflow_contract();
+    let unit_steps = steps_of(required_job(&workflow, "unit-tests"), "unit-tests");
+    let mut unit_restored_paths = Vec::new();
+    assert_composite_github_actions_cache_owner(
+        &unit_steps,
+        "metal-shader-cache",
+        &["env.METAL_SHADER_CACHE_DIR", "env.METAL_FRONTEND_CACHE_DIR"],
+        &mut unit_restored_paths,
+    );
+    assert_eq!(
+        unit_restored_paths.len(),
+        2,
+        "metal-shader-cache should restore exactly the two Metal cache directories"
+    );
+}
+
+#[test]
 fn linux_mlx_github_actions_cache_owners_save_what_they_restore() {
     let linux_workflow = linux_workspace_workflow_contract();
     let linux_steps = steps_of(required_job(&linux_workflow, "linux-mlx"), "linux-mlx");
