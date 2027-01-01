@@ -19,7 +19,6 @@ use text_generation::execution_error::TextExecutionError;
 use crate::model::drafted_rows_verification::DraftedRowsRewindState;
 use crate::model::flash_next_tree_verification::FlashNextDraftTreeCommit;
 use crate::model::streaming_model::Qwen3_5TextModel;
-use crate::qwen3_5_core::configuration::Qwen3_5FeedForwardArchitecture;
 use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{
     DraftRoundTarget, DraftTreePreparation, EvaluatedTargetTokenChoices, RoundTree,
     VerifiedRoundTree,
@@ -83,17 +82,9 @@ impl DraftTreeTarget for Qwen3_5TextModel {
 
     /// A mixture-of-experts pass is one evaluation: a layer group started
     /// while the next is built would run its lookups while this thread reads
-    /// the same tables (`in_graph_route_lookup`). A dense model's layers run
-    /// no host step inside the graph, so the GPU starts on each few layers
-    /// while the next are built: on the dense 27B with every layer kept,
-    /// building the 64-layer pass before the GPU began cost a drafted round
-    /// about 8 ms of its 96. A measurement that profiles the pass asks for
-    /// it whole, since a profiler sees only the graph it is handed.
+    /// the same tables (`in_graph_route_lookup`).
     fn starts_tree_layers_asynchronously(&self) -> bool {
-        self.config.feed_forward_architecture() == Qwen3_5FeedForwardArchitecture::Dense
-            && !self
-                .optional_accelerators
-                .tree_pass_built_whole_for_measurement
+        false
     }
 }
 
@@ -142,6 +133,18 @@ impl Qwen3_5TextModel {
         self.paged_forward_missing_route_collector
             .draft_tap_capture
             .clear();
+    }
+
+    /// Declares the register-ordered matmul kernels and converts an untied
+    /// output head to register order when supported.
+    pub fn convert_output_head_to_register_order_if_supported(
+        &mut self,
+        _performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<usize>, TextExecutionError> {
+        let kernels = model_primitives::row_batched_matmul::RowBatchedMatmulKernels::declare()?;
+        let converted_count = self.convert_output_head_to_register_order(&kernels)?;
+        self.optional_accelerators.register_ordered_matmul_kernels = Some(kernels);
+        Ok(Some(converted_count))
     }
 
     /// Verifies `tree_rows` and evaluates the result: the logits after
@@ -450,11 +453,11 @@ impl DraftRoundTarget for Qwen3_5TextModel {
         let streams_weights_between_layers = !matches!(
             self.expert_memory_mode(),
             ipc_protocol::ExpertMemoryMode::Resident
-        ) || self.dense_layer_streamer.is_some();
+        );
         match execution_mode {
             DraftTreeExecutionMode::MatrixUnitRegisterOrdered => {
-                let Some(converted_projection_count) =
-                    self.convert_projections_to_register_order(performance_attribution)?
+                let Some(converted_projection_count) = self
+                    .convert_output_head_to_register_order_if_supported(performance_attribution)?
                 else {
                     return Ok(None);
                 };

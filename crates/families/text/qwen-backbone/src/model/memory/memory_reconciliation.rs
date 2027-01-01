@@ -2,6 +2,7 @@
 //! governor (split from `memory_governance.rs`).
 
 use memory_policy::ledger::{HeldMemory, LedgerPhase, MeasuredStep};
+use text_generation::model::memory_breakdown::TextModelMemoryOwnership;
 
 use crate::MemoryPhase;
 use crate::model::Qwen3_5Model;
@@ -86,7 +87,7 @@ impl Qwen3_5Model {
                 phase: ledger_phase,
                 held_memory: HeldMemory {
                     context_bytes: total_context_bytes,
-                    kept_weight_bytes: self.reclaimable_retained_payload_bytes(),
+                    kept_weight_bytes: self.held_expert_payload_bytes(),
                     stream_slot_bytes: pages_in_hand.read_ahead_bytes,
                     prefill_workspace_bytes,
                 },
@@ -135,14 +136,14 @@ impl Qwen3_5Model {
             self.give_back_publication_workspace_after_forward();
             return;
         }
-        let held_dense_stream_slot_bytes = self.held_dense_streaming_slot_bytes();
+        let held_dense_stream_slot_bytes = 0_u64;
         let total_context_bytes =
             self.total_governed_context_bytes(forward_readings.live_context_state_payload_bytes);
         let measured_step = MeasuredStep {
             phase: ledger_phase,
             held_memory: HeldMemory {
                 context_bytes: total_context_bytes,
-                kept_weight_bytes: self.reclaimable_retained_payload_bytes(),
+                kept_weight_bytes: self.held_expert_payload_bytes(),
                 stream_slot_bytes: held_dense_stream_slot_bytes,
                 prefill_workspace_bytes: 0,
             },
@@ -228,7 +229,6 @@ impl Qwen3_5Model {
     /// The request is over. A redo left unsettled gives its room back; any
     /// retained live turn session context stays accounted in the ledger.
     pub fn govern_request_end(&self, request_id: u64, retained_context_bytes: u64) {
-        self.release_dense_streaming_slots();
         let abandoned_redo_attempt = self
             .governed_memory
             .pending_redo_attempt

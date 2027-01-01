@@ -1,23 +1,20 @@
 //! The multi-token-prediction head a dense Qwen 3.5 pack ships beside its
-//! model, in a folder of its own (`mtp/`, as Ternary Bonsai 2's 9B does).
+//! model, in a folder of its own (`mtp/`).
 //!
 //! The head is one Qwen 3.5 full-attention decoder layer between a
 //! projection that fuses a token's embedding with the model's final hidden
 //! state and a final norm; it borrows the model's embedding table and output
 //! head. Its weights are quantized apart from the model's, so its
-//! configuration names its own quantization. This module reads that
-//! configuration, refuses one that does not fit the model it sits beside,
-//! and lists every tensor the head must ship.
+//! configuration names its own quantization.
 
-use serde::Deserialize;
-
-use crate::{TensorDtype, TensorProfile};
-
-use super::Qwen3_5Config;
-use super::tensor_spec::{
+use artifact_validation::{TensorDtype, TensorProfile};
+use qwen_format::artifacts::Qwen3_5ArtifactError;
+use qwen_format::artifacts::tensor_spec::{
     append_qwen3_5_full_attention_tensor_profiles, append_qwen3_5_quantized_affine_tensor_profiles,
     qwen3_5_tensor_profile,
 };
+use qwen_format::configuration::Qwen3_5Config;
+use serde::Deserialize;
 
 /// The folder beside the model's own files that holds the head.
 pub const DENSE_MTP_HEAD_FOLDER_NAME: &str = "mtp";
@@ -27,8 +24,7 @@ pub const DENSE_MTP_HEAD_WEIGHTS_FILE_NAME: &str = "model.safetensors";
 pub const DENSE_MTP_HEAD_CONFIG_FILE_NAME: &str = "config.json";
 /// A head configuration is a few kilobytes; anything near this is not one.
 pub const MAXIMUM_DENSE_MTP_HEAD_CONFIG_BYTES: u64 = 1024 * 1024;
-/// The `model_type` a dense Qwen 3.5 head declares. Other heads in an `mtp/`
-/// folder (Bonsai 2.5's `mtp-v2-head`) declare none and are not this kind.
+/// The `model_type` a dense Qwen 3.5 head declares.
 const DENSE_MTP_HEAD_MODEL_TYPE: &str = "qwen3_5_mtp";
 /// The head's one decoder layer.
 pub const DENSE_MTP_HEAD_LAYER_PREFIX: &str = "layers.0";
@@ -80,9 +76,6 @@ struct QuantizationDocument {
     group_size: u32,
 }
 
-/// The dimensions a head must share with its model. The head's
-/// `mtp_num_hidden_layers` is not read: Prism's export writes 0 there while
-/// shipping one layer, so the layer count comes from the tensors.
 #[derive(Deserialize)]
 struct HeadTextConfigDocument {
     hidden_size: u32,
@@ -97,7 +90,7 @@ struct HeadTextConfigDocument {
 
 impl DenseMtpHeadSidecar {
     /// Reads a head configuration. `Ok(None)` when the folder holds some
-    /// other kind of head, which is not this reader's to judge.
+    /// other kind of head.
     pub fn from_config_bytes(
         config_bytes: &[u8],
         model_config: &Qwen3_5Config,
@@ -117,8 +110,6 @@ impl DenseMtpHeadSidecar {
                 group_size: quantization.group_size,
             });
         }
-        // Without its dimensions a head cannot be checked against the model
-        // it sits beside, so it is refused rather than bound unchecked.
         let text_config = document
             .text_config
             .ok_or(DenseMtpHeadSidecarError::DimensionsMissing)?;
@@ -188,12 +179,10 @@ fn validate_head_fits_model(
     Ok(())
 }
 
-/// Every tensor the head ships, for its binding configuration: the fusion
-/// projection over twice the hidden width, its two input norms, one
-/// full-attention layer with a dense SwiGLU MLP, and the final norm.
+/// Every tensor the head ships, for its binding configuration.
 pub fn dense_mtp_head_tensor_profiles(
     head_config: &Qwen3_5Config,
-) -> Result<Vec<TensorProfile>, super::Qwen3_5ArtifactError> {
+) -> Result<Vec<TensorProfile>, Qwen3_5ArtifactError> {
     let hidden_size = head_config.hidden_size() as usize;
     let intermediate_size = head_config.dense_intermediate_size() as usize;
     let mut profiles = Vec::new();

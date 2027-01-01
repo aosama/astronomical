@@ -60,7 +60,9 @@ impl BonsaiGpuReference {
         let model = Qwen3_5TextModel::load(runtime, validated_artifact, &model_directory, chunking)
             .expect("the model loads on the GPU");
         model
-            .materialize_and_keep_every_dense_layer()
+            .materialize_target_weights_with(
+                qwen35::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+            )
             .expect("the model keeps every layer");
         Self { model, tokenizer }
     }

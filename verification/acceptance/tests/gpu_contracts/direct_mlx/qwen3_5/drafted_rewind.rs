@@ -96,7 +96,9 @@ pub(super) fn load_target(sources: SmallTargetSources) -> SmallTarget {
     )
     .expect("the model loads on the engine");
     model
-        .materialize_target_weights()
+        .materialize_target_weights_with(
+            model_serving::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+        )
         .expect("the weights materialize");
     SmallTarget {
         model,

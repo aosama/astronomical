@@ -112,7 +112,9 @@ fn configure_residency_and_accelerators(
         Qwen4ResidencyMode::ResidentWholeModel
     } else {
         model
-            .materialize_target_weights()
+            .materialize_target_weights_with(
+                model_serving::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+            )
             .expect("streamed Qwen 4 target weights materialize");
         model.open_memory_governor();
         let _ = model.bound_mlx_buffer_cache_to_measured_working_buffers();

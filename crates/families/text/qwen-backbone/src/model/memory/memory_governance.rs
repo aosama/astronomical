@@ -7,24 +7,18 @@ pub use ::astro_expert_cache::governance::{CompletedForwardMemoryReadings, Gover
 use memory_policy::ledger::{
     KeptWeightCapacity, LedgerPhase, LedgerReading, MemoryGovernor, ModelMemoryShape,
 };
+use text_generation::model::memory_breakdown::TextModelMemoryOwnership;
 
 use crate::model::Qwen3_5Model;
 use crate::model::memory_governance_helpers::{ExpertTableTrim, larger_of_what_was_measured};
-use crate::model::model_memory_shape::{dense_model_memory_shape, sparse_model_memory_shape};
+use crate::model::model_memory_shape::sparse_model_memory_shape;
 
 impl Qwen3_5Model {
     /// What this model occupies and could keep, from the geometry measured
     /// at load.
     pub(in crate::model) fn memory_ledger_shape(&self) -> ModelMemoryShape {
         let model_geometry = self.geometry_with_drafting_head(self.memory_facts().model_geometry());
-        match self.dense_layer_streamer.as_ref() {
-            Some(dense_layer_streamer) => dense_model_memory_shape(
-                model_geometry.model_core_payload_bytes,
-                dense_layer_streamer.layer_payload_bytes(),
-                dense_layer_streamer.streaming_slot_bytes(),
-            ),
-            None => sparse_model_memory_shape(model_geometry, self.reply_forward_row_count()),
-        }
+        sparse_model_memory_shape(model_geometry, self.reply_forward_row_count())
     }
 
     fn reply_forward_row_count(&self) -> u64 {
@@ -62,29 +56,6 @@ impl Qwen3_5Model {
         *self.governed_memory.governor.borrow_mut() = Some(memory_governor);
         self.apply_kept_weight_capacity(idle_capacity);
         self.govern_system_wired_memory();
-        if let Err(keep_error) = self.keep_dense_layers_the_governor_has_room_for() {
-            tracing::warn!(error = %keep_error, "could not keep dense layers at load");
-        }
-    }
-
-    /// The room a holder that pays to fill itself may fill while no request
-    /// runs.
-    pub(in crate::model) fn idle_kept_weight_room_bytes(&self) -> Option<u64> {
-        let memory_governor = self.governed_memory.governor.borrow();
-        let memory_governor = memory_governor.as_ref()?;
-        if !matches!(memory_governor.phase(), LedgerPhase::Idle) {
-            return None;
-        }
-        let probed_mlx_working_buffers = self.probed_prompt_layer_mlx_working_buffers.get()?;
-        let capacity_while_reading = memory_governor.capacity_while(LedgerPhase::ReadingPrompt {
-            span_token_count: probed_mlx_working_buffers.span_token_count,
-        });
-        Some(
-            memory_governor
-                .kept_weight_capacity()
-                .bytes()
-                .min(capacity_while_reading.bytes()),
-        )
     }
 
     /// Tells the `astro_expert_cache` how much it may keep, for every capacity
@@ -113,7 +84,6 @@ impl Qwen3_5Model {
         capacity: KeptWeightCapacity,
         expert_table_trim: ExpertTableTrim,
     ) {
-        self.give_back_kept_dense_layers_beyond(capacity);
         let Some(astro_expert_cache) = self.astro_expert_cache.as_ref() else {
             return;
         };
@@ -231,7 +201,7 @@ impl Qwen3_5Model {
         let memory_governor = self.governed_memory.governor.borrow();
         let accounts = memory_governor.as_ref()?.accounts();
         let kept_core_layer_bytes = self
-            .reclaimable_retained_payload_bytes()
+            .held_expert_payload_bytes()
             .saturating_sub(held_expert_payload_bytes);
         let mut budget_snapshot =
             crate::memory::MemoryReserveSnapshot::from_ledger_accounts(&accounts);

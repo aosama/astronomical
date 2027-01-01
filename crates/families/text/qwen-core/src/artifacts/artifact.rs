@@ -1,135 +1,102 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 
 use thiserror::Error;
 
 use crate::TensorProfile;
 use artifact_validation::{
-    ArtifactValidationError, RequiredFileProfile, TensorInventory, TensorSourceId,
-    ValidatedRequiredFile, ValidatedSafetensorsSource, ensure_model_directory_exists,
-    model_id_from_directory, validate_required_file, validate_required_files,
+    ArtifactValidationError, ValidatedRequiredFile, ensure_model_directory_exists,
 };
 pub(super) use qwen_format::artifacts::derive_revision_from_config_bytes;
 
-use super::artifact_helpers::{
-    captured_required_file_bytes, read_required_file_bytes, required_file,
-};
+use super::artifact_helpers::{captured_required_file_bytes, read_required_file_bytes};
 use super::optiq_metadata_validation::{
     register_optional_optiq_metadata, validate_optional_optiq_metadata,
 };
-use super::tensor_spec;
 use super::validated_artifact::ValidatedQwen3_5Artifact;
 use super::vision_tensor_spec;
 use super::vision_validation;
 use super::{OptiQMetadataError, Qwen3_5Config, Qwen3_5ConfigError, Qwen3_5VisionConfig};
 use super::{Qwen3_5ArtifactError, Qwen3_5ShardIndex};
-use qwen_format::artifacts::{build_index_tensor_inventory, source_id_by_file_name};
 
-/// Validates the complete Qwen3.5 artifact before any native allocation.
-///
-/// Everything is discovered from the model directory. The config, shard index, and tokenizer are the sole sources of truth.
-#[derive(Debug, Default)]
-pub struct Qwen3_5ArtifactValidator;
+qwen_format::define_qwen_artifact_validator!(
+    Qwen3_5ArtifactValidator,
+    ValidatedQwen3_5Artifact,
+    Qwen3_5ArtifactValidationError,
+    validate_qwen3_5_artifact,
+    "Validates the complete Qwen3.5 artifact before any native allocation."
+);
 
-impl Qwen3_5ArtifactValidator {
-    /// Creates the validator for Qwen3.5 model artifacts.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self
+fn validate_qwen3_5_artifact(
+    model_directory: &Path,
+    max_output_tokens: u32,
+) -> Result<ValidatedQwen3_5Artifact, Qwen3_5ArtifactValidationError> {
+    ensure_model_directory_exists(model_directory)?;
+
+    // An Expert Atlas model declares itself with its manifest and carries
+    // no shard index; it validates against its own manifest and resident
+    // weight bundle. The manifest's format is checked, not just its file
+    // name: a stock checkpoint may ship an unrelated `manifest.json`.
+    if expert_atlas::declares_atlas_manifest(model_directory) {
+        return Qwen3_5ArtifactValidator::validate_atlas_artifact(
+            model_directory,
+            max_output_tokens,
+        );
     }
 
-    /// Validates required file structure, config, index, and bounded model shard headers.
-    ///
-    /// Discovers everything from the model directory:
-    /// - Required files (`config.json`, `tokenizer.json`, `model.safetensors.index.json`, shards)
-    /// - Shard names from the safetensors index
-    /// - Vision sidecar presence from the index
-    /// - Model ID from the leaf directory name
-    /// - Revision from a SHA-256 hash of `config.json` bytes
-    pub fn validate(
-        self,
-        model_directory: impl AsRef<Path>,
-        max_output_tokens: u32,
-    ) -> Result<ValidatedQwen3_5Artifact, Qwen3_5ArtifactValidationError> {
-        let model_directory = model_directory.as_ref();
-        ensure_model_directory_exists(model_directory)?;
+    let required_files = validated_core_required_files(model_directory)?;
+    let ParsedArtifactConfig {
+        mut config,
+        vision_config,
+        revision,
+    } = parsed_artifact_config(&required_files)?;
 
-        // An Expert Atlas model declares itself with its manifest and carries
-        // no shard index; it validates against its own manifest and resident
-        // weight bundle. The manifest's format is checked, not just its file
-        // name: a stock checkpoint may ship an unrelated `manifest.json`.
-        if expert_atlas::declares_atlas_manifest(model_directory) {
-            return Self::validate_atlas_artifact(model_directory, max_output_tokens);
-        }
-
-        let required_files = validated_core_required_files(model_directory)?;
-        let ParsedArtifactConfig {
-            mut config,
-            vision_config,
-            revision,
-        } = parsed_artifact_config(&required_files)?;
-
-        let (language_tensor_profiles, shard_index) =
-            read_and_parse_shard_index(&required_files, &mut config)?;
-        let validated_vision_tower_storage =
-            vision_validation::validate_vision_tower_inventory_with_directory(
-                model_directory,
-                &shard_index,
-                vision_config.as_ref(),
-                &config,
-            )?;
-        let has_separate_vision_sidecar = validated_vision_tower_storage.has_separate_sidecar();
-        let has_validated_vision_tower =
-            validated_vision_tower_storage.has_validated_vision_tower();
-        let ane_vision_sidecar = validated_vision_tower_storage.into_ane_vision_sidecar();
-        let ane_prefill_sidecar = validate_optional_ane_prefill_sidecar(model_directory, &config)?;
-        let recognized_tensor_profiles = collect_recognized_tensor_profiles(
-            &language_tensor_profiles,
+    let (language_tensor_profiles, shard_index) =
+        read_and_parse_shard_index(&required_files, &mut config)?;
+    let validated_vision_tower_storage =
+        vision_validation::validate_vision_tower_inventory_with_directory(
+            model_directory,
+            &shard_index,
             vision_config.as_ref(),
             &config,
-            ane_vision_sidecar.is_some(),
         )?;
-        let tensor_inventory = build_index_tensor_inventory(&shard_index)?;
-        let source_id_by_file_name = source_id_by_file_name(&shard_index)?;
-        let ValidatedSafetensorsSources {
-            safetensors_sources,
-            total_payload_bytes: safetensors_payload_bytes,
-        } = validated_safetensors_sources(
-            model_directory,
-            &source_id_by_file_name,
-            &tensor_inventory,
-            &recognized_tensor_profiles,
-        )?;
-        let (total_payload_bytes, revision) = combine_sidecar_payload_and_revision(
-            safetensors_payload_bytes,
-            revision,
-            ane_vision_sidecar.as_ref(),
-            ane_prefill_sidecar.as_ref(),
-        )?;
+    let has_separate_vision_sidecar = validated_vision_tower_storage.has_separate_sidecar();
+    let has_validated_vision_tower = validated_vision_tower_storage.has_validated_vision_tower();
+    let ane_vision_sidecar = validated_vision_tower_storage.into_ane_vision_sidecar();
+    let ane_prefill_sidecar = validate_optional_ane_prefill_sidecar(model_directory, &config)?;
+    let recognized_tensor_profiles = collect_recognized_tensor_profiles(
+        &language_tensor_profiles,
+        vision_config.as_ref(),
+        &config,
+        ane_vision_sidecar.is_some(),
+    )?;
+    let mut core = qwen_format::artifacts::ValidatedQwenArtifactCore::build_from_validated_shards(
+        model_directory,
+        config,
+        vision_config,
+        required_files,
+        shard_index,
+        &recognized_tensor_profiles,
+        has_validated_vision_tower,
+        revision,
+        max_output_tokens,
+    )?;
+    let (total_payload_bytes, revision) = combine_sidecar_payload_and_revision(
+        core.total_payload_bytes,
+        core.revision,
+        ane_vision_sidecar.as_ref(),
+        ane_prefill_sidecar.as_ref(),
+    )?;
+    core.total_payload_bytes = total_payload_bytes;
+    core.revision = revision;
 
-        let model_id = model_id_from_directory(model_directory);
-
-        Ok(ValidatedQwen3_5Artifact {
-            core: qwen_format::artifacts::ValidatedQwenArtifactCore {
-                config,
-                vision_config,
-                required_files,
-                shard_index,
-                tensor_inventory,
-                safetensors_sources,
-                source_id_by_file_name,
-                total_payload_bytes,
-                has_validated_vision_tower,
-                model_id,
-                revision,
-                max_output_tokens,
-            },
-            has_separate_vision_sidecar,
-            ane_vision_sidecar,
-            ane_prefill_sidecar,
-            expert_atlas: None,
-        })
-    }
+    Ok(ValidatedQwen3_5Artifact {
+        core,
+        has_separate_vision_sidecar,
+        ane_vision_sidecar,
+        ane_prefill_sidecar,
+        expert_atlas: None,
+    })
 }
 
 fn read_and_parse_shard_index(
@@ -143,13 +110,10 @@ fn read_and_parse_shard_index(
                 file_name: "model.safetensors.index.json".to_owned(),
             })?,
     )?;
-    let canonical_model_tensor_names =
-        Qwen3_5ShardIndex::extract_language_and_vision_tensor_names_from_json(&shard_index_bytes)?;
-    config.resolve_unquantized_modules_from_shard_index(&canonical_model_tensor_names);
-    let language_tensor_profiles = tensor_spec::qwen3_5_language_tensor_profiles(config)?;
-    let shard_index =
-        Qwen3_5ShardIndex::from_json_bytes(&shard_index_bytes, &language_tensor_profiles)?;
-    Ok((language_tensor_profiles, shard_index))
+    Ok(qwen_format::artifacts::parse_qwen_shard_index(
+        &shard_index_bytes,
+        config,
+    )?)
 }
 
 fn collect_recognized_tensor_profiles(
@@ -265,32 +229,14 @@ struct ParsedArtifactConfig {
 fn validated_core_required_files(
     model_directory: &Path,
 ) -> Result<HashMap<String, ValidatedRequiredFile>, Qwen3_5ArtifactValidationError> {
-    // Build required file profiles for the core config files.
-    // Shard files are discovered later from the safetensors index.
-    let mut required_file_profiles = vec![
-        required_file("config.json"),
-        required_file("model.safetensors.index.json"),
-    ];
-    if model_directory.join("tokenizer.json").is_file() {
-        required_file_profiles.push(required_file("tokenizer.json"));
-    } else if model_directory.join("tiktoken.model").is_file()
-        && model_directory.join("tokenizer_config.json").is_file()
-    {
-        required_file_profiles.push(required_file("tiktoken.model"));
-        required_file_profiles.push(required_file("tokenizer_config.json"));
-    } else {
-        // Keep the historical missing-file error when neither tokenizer format is present.
-        required_file_profiles.push(required_file("tokenizer.json"));
-    }
-
-    register_optional_optiq_metadata(&mut required_file_profiles, model_directory);
-    if model_directory.join("generation_config.json").is_file() {
-        required_file_profiles.push(required_file("generation_config.json"));
-    }
-    Ok(validate_required_files(
-        model_directory,
-        &required_file_profiles,
-    )?)
+    let mut extra_profiles = Vec::new();
+    register_optional_optiq_metadata(&mut extra_profiles, model_directory);
+    Ok(
+        qwen_format::artifacts::validate_sharded_qwen_required_files(
+            model_directory,
+            &extra_profiles,
+        )?,
+    )
 }
 
 fn parsed_artifact_config(
@@ -308,47 +254,6 @@ fn parsed_artifact_config(
         config,
         vision_config,
         revision,
-    })
-}
-
-/// The validated safetensors sources and their overflow-checked total
-/// payload bytes.
-struct ValidatedSafetensorsSources {
-    safetensors_sources: HashMap<TensorSourceId, ValidatedSafetensorsSource>,
-    total_payload_bytes: u64,
-}
-
-/// Validates every shard file the index references: each file must exist and
-/// validate, its tensor inventory must match the recognized profiles, and
-/// its payload contributes to a checked total so a hostile index cannot
-/// overflow the size accounting.
-fn validated_safetensors_sources(
-    model_directory: &Path,
-    source_id_by_file_name: &BTreeMap<String, TensorSourceId>,
-    tensor_inventory: &TensorInventory,
-    recognized_tensor_profiles: &[TensorProfile],
-) -> Result<ValidatedSafetensorsSources, Qwen3_5ArtifactValidationError> {
-    let mut safetensors_sources = HashMap::new();
-    let mut total_payload_bytes = 0_u64;
-    for (file_name, source_id) in source_id_by_file_name {
-        let required_file = validate_required_file(
-            model_directory,
-            &RequiredFileProfile {
-                file_name: file_name.clone(),
-                size_bytes: 0,
-            },
-        )?;
-        let source = ValidatedSafetensorsSource::parse(*source_id, required_file)?;
-        source
-            .validate_required_inventory_profiles(tensor_inventory, recognized_tensor_profiles)?;
-        total_payload_bytes = total_payload_bytes
-            .checked_add(source.payload_bytes())
-            .ok_or(ArtifactValidationError::TensorPayloadSizeOverflow)?;
-        safetensors_sources.insert(*source_id, source);
-    }
-    Ok(ValidatedSafetensorsSources {
-        safetensors_sources,
-        total_payload_bytes,
     })
 }
 

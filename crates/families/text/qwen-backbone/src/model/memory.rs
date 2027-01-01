@@ -2,8 +2,6 @@
 
 pub(in crate::model) mod capacity_reporting;
 #[cfg(feature = "direct-mlx")]
-pub mod dense_layer_mlx_working_buffer_probe;
-#[cfg(feature = "direct-mlx")]
 pub mod expert_layer_mlx_working_buffer_probe;
 #[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod governed_leases;

@@ -16,10 +16,9 @@ impl Qwen3_5Model {
     /// Returns whether every expert layer was seated; a model whose experts
     /// do not fit under the limit keeps reading the rest from the SSD.
     pub fn hold_every_layer_in_memory(&mut self) -> Result<bool, TextExecutionError> {
-        // Without the streamer the forward reads every decoder layer from
-        // the bound weights, which materializing below brings into memory.
-        self.dense_layer_streamer = None;
-        self.materialize_target_weights()?;
+        self.base.materialize_target_weights_with(
+            crate::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+        )?;
         let Some(expert_pager) = self.expert_pager.as_ref() else {
             self.sync_ngram_macos_file_cache_policy();
             return Ok(true);

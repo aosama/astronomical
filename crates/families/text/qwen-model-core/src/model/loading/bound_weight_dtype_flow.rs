@@ -15,10 +15,9 @@
 use crate::artifacts::QuantizedExpertLayerPlan;
 use crate::decoder::Qwen3_5AstroDecoderStateCacheLayerDtypes;
 use crate::decoder::astro_decoder_state_cache_dtype_flow::{
-    AffineDtypeContract, DenseMlpDtypeFlow, FullAttentionDtypeFlow, LinearAttentionDtypeFlow,
-    MixtureOfExpertsDtypeFlow, dense_mlp_output_dtype, embedding_output_dtype,
-    full_attention_dtypes, linear_attention_dtypes, mixture_of_experts_output_dtype,
-    promote_floating_dtypes,
+    AffineDtypeContract, FullAttentionDtypeFlow, LinearAttentionDtypeFlow,
+    MixtureOfExpertsDtypeFlow, embedding_output_dtype, full_attention_dtypes,
+    linear_attention_dtypes, mixture_of_experts_output_dtype, promote_floating_dtypes,
 };
 use crate::model_math::decoder_layer_weights::{
     Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
@@ -256,22 +255,6 @@ fn feed_forward_output_dtype(
     expert_layer_plan: Option<&QuantizedExpertLayerPlan>,
 ) -> Result<mlx_bridge::MlxDtype, TextExecutionError> {
     Ok(match mlp_weights {
-        Qwen3_5DecoderFeedForwardWeights::Dense(dense_mlp_weights) => {
-            let gate_projection = dense_mlp_weights
-                .fused_gate_up_projection
-                .as_ref()
-                .map_or(&dense_mlp_weights.gate_projection, |fused| &fused.combined);
-            let up_projection = dense_mlp_weights
-                .fused_gate_up_projection
-                .as_ref()
-                .map_or(&dense_mlp_weights.up_projection, |fused| &fused.combined);
-            dense_mlp_output_dtype(&DenseMlpDtypeFlow {
-                normalized_attention_dtype,
-                gate_projection: dense_contract(gate_projection),
-                up_projection: dense_contract(up_projection),
-                down_projection: dense_contract(&dense_mlp_weights.down_projection),
-            })?
-        }
         Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(mixture_of_experts_weights) => {
             let expert_layer_plan = expert_layer_plan.ok_or(TextExecutionError::InvalidInput {
                 description: "sparse astro-decoder-state-cache dtype derivation has no layer plan",
@@ -325,9 +308,9 @@ fn affine_contract(affine_weights: &Qwen3_5AffineWeights) -> AffineDtypeContract
             quantization_scales,
             quantization_biases,
             ..
-        } => AffineDtypeContract::Quantized {
-            scales: quantization_scales.dtype(),
-            biases: quantization_biases.dtype(),
-        },
+        } => crate::decoder::hybrid_layout_derivation::quantized_affine_dtype_contract(
+            quantization_scales.dtype(),
+            quantization_biases.dtype(),
+        ),
     }
 }

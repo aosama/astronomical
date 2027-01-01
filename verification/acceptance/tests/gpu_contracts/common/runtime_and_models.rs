@@ -89,6 +89,16 @@ pub(crate) fn standard_qwen3_5_model_chunking_configuration()
 
 #[cfg(feature = "direct-mlx")]
 #[allow(dead_code)]
+pub(crate) fn materialize_bound_weights(model: &model_serving::Qwen3_5TextModel) {
+    model
+        .materialize_target_weights_with(
+            model_serving::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+        )
+        .expect("the model weights should materialize");
+}
+
+#[cfg(feature = "direct-mlx")]
+#[allow(dead_code)]
 pub(crate) fn standard_request_decoder_state(
     qwen3_5_config: &model_serving::Qwen3_5Config,
 ) -> model_serving::RequestDecoderStateStack {

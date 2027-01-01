@@ -15,64 +15,43 @@ use model_primitives::affine_concatenation::{
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::layer_weights::{
-    PrismAttentionWeights, PrismDecoderLayerWeights, PrismDenseMlpWeights,
-    PrismFullAttentionWeights, PrismLinearAttentionWeights,
+    PrismDecoderLayerWeights, PrismDenseMlpWeights, PrismFullAttentionWeights,
+    PrismLinearAttentionWeights,
 };
 use super::projection::{
     HadamardRotatedWeights, PrismAffineWeights, PrismProjection, PrismProjectionStorage,
 };
 use crate::rotation::HadamardRotation;
 
+pub use text_generation::layers::hybrid_weights::{
+    HybridFusedFullQkv, HybridFusedLinearInputs, HybridFusedMlpGateUp,
+    store_split_hybrid_linear_fusion,
+};
+
 /// Split `[in_proj_qkv; in_proj_z]` + `[in_proj_b; in_proj_a]` (or all-4 when
 /// sharing quantization and rotation).
-#[derive(Debug)]
-pub struct FusedLinearAttentionInputs {
-    pub combined: PrismProjection,
-    pub combined_rates: Option<PrismProjection>,
-    pub layout: FusedLinearAttentionLayout,
-}
+pub type FusedLinearAttentionInputs =
+    HybridFusedLinearInputs<PrismProjection, FusedLinearAttentionLayout>;
 
 /// Concatenated full-attention projection: `[q_queries; k; v; q_gate]` when
 /// de-interleaved or `[q; k; v]` otherwise.
-#[derive(Debug)]
-pub struct FusedFullAttentionQkv {
-    pub combined: PrismProjection,
-    pub layout: FusedFullAttentionQkvLayout,
-}
+pub type FusedFullAttentionQkv = HybridFusedFullQkv<PrismProjection, FusedFullAttentionQkvLayout>;
 
 /// Concatenated `[gate_proj; up_proj]` projection for one dense MLP.
-#[derive(Debug)]
-pub struct FusedDenseMlpGateUp {
-    pub combined: PrismProjection,
-    pub gate_width: i32,
-    pub up_width: i32,
-}
+pub type FusedDenseMlpGateUp = HybridFusedMlpGateUp<PrismProjection>;
 
 /// Fuses one decoder layer's shared-input projections in place.
 pub fn fuse_decoder_layer_shared_projections(
     runtime: &MlxRuntime,
     layer: &mut PrismDecoderLayerWeights,
 ) -> Result<FusedProjectionCounts, MlxRuntimeError> {
-    let mut counts = FusedProjectionCounts::default();
-    match &mut layer.attention_weights {
-        PrismAttentionWeights::Linear(linear) => {
-            if let Some(padding) = fuse_linear_inputs(runtime, linear)? {
-                counts.linear_attention_layers += 1;
-                counts.added_padding_bytes = counts.added_padding_bytes.saturating_add(padding);
-            }
-        }
-        PrismAttentionWeights::Full(full) => {
-            if let Some(padding) = fuse_full_qkv(runtime, full)? {
-                counts.full_attention_layers += 1;
-                counts.added_padding_bytes = counts.added_padding_bytes.saturating_add(padding);
-            }
-        }
-    }
-    if let Some(padding) = fuse_mlp_gate_up(runtime, &mut layer.mlp_weights)? {
-        counts.dense_mlp_layers += 1;
-        counts.added_padding_bytes = counts.added_padding_bytes.saturating_add(padding);
-    }
-    Ok(counts)
+    text_generation::layers::hybrid_weights::fuse_hybrid_decoder_layer(
+        runtime,
+        layer,
+        fuse_linear_inputs,
+        fuse_full_qkv,
+        fuse_mlp_gate_up,
+    )
 }
 
 fn fuse_linear_inputs(
@@ -97,22 +76,22 @@ fn fuse_linear_inputs(
     else {
         return Ok(None);
     };
-    linear.qkv_projection.storage = PrismProjectionStorage::FusedIntoParent;
-    linear.output_gate_projection.storage = PrismProjectionStorage::FusedIntoParent;
-    linear.update_rate_projection.storage = PrismProjectionStorage::FusedIntoParent;
-    linear.decay_interval_projection.storage = PrismProjectionStorage::FusedIntoParent;
-    linear.fused_input_projections = Some(FusedLinearAttentionInputs {
+    let layout = FusedLinearAttentionLayout {
+        is_all_four_combined: false,
+        qkv_width: qkv_widths[0],
+        output_gate_width: qkv_widths[1],
+        update_rate_width: rate_widths[0],
+        decay_interval_width: rate_widths[1],
+    };
+    Ok(store_split_hybrid_linear_fusion(
+        linear,
         combined,
-        combined_rates: Some(combined_rates),
-        layout: FusedLinearAttentionLayout {
-            is_all_four_combined: false,
-            qkv_width: qkv_widths[0],
-            output_gate_width: qkv_widths[1],
-            update_rate_width: rate_widths[0],
-            decay_interval_width: rate_widths[1],
-        },
-    });
-    Ok(Some(qkv_padding.saturating_add(rate_padding)))
+        combined_rates,
+        layout,
+        qkv_padding,
+        rate_padding,
+        |proj| proj.storage = PrismProjectionStorage::FusedIntoParent,
+    ))
 }
 
 fn fuse_full_qkv(
@@ -196,19 +175,13 @@ fn fuse_mlp_gate_up(
     runtime: &MlxRuntime,
     mlp: &mut PrismDenseMlpWeights,
 ) -> Result<Option<u64>, MlxRuntimeError> {
-    let Some((combined, widths, padding)) =
-        fuse_projection_pair(runtime, &mlp.gate_projection, &mlp.up_projection, "up")?
-    else {
-        return Ok(None);
-    };
-    mlp.gate_projection.storage = PrismProjectionStorage::FusedIntoParent;
-    mlp.up_projection.storage = PrismProjectionStorage::FusedIntoParent;
-    mlp.fused_gate_up_projection = Some(FusedDenseMlpGateUp {
-        combined,
-        gate_width: widths[0],
-        up_width: widths[1],
-    });
-    Ok(Some(padding))
+    text_generation::layers::hybrid_weights::fuse_hybrid_mlp_gate_up(
+        runtime,
+        mlp,
+        |proj| proj.module_name.as_str(),
+        concat_matching,
+        |proj| proj.storage = PrismProjectionStorage::FusedIntoParent,
+    )
 }
 
 fn fuse_projection_pair(

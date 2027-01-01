@@ -6,9 +6,7 @@ use std::rc::Rc;
 
 use mlx_bridge::MlxArray;
 pub use model_primitives::affine_concatenation::OwnedAffineWeights as PrismAffineWeights;
-use model_primitives::row_batched_matmul::{
-    RegisterOrderedFormat, RegisterOrderedWeight, RestoredMlxRows, RowBatchedProjectionError,
-};
+use model_primitives::row_batched_matmul::RegisterOrderedWeight;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::rotation::HadamardRotation;
@@ -138,26 +136,21 @@ impl PrismProjection {
     }
 }
 
+impl text_generation::layers::hybrid_weights::HybridProjectionHandle for PrismProjection {
+    fn append_array_references<'weights>(&'weights self, arrays: &mut Vec<&'weights MlxArray>) {
+        PrismProjection::append_array_references(self, arrays);
+    }
+}
+
 fn dequantize_converted_rows(
     runtime: &MlxRuntime,
     converted: &RegisterOrderedWeight,
     row_ids: &[i32],
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let restored: RestoredMlxRows =
-        converted
-            .restored_rows(runtime, row_ids)
-            .map_err(
-                |err: RowBatchedProjectionError| MlxRuntimeError::RuntimeOperation {
-                    operation: "restore register-ordered Prism rows",
-                    description: err.to_string(),
-                },
-            )?;
-    let format: RegisterOrderedFormat = converted.format;
-    Ok(runtime.dequantize_affine(
-        &restored.packed_weight,
-        &restored.scales,
-        &restored.biases,
-        format.group_size(),
-        format.bits(),
-    )?)
+    model_primitives::row_batched_matmul::dequantize_register_ordered_rows(
+        runtime,
+        converted,
+        row_ids,
+        "restore register-ordered Prism rows",
+    )
 }

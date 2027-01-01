@@ -1,6 +1,5 @@
 use runtime_integration::MlxRuntimeError;
 
-use crate::dense::mlp::Qwen3_5DenseMlpWeights;
 use crate::model_math::dense_projection::Qwen3_5DenseProjection;
 use crate::model_math::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
 use crate::model_math::flash_next_attachments::FlashNextLayerAttachment;
@@ -351,17 +350,15 @@ impl Qwen3_5AttentionWeights {
     }
 }
 
-/// Mutually exclusive feed-forward weights for one Qwen3.5 decoder layer.
+/// Feed-forward weights for one Qwen3.5 MoE / Qwen4 decoder layer.
 #[derive(Debug)]
 pub enum Qwen3_5DecoderFeedForwardWeights {
-    Dense(Qwen3_5DenseMlpWeights),
     MixtureOfExperts(Qwen3_5MoEFeedForwardWeights),
 }
 
 impl Qwen3_5DecoderFeedForwardWeights {
     pub fn append_array_references<'weights>(&'weights self, arrays: &mut Vec<&'weights MlxArray>) {
         match self {
-            Self::Dense(dense_mlp_weights) => dense_mlp_weights.append_array_references(arrays),
             Self::MixtureOfExperts(mixture_of_experts_weights) => {
                 mixture_of_experts_weights.append_array_references(arrays);
             }

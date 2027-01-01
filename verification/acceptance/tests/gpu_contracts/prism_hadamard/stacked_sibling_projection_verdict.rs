@@ -14,13 +14,12 @@
 
 use mlx_bridge::MlxArray;
 use mlx_performance_profiler::{MeasuredJob, ReportLocation, Verdict, compare_jobs};
-use model_serving::qwen3_5_core::model_math::decoder_layer_weights::{
-    Qwen3_5AffineWeights, Qwen3_5DecoderFeedForwardWeights,
-};
+use prism_ternary::forward::PrismTernaryModel;
+use prism_ternary::weights::{PrismAffineWeights, PrismProjection};
 use runtime_integration::MlxRuntime;
 use serial_test::serial;
 
-use super::shared_core::loaded_qwen3_5_model as loaded_shared_core;
+use super::shared_core::loaded_shared_core;
 use super::support::pack_directory;
 
 const REPORT_SUBDIRECTORY: &str = "prism-stacked-sibling-projections";
@@ -35,8 +34,8 @@ struct PackedProjection {
 }
 
 impl PackedProjection {
-    fn of(affine_weights: &Qwen3_5AffineWeights) -> Self {
-        let Qwen3_5AffineWeights::Quantized {
+    fn of(affine_weights: &PrismAffineWeights) -> Self {
+        let PrismAffineWeights::Quantized {
             packed_weight,
             quantization_scales,
             quantization_biases,
@@ -144,14 +143,14 @@ impl MeasuredJob for StackedLaunch<'_> {
 #[ignore = "loads the real folded pack and compares 2-bit matmuls on the graphics processor"]
 fn should_compare_stacked_sibling_projections_with_one_launch_each() {
     let shared_core = loaded_shared_core(&pack_directory());
-    let runtime = shared_core.runtime();
-    let Qwen3_5DecoderFeedForwardWeights::Dense(dense_mlp_weights) =
-        &shared_core.weights.decoder_layer_weights[0].mlp_weights
-    else {
-        panic!("a folded pack's layers are dense");
-    };
-    let stored = |projection: &model_serving::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection| {
-        PackedProjection::of(projection.stored_affine_weights().expect("the projection is stored packed"))
+    let runtime = &shared_core.runtime;
+    let dense_mlp_weights = &shared_core.weights.decoder_layer_weights[0].mlp_weights;
+    let stored = |projection: &PrismProjection| {
+        PackedProjection::of(
+            projection
+                .stored_affine_weights()
+                .expect("the projection is stored packed"),
+        )
     };
     let gate = stored(&dense_mlp_weights.gate_projection);
     let up = stored(&dense_mlp_weights.up_projection);
@@ -197,16 +196,10 @@ fn should_compare_stacked_sibling_projections_with_one_launch_each() {
 
 /// A real decode activation: the embedding row of a Shakespeare token,
 /// rotated as the gate and up projections read it.
-fn one_real_activation_row(
-    shared_core: &model_serving::Qwen3_5TextModel,
-    hidden_size: i32,
-) -> MlxArray {
-    let runtime = shared_core.runtime();
-    let token_ids = runtime
-        .array_from_i32(&[1_000], &[1, 1])
-        .expect("the token array builds");
+fn one_real_activation_row(shared_core: &PrismTernaryModel, hidden_size: i32) -> MlxArray {
+    let runtime = &shared_core.runtime;
     let embedded = shared_core
-        .context_free_token_meanings(&token_ids)
+        .embed_tokens(&[1_000])
         .expect("the embedding row is read");
     let row = runtime
         .reshape(&embedded, &[1, 1, hidden_size])

@@ -109,7 +109,9 @@ pub(super) fn load_qwen4_audit_model() -> LoadedQwen4AuditModel {
 
 fn configure_qwen4_audit_residency(model: &mut Qwen3_5TextModel) {
     model
-        .materialize_target_weights()
+        .materialize_target_weights_with(
+            qwen35::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+        )
         .expect("materialize target weights");
     model.open_memory_governor();
     let _ = model.bound_mlx_buffer_cache_to_measured_working_buffers();
@@ -411,10 +413,7 @@ fn capture_one_layer_snapshot(
         token_count as i32,
     );
     let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(moe_weights) =
-        &layer_weights.mlp_weights
-    else {
-        panic!("expected MoE weights on Qwen4 layer {layer_index}");
-    };
+        &layer_weights.mlp_weights;
     let (moe_output, shared_inter, shared_out) = run_gpu_moe_with_shared_breakdown(
         model,
         compiled_swiglu,

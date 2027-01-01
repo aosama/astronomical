@@ -86,10 +86,6 @@ impl Qwen3_5EngineState {
         let probe_shape = self.layer_probe_shape();
         if model.expert_pager.is_some() {
             model.probe_expert_layer_mlx_working_buffers(probe_shape);
-        } else {
-            model
-                .probe_dense_layers(probe_shape, None)
-                .map_err(InferenceEngineError::from)?;
         }
         model.open_memory_governor();
         model

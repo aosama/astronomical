@@ -351,12 +351,7 @@ impl Qwen3_5TextModel {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<OwnedPendingLaneWriteBack, TextExecutionError> {
         let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(expert_weights) =
-            &decoder_layer_weights.mlp_weights
-        else {
-            return Err(TextExecutionError::InvalidInput {
-                description: "every Flash-Next layer routes to experts",
-            });
-        };
+            &decoder_layer_weights.mlp_weights;
         let expert_pager =
             self.expert_pager
                 .as_ref()

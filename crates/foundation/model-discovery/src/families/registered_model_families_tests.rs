@@ -5,6 +5,7 @@ use crate::families::{
     CLEF_MODEL_FAMILY, FLUX2_KLEIN_MODEL_FAMILY, KEV_MODEL_FAMILY, KOKORO_MODEL_FAMILY,
     LAYA_MODEL_FAMILY, MODERNBERT_MODEL_FAMILY, PHONON_MODEL_FAMILY,
     PRISM_HADAMARD_QWEN35_MODEL_FAMILY, QWEN_IMAGE_21_MODEL_FAMILY, QWEN3_5_MODEL_FAMILY,
+    QWEN3_5_MOE_MODEL_FAMILY,
 };
 use crate::families::{MODEL_FAMILY_REGISTRY, model_family_named, model_kind_of};
 use crate::{ModelFamily, ModelKind};
@@ -13,7 +14,7 @@ use crate::{ModelFamily, ModelKind};
 /// stored settings and the worker wire already use these spellings; a rename
 /// would strand them. A new family need not be added here: every registered
 /// family is checked by `should_resolve_every_registered_family_by_its_own_identifier_and_kind`.
-const PINNED_WIRE_FAMILY_KINDS: [(ModelFamily, &str, ModelKind); 10] = [
+const PINNED_WIRE_FAMILY_KINDS: [(ModelFamily, &str, ModelKind); 11] = [
     (
         FLUX2_KLEIN_MODEL_FAMILY,
         "flux2_klein",
@@ -29,6 +30,7 @@ const PINNED_WIRE_FAMILY_KINDS: [(ModelFamily, &str, ModelKind); 10] = [
     (KOKORO_MODEL_FAMILY, "kokoro", ModelKind::Speech),
     (PHONON_MODEL_FAMILY, "phonon", ModelKind::Speech),
     (QWEN3_5_MODEL_FAMILY, "qwen3_5", ModelKind::Chat),
+    (QWEN3_5_MOE_MODEL_FAMILY, "qwen3_5_moe", ModelKind::Chat),
     (
         PRISM_HADAMARD_QWEN35_MODEL_FAMILY,
         "prism_hadamard_qwen35",

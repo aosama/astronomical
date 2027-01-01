@@ -22,5 +22,5 @@ pub use projection::{
     PrismAffineWeights, PrismProjection, PrismProjectionStorage,
 };
 pub use register_order::{
-    convert_layer_projections_to_register_order, convert_projection_to_register_order,
+    convert_layer_projections_to_register_order, convert_prism_projection_to_register_order,
 };

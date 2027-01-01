@@ -9,19 +9,44 @@ use crate::{
     provenance_or_config_revision,
 };
 
-use crate::families::qwen35::{QWEN3_5_MODEL_FAMILY, qwen3_5};
+use crate::families::qwen35::{QWEN3_5_MODEL_FAMILY, QWEN3_5_MOE_MODEL_FAMILY, qwen3_5};
 
-/// How discovery recognizes and reads a folder of this family.
+/// How discovery recognizes and reads a native dense Qwen 3.5 folder.
 pub const QWEN3_5_FAMILY_DESCRIPTION: ModelFamilyDescription =
     ModelFamilyDescription::recognized_by_model_type(
         QWEN3_5_MODEL_FAMILY,
         ModelKind::Chat,
-        qwen3_5::recognizes_model_type,
+        qwen3_5::recognizes_dense_model_type,
         discover_qwen3_5_model,
     );
 
-/// Projects a Qwen3.5 chat directory into the neutral discovery contract.
+/// Transitional discovery description for Qwen 3.5 MoE and Qwen4 folders.
+pub const QWEN3_5_MOE_FAMILY_DESCRIPTION: ModelFamilyDescription =
+    ModelFamilyDescription::recognized_by_model_type(
+        QWEN3_5_MOE_MODEL_FAMILY,
+        ModelKind::Chat,
+        qwen3_5::recognizes_moe_model_type,
+        discover_qwen3_5_moe_model,
+    );
+
+/// Projects a native dense Qwen3.5 chat directory into the neutral discovery contract.
 pub fn discover_qwen3_5_model(model_directory: &Path, model_id: &str) -> Option<DiscoveredModel> {
+    discover_qwen3_5_family_model(model_directory, model_id, QWEN3_5_MODEL_FAMILY)
+}
+
+/// Projects a Qwen3.5 MoE or Qwen4 chat directory into the neutral discovery contract.
+pub fn discover_qwen3_5_moe_model(
+    model_directory: &Path,
+    model_id: &str,
+) -> Option<DiscoveredModel> {
+    discover_qwen3_5_family_model(model_directory, model_id, QWEN3_5_MOE_MODEL_FAMILY)
+}
+
+fn discover_qwen3_5_family_model(
+    model_directory: &Path,
+    model_id: &str,
+    model_family: crate::ModelFamily,
+) -> Option<DiscoveredModel> {
     let config_bytes = fs::read(model_directory.join("config.json")).ok()?;
     let config_value: serde_json::Value = serde_json::from_slice(&config_bytes).ok()?;
     let family_metadata = qwen3_5::discover_model_metadata(model_directory, &config_value)?;
@@ -49,7 +74,7 @@ pub fn discover_qwen3_5_model(model_directory: &Path, model_id: &str) -> Option<
     Some(DiscoveredModel {
         model_id: model_id.to_owned(),
         provider_model_id,
-        model_family: qwen3_5::QWEN3_5_MODEL_FAMILY,
+        model_family,
         revision,
         model_directory: model_directory.to_path_buf(),
         capabilities: ModelCapabilities::Chat(ChatModelCapabilities {

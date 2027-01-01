@@ -74,7 +74,8 @@ pub use qwen_image_21::{
 };
 pub use qwen35::{
     MINIMUM_SERVABLE_CONTEXT_WINDOW_TOKENS, QWEN3_5_FAMILY_DESCRIPTION, QWEN3_5_MODEL_FAMILY,
-    context_window_tokens, discover_qwen3_5_model, required_shard_file_names,
+    QWEN3_5_MOE_FAMILY_DESCRIPTION, QWEN3_5_MOE_MODEL_FAMILY, context_window_tokens,
+    discover_qwen3_5_model, discover_qwen3_5_moe_model, required_shard_file_names,
 };
 pub use whisper::{
     WHISPER_CONFIGURATION_FILE_NAME, WHISPER_FAMILY_DESCRIPTION,

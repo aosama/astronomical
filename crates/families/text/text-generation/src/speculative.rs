@@ -34,6 +34,8 @@ pub mod engine_draft_runtime;
 #[cfg(feature = "direct-mlx")]
 mod host_logit_sampling;
 #[cfg(feature = "direct-mlx")]
+pub mod hybrid_tree;
+#[cfg(feature = "direct-mlx")]
 pub mod sequential_constrained_verification;
 #[cfg(feature = "direct-mlx")]
 pub mod shortlist_candidates;

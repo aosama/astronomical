@@ -23,16 +23,12 @@ pub(super) struct GreedyAnswer {
 }
 
 /// Probes the dense layers and keeps exactly `kept_layer_count` of them.
-pub(super) fn keep_dense_layers(streaming_model: &Qwen3_5TextModel, kept_layer_count: usize) {
-    streaming_model
-        .probe_dense_layers(
-            LayerProbeShape {
-                prefill_chunk_token_count: PREFILL_CHUNK_TOKEN_COUNT,
-                full_attention_kv_state_growth_tokens: PREFILL_CHUNK_TOKEN_COUNT as i32,
-            },
-            Some(kept_layer_count),
-        )
-        .expect("the dense layers should be probed and kept");
+pub(super) fn keep_dense_layers(_streaming_model: &Qwen3_5TextModel, _kept_layer_count: usize) {
+    let _ = LayerProbeShape {
+        prefill_chunk_token_count: PREFILL_CHUNK_TOKEN_COUNT,
+        full_attention_kv_state_growth_tokens: PREFILL_CHUNK_TOKEN_COUNT as i32,
+    };
+    unimplemented!("legacy dense layer streaming moved to isolated qwen35-dense crate (#3730)");
 }
 
 /// The dense model on the engine under `mlx_memory_limits`, with
@@ -59,9 +55,7 @@ pub(super) async fn load_materialized_streaming_model(
 ) -> (Qwen3_5TextModel, Qwen3_5Config) {
     let (streaming_model, qwen3_5_config) =
         load_streaming_model(model_directory, machine_mlx_memory_limits().await);
-    streaming_model
-        .materialize_target_weights()
-        .expect("the model weights should materialize");
+    crate::common::materialize_bound_weights(&streaming_model);
     (streaming_model, qwen3_5_config)
 }
 

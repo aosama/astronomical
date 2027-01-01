@@ -155,9 +155,7 @@ async fn should_give_verdicts_on_how_a_dense_reply_token_is_built() {
 /// Loads the model whole, reads the prompt and keeps the state after it.
 async fn prepared_bench(model_directory: &Path) -> SharedReplyBench {
     let (model, qwen3_5_config) = load_materialized_streaming_model(model_directory).await;
-    model
-        .materialize_and_keep_every_dense_layer()
-        .expect("every dense layer is kept");
+    crate::common::materialize_bound_weights(&model);
     assert!(
         model.disk_embedding_rows.is_some(),
         "the configured model must be dense, so its embedding rows come from the SSD"

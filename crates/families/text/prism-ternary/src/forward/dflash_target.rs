@@ -3,10 +3,4 @@
 
 use super::model::PrismTernaryModel;
 
-text_generation::impl_dflash_draft_target!(
-    PrismTernaryModel,
-    runtime: runtime,
-    embed_array: embed_token_array,
-    embed_host_ids: embed_tokens,
-    head_logits: |self, hidden_rows| self.project(hidden_rows, &self.weights.output_head),
-);
+text_generation::impl_hybrid_dflash_target!(PrismTernaryModel);

@@ -218,9 +218,7 @@ fn append_layer_phase3_weights(
         .forward_layer_weights(layer_index)
         .expect("layer weights");
     let layer = guard.decoder_layer_weights();
-    let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(moe) = &layer.mlp_weights else {
-        panic!("expected MoE layer {layer_index}");
-    };
+    let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(moe) = &layer.mlp_weights;
     out.se_gates
         .push(dequantize_affine_f32(model.runtime(), &moe.shared_expert_gate_projection).0);
     out.se_ups

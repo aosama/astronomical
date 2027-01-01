@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{DenseMtpHeadSidecar, DenseMtpHeadSidecarError, dense_mtp_head_tensor_profiles};
-use crate::configuration::Qwen3_5Config;
-use crate::frozen_config_test_support::frozen_dense_qwen3_6_config;
+use qwen_format::configuration::Qwen3_5Config;
+use qwen_format::frozen_config_test_support::frozen_dense_qwen3_6_config;
 
 fn head_config_document(model_config: &Qwen3_5Config) -> Value {
     super::super::dense_mtp_head_test_support::dense_mtp_head_config_document(model_config)
@@ -96,8 +96,6 @@ fn should_refuse_a_config_that_is_not_json() {
     ));
 }
 
-/// Ternary Bonsai 2 9B's head ships exactly 31 tensors: the fusion
-/// projection (3), one full-attention layer with its MLP (21), and five norms.
 #[test]
 fn should_list_every_head_tensor_with_the_fusion_over_twice_the_hidden_width() {
     let model_config = frozen_dense_qwen3_6_config();

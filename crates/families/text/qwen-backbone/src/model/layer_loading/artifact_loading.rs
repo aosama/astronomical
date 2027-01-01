@@ -9,8 +9,6 @@ use runtime_integration::MlxRuntime;
 
 use crate as qwen3_5_text;
 use crate::Qwen3_5ExpertPager;
-use crate::model::dense_layer_streamer::Qwen3_5DenseLayerStreamer;
-use crate::qwen3_5_core::model::disk_embedding_rows::Qwen3_5DiskEmbeddingRows;
 use crate::qwen3_5_core::model::loading_geometry::{
     ExpertPayloadGeometry, measured_astro_decoder_state_cache_layout_with_kv_format,
     model_memory_facts, resolve_startup_kv_cache_format,
@@ -26,10 +24,6 @@ use crate::{ModelMemoryFacts, PerformanceAttribution};
 
 use crate::model::Qwen3_5Model;
 use crate::model::Qwen3_5ModelBase;
-use crate::model::dense_streaming_loading::{
-    DenseStreamingGeometry, dense_streaming_geometry, dense_streaming_sources,
-    embedding_residency_of,
-};
 use crate::model::direct_expert_fetch::DirectExpertFetching;
 use crate::model::streaming_expert_runtime_loading::{
     ExpertCombinationKernels, accelerators_with, streaming_expert_runtime,
@@ -149,10 +143,8 @@ impl Qwen3_5Model {
             &runtime,
             &bound_sources.config,
             &bound_sources.weights,
-            embedding_residency_of(bound_sources.disk_embedding_rows.as_ref()),
             &bound_sources.vision_model,
             bound_sources.expert_pager.as_ref(),
-            bound_sources.dense_layer_streamer.as_ref(),
             &astro_ssd_prompt_cache_persistence_layout,
         )?;
         Ok(Self::assemble_loaded_model(
@@ -184,14 +176,12 @@ impl Qwen3_5Model {
         mut loaded_stages: LoadedModelStages,
     ) -> Self {
         let expert_pager = loaded_stages.bound_sources.expert_pager.take();
-        let dense_layer_streamer = loaded_stages.bound_sources.dense_layer_streamer.take();
         let astro_expert_cache = loaded_stages.bound_sources.astro_expert_cache.take();
         let base = Self::assemble_model_base(runtime, chunking, loaded_stages);
         Self {
             base,
             direct_expert_fetching: DirectExpertFetching::open(expert_pager.as_ref()),
             expert_pager,
-            dense_layer_streamer,
             astro_expert_cache,
             reply_measurement: Default::default(),
             route_observation: RefCell::new(RouteObservationCollector::new()),
@@ -241,7 +231,7 @@ impl Qwen3_5Model {
             astro_decoder_state_cache_layout,
             astro_ssd_prompt_cache_persistence_layout,
             weights: bound_sources.weights,
-            disk_embedding_rows: bound_sources.disk_embedding_rows,
+            disk_embedding_rows: None,
             flash_next_ngram_table: None,
             vision_model: bound_sources.vision_model,
             memory_facts: RefCell::new(memory_facts),
@@ -314,8 +304,6 @@ struct BoundModelSources {
     weights: Qwen3_5Weights,
     vision_model: Option<QwenVisionTowerBackend>,
     ane_prefill_sidecar: Option<crate::qwen3_5_core::artifacts::ValidatedQwenAnePrefillSidecar>,
-    disk_embedding_rows: Option<Qwen3_5DiskEmbeddingRows>,
-    dense_layer_streamer: Option<Qwen3_5DenseLayerStreamer>,
     expert_pager: Option<Qwen3_5ExpertPager>,
     astro_expert_cache: Option<RefCell<qwen3_5_text::AstroExpertCache>>,
     expert_kernels: ExpertCombinationKernels,
@@ -361,7 +349,6 @@ fn bind_model_sources(
 ) -> Result<(BoundModelSources, Option<NgramTableShards>), TextExecutionError> {
     // Both taken before binding, which consumes parts of the artifact.
     let expert_atlas = validated_artifact.expert_atlas().cloned();
-    let (disk_embedding_rows, dense_layer_streamer) = dense_streaming_sources(validated_artifact)?;
     let ngram_table_shards = open_ngram_table_shards(validated_artifact)?;
     let bound_language =
         crate::qwen3_5_core::model::loading_pipeline::bind_language_artifact_with_flash_next(
@@ -394,8 +381,6 @@ fn bind_model_sources(
         weights,
         vision_model,
         ane_prefill_sidecar,
-        disk_embedding_rows,
-        dense_layer_streamer,
         expert_pager,
         astro_expert_cache,
         expert_kernels,
@@ -451,23 +436,16 @@ fn build_streaming_expert_budget(
     runtime: &MlxRuntime,
     config: &crate::Qwen3_5Config,
     weights: &Qwen3_5Weights,
-    embedding_residency: crate::qwen3_5_core::model_math::weights::EmbeddingResidency,
     vision_model: &Option<QwenVisionTowerBackend>,
     expert_pager: Option<&Qwen3_5ExpertPager>,
-    dense_layer_streamer: Option<&Qwen3_5DenseLayerStreamer>,
     astro_decoder_state_cache_layout: &crate::AstroDecoderStateCacheLayout,
 ) -> Result<ModelMemoryFacts, TextExecutionError> {
-    let DenseStreamingGeometry {
-        model_core_payload_bytes,
-        dense_streaming_workspace_bytes,
-    } = dense_streaming_geometry(
+    let model_core_payload_bytes =
         crate::qwen3_5_core::model::loading_pipeline::model_core_payload_bytes(
             weights,
-            embedding_residency,
+            crate::qwen3_5_core::model_math::weights::EmbeddingResidency::Resident,
             vision_model,
-        ),
-        dense_layer_streamer,
-    );
+        );
     let complete_expert_payload_bytes = match expert_pager {
         Some(expert_pager) => expert_pager
             .complete_expert_payload_byte_count()
@@ -484,12 +462,11 @@ fn build_streaming_expert_budget(
             })?,
         None => 0,
     };
-    let largest_routed_expert_page_bytes =
-        expert_pager.map_or(Ok(dense_streaming_workspace_bytes), |expert_pager| {
-            expert_pager.maximum_routed_expert_page_bytes(
-                usize::try_from(config.experts_per_token()).unwrap_or(usize::MAX),
-            )
-        })?;
+    let largest_routed_expert_page_bytes = expert_pager.map_or(Ok(0), |expert_pager| {
+        expert_pager.maximum_routed_expert_page_bytes(
+            usize::try_from(config.experts_per_token()).unwrap_or(usize::MAX),
+        )
+    })?;
     model_memory_facts(
         runtime,
         model_core_payload_bytes,
@@ -518,7 +495,7 @@ fn prepare_decoder_state_and_rope_resources(
     let core_weight_estimate_bytes =
         crate::qwen3_5_core::model::loading_pipeline::model_core_payload_bytes(
             &bound_sources.weights,
-            embedding_residency_of(bound_sources.disk_embedding_rows.as_ref()),
+            crate::qwen3_5_core::model_math::weights::EmbeddingResidency::Resident,
             &bound_sources.vision_model,
         );
     let streamable_weight_estimate_bytes = match bound_sources.expert_pager.as_ref() {

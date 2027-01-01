@@ -11,9 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::model::base::Qwen3_5ModelBase;
-use crate::model_math::decoder_layer_weights::{
-    Qwen3_5DecoderFeedForwardWeights, Qwen3_5DecoderLayerWeights,
-};
+use crate::model_math::decoder_layer_weights::Qwen3_5DecoderLayerWeights;
 
 /// The read failure every caller reports the same way.
 pub const LAYER_READ_FAILURE: &str = "the model has no such decoder layer";
@@ -54,15 +52,7 @@ impl NeuralEngineHost for Qwen3_5ModelBase {
     }
 
     fn dense_layer_count_in_memory(&self) -> Option<usize> {
-        let bound_layers = &self.weights.decoder_layer_weights;
-        let mut is_every_layer_dense = !bound_layers.is_empty();
-        for decoder_layer_weights in bound_layers {
-            is_every_layer_dense &= matches!(
-                decoder_layer_weights.mlp_weights,
-                Qwen3_5DecoderFeedForwardWeights::Dense(_)
-            );
-        }
-        is_every_layer_dense.then_some(bound_layers.len())
+        None
     }
 
     fn model_payload_bytes_in_memory(&self) -> u64 {

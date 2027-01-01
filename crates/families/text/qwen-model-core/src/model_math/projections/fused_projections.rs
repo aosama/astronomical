@@ -22,10 +22,9 @@ use model_primitives::affine_concatenation::{
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::full_attention_qkv_fusion::fuse_full_attention_qkv;
-use crate::dense::mlp::Qwen3_5DenseMlpWeights;
 use crate::model_math::decoder_layer_weights::{
-    Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
-    Qwen3_5DecoderLayerWeights, Qwen3_5LinearAttentionWeights,
+    Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderLayerWeights,
+    Qwen3_5LinearAttentionWeights,
 };
 use crate::model_math::dense_projection::{Qwen3_5DenseProjection, Qwen3_5ProjectionStorage};
 
@@ -152,14 +151,6 @@ impl FusedFullAttentionQkv {
     }
 }
 
-/// Concatenated `[gate_proj; up_proj]` projection for one dense SwiGLU MLP.
-#[derive(Debug)]
-pub struct FusedDenseMlpGateUp {
-    pub combined: Qwen3_5DenseProjection,
-    pub gate_width: i32,
-    pub up_width: i32,
-}
-
 pub use model_primitives::affine_concatenation::FusedProjectionCounts;
 
 /// Concatenates two or more bound dense projections along output axis 0 when
@@ -280,36 +271,7 @@ fn fuse_layer_attention_and_mlp_projections(
         }
         Qwen3_5AttentionWeights::Linear(_) => {}
     }
-    if let Qwen3_5DecoderFeedForwardWeights::Dense(mlp) = &mut layer.mlp_weights
-        && let Some(added_bytes) = fuse_dense_mlp_gate_up(runtime, mlp)?
-    {
-        counts.dense_mlp_layers += 1;
-        counts.added_padding_bytes = counts.added_padding_bytes.saturating_add(added_bytes);
-    }
     Ok(())
-}
-
-fn fuse_dense_mlp_gate_up(
-    runtime: &MlxRuntime,
-    mlp: &mut Qwen3_5DenseMlpWeights,
-) -> Result<Option<u64>, MlxRuntimeError> {
-    let fused_name = format!("{}+up", mlp.gate_projection.module_name);
-    let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
-        runtime,
-        &fused_name,
-        &[&mlp.gate_projection, &mlp.up_projection],
-    )?
-    else {
-        return Ok(None);
-    };
-    mlp.gate_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
-    mlp.up_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
-    mlp.fused_gate_up_projection = Some(FusedDenseMlpGateUp {
-        combined,
-        gate_width: widths[0],
-        up_width: widths[1],
-    });
-    Ok(Some(added_padding_bytes))
 }
 
 fn fuse_linear_attention_inputs(

@@ -134,6 +134,7 @@ impl NeuralEngineMlpPrefill {
 
     /// Programs have fixed shapes, so tails, reduced chunks, and one-token decode
     /// all stay on the GPU. Fixed-shape execution never pads tokens to fit.
+    #[cfg(test)]
     fn handles(&self, token_count: i32) -> bool {
         !self.has_failed.get()
             && !self.is_paused.get()

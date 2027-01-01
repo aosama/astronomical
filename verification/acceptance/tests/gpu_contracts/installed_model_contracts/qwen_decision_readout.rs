@@ -72,9 +72,7 @@ fn load_backbone() -> LoadedBackbone {
         model_chunking,
     )
     .expect("the model should load");
-    model
-        .materialize_and_keep_every_dense_layer()
-        .expect("the model should keep every layer in memory");
+    crate::common::materialize_bound_weights(&model);
     LoadedBackbone { model, tokenizer }
 }
 

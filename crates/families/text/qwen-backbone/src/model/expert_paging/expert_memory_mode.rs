@@ -55,7 +55,7 @@ impl Qwen3_5TextModel {
             complete_expert_payload_byte_count,
             expert_capacity,
             layer_seating,
-            dense_layers: self.dense_layer_residency_report(),
+            dense_layers: None,
         }
     }
 
@@ -116,13 +116,7 @@ impl Qwen3_5TextModel {
     /// so no layer reads from SSD during prompt prefill.
     #[must_use]
     pub fn all_streamable_weights_are_resident(&self) -> bool {
-        let all_dense_layers_resident =
-            self.dense_layer_streamer
-                .as_ref()
-                .is_none_or(|dense_layer_streamer| {
-                    dense_layer_streamer.streamed_layer_payload_bytes() == 0
-                });
-        all_dense_layers_resident && self.all_expert_layers_are_resident()
+        self.all_expert_layers_are_resident()
     }
 
     /// Synchronizes `NgramTable`'s `macos_file_cache` bypass policy with current

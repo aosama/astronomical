@@ -34,6 +34,7 @@ pub mod layers;
 #[cfg(feature = "direct-mlx")]
 pub mod model;
 pub mod request;
+pub mod serving_shell;
 pub mod speculative;
 
 // The crates below the shell, imported at the root so the loop's

@@ -119,10 +119,8 @@ async fn assert_kept_layers_convert() {
     );
 }
 
-fn converted_now(streaming_model: &Qwen3_5TextModel) -> usize {
-    streaming_model
-        .convert_kept_dense_layers_to_register_order()
-        .expect("the kept layers should convert")
+fn converted_now(_streaming_model: &Qwen3_5TextModel) -> usize {
+    unimplemented!("legacy dense layer streaming moved to isolated qwen35-dense crate (#3730)")
 }
 
 fn largest_difference(converted_logits: &[f32], stock_logits: &[f32]) -> f32 {

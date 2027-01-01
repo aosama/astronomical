@@ -17,6 +17,28 @@ pub struct GatedDeltaInputs<'arrays> {
     pub recurrent_state: &'arrays MlxArray,
 }
 
+impl<'arrays> GatedDeltaInputs<'arrays> {
+    /// Groups borrowed recurrence tensors in the order the fused kernels take them.
+    #[must_use]
+    pub const fn new(
+        queries: &'arrays MlxArray,
+        keys: &'arrays MlxArray,
+        values: &'arrays MlxArray,
+        decays: &'arrays MlxArray,
+        update_rates: &'arrays MlxArray,
+        recurrent_state: &'arrays MlxArray,
+    ) -> Self {
+        Self {
+            queries,
+            keys,
+            values,
+            decays,
+            update_rates,
+            recurrent_state,
+        }
+    }
+}
+
 /// Deferred rank-`a` WY residual update recorded at draft-tree commit time
 /// (`#3573`) so the next draft-tree round can fold it directly into its
 /// register load prologue without a separate 60 MiB DRAM state read/write.

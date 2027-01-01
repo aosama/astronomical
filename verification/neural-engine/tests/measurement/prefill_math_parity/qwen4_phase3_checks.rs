@@ -83,9 +83,7 @@ pub(super) fn verify_isolated_layer_cosines(
             layer_index,
             TILE_TOKENS as i32,
         );
-        let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(moe) = &layer.mlp_weights else {
-            panic!("expected MoE");
-        };
+        let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(moe) = &layer.mlp_weights;
         let (_, gpu_se) =
             gpu_shared_expert_breakdown(model, &model.compiled_swiglu, &ff_read.block_input, moe);
         let ane_se = se_engine

@@ -4,9 +4,6 @@ mod artifact_helpers;
 mod artifact_public_reason_tests;
 pub mod atlas_artifact;
 pub mod atlas_expert_layer_plans;
-pub mod dense_mtp_head_sidecar;
-#[cfg(any(test, feature = "test-support"))]
-pub mod dense_mtp_head_test_support;
 mod memory_geometry_measurements;
 pub mod moe_mtp_head_tensor_spec;
 mod optiq_metadata_validation;

@@ -27,7 +27,6 @@ use text_generation::execution_error::TextExecutionError;
 use crate::PerformanceAttribution;
 use crate::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use crate::model::Qwen3_5Model;
-use crate::qwen3_5_core::dense::mlp::Qwen3_5DenseMlpWeights;
 use crate::qwen3_5_core::model_math::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
 use crate::qwen3_5_core::model_math::mtp_head_layer_weights::{
     MtpHeadExperts, MtpHeadLayerWeights,
@@ -37,8 +36,6 @@ use crate::model::mtp_head::{MtpHeadOutput, MtpHeadState};
 
 /// How a Qwen 3.5 head's one layer ends.
 pub(in crate::model) enum MtpHeadFeedForward<'weights> {
-    /// A dense pack's head: one SwiGLU MLP.
-    DenseMlp(&'weights Qwen3_5DenseMlpWeights),
     /// A head fused into a mixture-of-experts checkpoint: the router and
     /// shared expert, and every routed expert held whole.
     WholeExperts {
@@ -92,9 +89,6 @@ impl Qwen3_5Model {
             head_state,
         )?;
         let feed_forward_output = match feed_forward {
-            MtpHeadFeedForward::DenseMlp(mlp) => {
-                self.forward_qwen3_5_dense_mlp(&after_attention.feed_forward_input, mlp)?
-            }
             MtpHeadFeedForward::WholeExperts {
                 feed_forward,
                 experts,

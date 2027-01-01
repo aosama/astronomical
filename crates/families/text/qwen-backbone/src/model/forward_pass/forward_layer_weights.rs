@@ -9,7 +9,6 @@ use runtime_integration::MlxRuntime;
 
 use crate::AstroDecoderStateCacheState;
 use crate::model::Qwen3_5Model;
-use crate::model::dense_layer_streamer::DenseLayerWeights;
 use crate::model::layer_submission::{LayerGroupSubmission, LayerSubmission};
 use crate::qwen3_5_core::model::tree_layer_attention::TreeLayerRows;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5DecoderLayerWeights;
@@ -18,41 +17,31 @@ use text_generation::execution_error::TextExecutionError;
 /// Where a forward finds one decoder layer.
 pub enum ForwardLayerWeights<'model> {
     Bound(&'model Qwen3_5DecoderLayerWeights),
-    Dense(DenseLayerWeights),
 }
 
 impl ForwardLayerWeights<'_> {
     pub fn decoder_layer_weights(&self) -> &Qwen3_5DecoderLayerWeights {
         match self {
             Self::Bound(bound_layer_weights) => bound_layer_weights,
-            Self::Dense(dense_layer_weights) => dense_layer_weights.decoder_layer_weights(),
         }
     }
 
-    /// Whether this layer was read for this forward alone, so its bytes
-    /// free once it completes.
+    /// Whether this layer was read for this forward alone.
     pub const fn is_streamed(&self) -> bool {
-        matches!(self, Self::Dense(dense_layer_weights) if dense_layer_weights.is_streamed())
+        false
     }
 
     /// Whether this layer's tensors alias a pre-mapped reusable streaming slab.
     pub const fn uses_pre_mapped_slot(&self) -> bool {
-        matches!(self, Self::Dense(dense_layer_weights) if dense_layer_weights.uses_pre_mapped_slot())
+        false
     }
 
     /// Records submitted GPU roots reading this layer's reusable streaming slab.
     pub fn record_slot_in_flight_roots(
         &self,
-        roots: &[&MlxArray],
+        _roots: &[&MlxArray],
     ) -> Result<(), TextExecutionError> {
-        match self {
-            Self::Bound(_) => Ok(()),
-            Self::Dense(dense_layer_weights) => {
-                dense_layer_weights
-                    .record_slot_in_flight_roots(roots)
-                    .map_err(crate::qwen3_5_core::model::disk_embedding_rows::dense_streaming_error_to_text_execution_error)
-            }
-        }
+        Ok(())
     }
 
     /// How this layer reaches the GPU in a forward at `layer_group_submission`.
@@ -60,11 +49,7 @@ impl ForwardLayerWeights<'_> {
         &self,
         layer_group_submission: LayerGroupSubmission,
     ) -> LayerSubmission {
-        LayerSubmission::for_layer(
-            matches!(self, Self::Dense(_)),
-            self.is_streamed(),
-            layer_group_submission.forward_token_count,
-        )
+        LayerSubmission::for_layer(false, false, layer_group_submission.forward_token_count)
     }
 }
 
@@ -125,32 +110,12 @@ impl Qwen3_5Model {
     fn load_forward_layer_weights(
         &self,
         layer_index: usize,
-        use_streaming_slot: bool,
+        _use_streaming_slot: bool,
     ) -> Result<ForwardLayerWeights<'_>, TextExecutionError> {
-        let Some(dense_layer_streamer) = &self.dense_layer_streamer else {
-            return self
-                .weights
-                .decoder_layer_weights
-                .get(layer_index)
-                .map(ForwardLayerWeights::Bound)
-                .ok_or(TextExecutionError::MissingDecoderLayerWeights { layer_index });
-        };
-        let norm_offsets_apply = self.weights.raw_hugging_face_norm_offsets_apply();
-        let dense_layer_weights = if use_streaming_slot {
-            dense_layer_streamer.layer_weights_in_streaming_slot(
-                &self.runtime,
-                &self.config,
-                norm_offsets_apply,
-                layer_index,
-            )?
-        } else {
-            dense_layer_streamer.layer_weights(
-                &self.runtime,
-                &self.config,
-                norm_offsets_apply,
-                layer_index,
-            )?
-        };
-        Ok(ForwardLayerWeights::Dense(dense_layer_weights))
+        self.weights
+            .decoder_layer_weights
+            .get(layer_index)
+            .map(ForwardLayerWeights::Bound)
+            .ok_or(TextExecutionError::MissingDecoderLayerWeights { layer_index })
     }
 }

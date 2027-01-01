@@ -152,7 +152,6 @@ fn load_and_materialize_streaming_model(
     );
     host_flash_next_mtp_head(&mut model, mtp_head_load)?;
     fuse_eligible_shared_input_projections(&mut model);
-    host_bundled_dense_mtp_head(&mut model, model_directory);
     host_fused_moe_mtp_head(&mut model, fused_moe_head_load);
     host_tokenizer_draft_accelerators(&mut model, model_directory);
     host_coarse_draft_lm_head_if_needed(&mut model);
@@ -390,39 +389,6 @@ fn host_fused_moe_mtp_head(
     }
 }
 
-/// Hosts the multi-token-prediction head a dense pack ships in its `mtp/`
-/// folder, when the model has no head of its own and hosts no DFlash
-/// drafter: a hosted drafter checks a tree of guesses a round and is the one
-/// that drafts wherever it loads. A head that cannot be used is logged, and
-/// replies are written one token a forward, as without one.
-fn host_bundled_dense_mtp_head(model: &mut Qwen3_5Model, model_directory: &std::path::Path) {
-    use crate::qwen3_5_core::dense::mtp_head_weights::load_dense_mtp_head_weights;
-    use crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead;
-    if model.mtp_head().is_some() || model.base.optional_accelerators.draft_runtime.is_some() {
-        return;
-    }
-    match load_dense_mtp_head_weights(model.runtime(), &model.config, model_directory) {
-        Ok(Some(head)) => {
-            tracing::info!(
-                head_weight_bytes = head.payload_byte_count,
-                "the text engine hosts the pack's multi-token-prediction head"
-            );
-            model.base.optional_accelerators.mtp_head = Some(MtpHead::DenseQwen3_5(Box::new(head)));
-            // The governor planned the kept weights before the head joined
-            // them; a head that drafts is core weights, so it plans again.
-            // One that does not draft stays lazy and takes no memory.
-            if model.mtp_draft_token_count() > 0 {
-                model.open_memory_governor();
-            }
-        }
-        Ok(None) => {}
-        Err(load_error) => tracing::warn!(
-            %load_error,
-            "the pack's multi-token-prediction head cannot be used; replies are written one token a forward"
-        ),
-    }
-}
-
 /// Hosts the DFlash drafter that pairs with `model`, when one is installed
 /// and this GPU runs the tree kernels, and counts what it holds with the
 /// model's core weights so the `astro_expert_cache` is planned around it.
@@ -472,6 +438,7 @@ fn host_paired_drafter(
 fn memory_around_a_load(
     model: &Qwen3_5Model,
 ) -> crate::qwen3_5_text::inference_execution::hosted_drafter_bytes::MemoryAroundALoad {
+    use text_generation::model::memory_breakdown::TextModelMemoryOwnership;
     let active_bytes = model
         .runtime()
         .memory_snapshot()
@@ -480,7 +447,7 @@ fn memory_around_a_load(
         });
     crate::qwen3_5_text::inference_execution::hosted_drafter_bytes::MemoryAroundALoad {
         active_bytes,
-        kept_weight_bytes: model.reclaimable_retained_payload_bytes(),
+        kept_weight_bytes: model.held_expert_payload_bytes(),
     }
 }
 
@@ -513,16 +480,10 @@ fn enable_optional_decode_accelerators(model: &mut Qwen3_5Model) {
     }
 }
 
-/// Fuses eligible sibling dense projections on materialized layers after
-/// paired drafter registration. When `dense_layer_streamer` owns layer
-/// residency, only already-kept layers are fused so lazy unused layer shells in
-/// `weights.decoder_layer_weights` are never materialized (#3042, #3177).
+/// Fuses eligible sibling projections on materialized layers after paired
+/// drafter registration.
 fn fuse_eligible_shared_input_projections(model: &mut Qwen3_5Model) {
-    let fused_counts = if should_fuse_base_decoder_layers(model.dense_layer_streamer.is_some()) {
-        model.base.fuse_shared_input_projections()
-    } else {
-        model.fuse_kept_dense_layer_projections()
-    };
+    let fused_counts = model.base.fuse_shared_input_projections();
     if fused_counts.total() > 0 {
         tracing::info!(
             hyper_connections = fused_counts.hyper_connections,
@@ -535,14 +496,6 @@ fn fuse_eligible_shared_input_projections(model: &mut Qwen3_5Model) {
     if fused_counts.added_padding_bytes > 0 || model.total_fused_projection_padding_bytes() > 0 {
         model.open_memory_governor();
     }
-}
-
-/// Base `weights.decoder_layer_weights` fusion is skipped whenever
-/// `dense_layer_streamer` owns layer residency (#3042); kept streamer layers
-/// fuse through `fuse_kept_dense_layer_projections` instead (#3177).
-#[must_use]
-const fn should_fuse_base_decoder_layers(has_dense_layer_streamer: bool) -> bool {
-    !has_dense_layer_streamer
 }
 
 /// Loads the streaming model from the validated artifact under the engine's
@@ -569,11 +522,8 @@ fn load_materialize_and_probe_streaming_model(
         .measure_operation(
             PerformanceOperation::ResidentWeightMaterializationSynchronizationWait,
             |_performance_attribution| {
-                // A dense model then measures one streamed layer's working
-                // memory at the prefill chunk size it will serve; its layers
-                // are kept when the memory governor opens below.
-                model.materialize_target_weights_and_probe_dense_layers(
-                    streaming_forward_shape.layer_probe_shape,
+                model.materialize_target_weights_with(
+                    crate::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
                 )
             },
         )
@@ -584,15 +534,4 @@ fn load_materialize_and_probe_streaming_model(
     model.begin_serving_session_observation();
     model.open_memory_governor();
     Ok(model)
-}
-
-#[cfg(test)]
-mod model_loading_tests {
-    use super::should_fuse_base_decoder_layers;
-
-    #[test]
-    fn should_skip_base_decoder_layer_fusion_when_dense_layer_streamer_owns_layers() {
-        assert!(!should_fuse_base_decoder_layers(true));
-        assert!(should_fuse_base_decoder_layers(false));
-    }
 }

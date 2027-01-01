@@ -226,7 +226,7 @@ pub(crate) fn layer_projections<'layer>(
     attention_weights: &'layer mut Qwen3_5AttentionWeights,
     feed_forward_weights: &'layer mut Qwen3_5DecoderFeedForwardWeights,
 ) -> Vec<&'layer mut Qwen3_5DenseProjection> {
-    let mut projections: Vec<&mut Qwen3_5DenseProjection> = match attention_weights {
+    let projections: Vec<&mut Qwen3_5DenseProjection> = match attention_weights {
         Qwen3_5AttentionWeights::Linear(linear) => {
             let mut list = vec![
                 &mut linear.input_queries_keys_values_projection,
@@ -256,14 +256,7 @@ pub(crate) fn layer_projections<'layer>(
             list
         }
     };
-    if let Qwen3_5DecoderFeedForwardWeights::Dense(mlp) = feed_forward_weights {
-        projections.push(&mut mlp.gate_projection);
-        projections.push(&mut mlp.up_projection);
-        projections.push(&mut mlp.down_projection);
-        if let Some(fused) = &mut mlp.fused_gate_up_projection {
-            projections.push(&mut fused.combined);
-        }
-    }
+    let _ = feed_forward_weights;
     projections
 }
 

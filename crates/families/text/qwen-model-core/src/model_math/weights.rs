@@ -7,12 +7,11 @@ pub use super::weight_binding_dtype::{
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 
 use crate::artifacts::{ValidatedQwen3_5Artifact, qwen3_5_resident_language_tensor_profiles};
-use crate::configuration::{Qwen3_5Config, Qwen3_5FeedForwardArchitecture};
+use crate::configuration::Qwen3_5Config;
 use crate::{PerformanceAttribution, PerformanceOperation};
 
 pub mod attention_binding;
 mod connection_binding;
-mod dense_mtp_head_binding;
 mod language_tensor_binding;
 mod moe_mtp_head_binding;
 pub mod mtp_head_binding_steps;
@@ -24,7 +23,6 @@ use connection_binding::{
     LayerNormsAndAdditions, append_final_lane_mixer_arrays, apply_centered_norm_storage_convention,
     take_layer_norms_and_additions,
 };
-pub use dense_mtp_head_binding::bind_dense_mtp_head_weights;
 use language_tensor_binding::{
     BoundLanguageTensors, TypedLanguageWeights, bind_language_tensors,
     raw_hugging_face_norm_offsets_in_shards, take_typed_language_weights,
@@ -376,24 +374,13 @@ pub(in crate::model_math) fn take_decoder_layer_weights(
             &decoder_layer_prefix,
         )?)
     };
-    let mlp_weights = match qwen3_5_config.feed_forward_architecture() {
-        Qwen3_5FeedForwardArchitecture::Dense => Qwen3_5DecoderFeedForwardWeights::Dense(
-            crate::dense::mlp::bind_qwen3_5_dense_mlp_weights(
-                bound_tensors,
-                qwen3_5_config,
-                &decoder_layer_prefix,
-            )?,
-        ),
-        Qwen3_5FeedForwardArchitecture::MixtureOfExperts => {
-            Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(
-                feed_forward_weights::bind_qwen3_5_moe_feed_forward_weights(
-                    bound_tensors,
-                    qwen3_5_config,
-                    &decoder_layer_prefix,
-                )?,
-            )
-        }
-    };
+    let mlp_weights = Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(
+        feed_forward_weights::bind_qwen3_5_moe_feed_forward_weights(
+            bound_tensors,
+            qwen3_5_config,
+            &decoder_layer_prefix,
+        )?,
+    );
     Ok(Qwen3_5DecoderLayerWeights {
         input_normalization_weight,
         attention_weights,

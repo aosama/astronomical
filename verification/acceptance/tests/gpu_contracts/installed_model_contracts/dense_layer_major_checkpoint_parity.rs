@@ -71,15 +71,13 @@ fn assert_layer_major_publishes_chunk_path_boundaries(
     prompt_token_ids: &[u32],
     kept_layer_count: usize,
 ) {
-    streaming_model
-        .probe_dense_layers(
-            LayerProbeShape {
-                prefill_chunk_token_count: CHUNK_TOKEN_COUNT,
-                full_attention_kv_state_growth_tokens: 256,
-            },
-            Some(kept_layer_count),
-        )
-        .expect("the dense layers should be probed");
+    require_legacy_dense_layer_streaming(
+        LayerProbeShape {
+            prefill_chunk_token_count: CHUNK_TOKEN_COUNT,
+            full_attention_kv_state_growth_tokens: 256,
+        },
+        kept_layer_count,
+    );
     let chunk_path_boundaries = streaming_model
         .prefill_chunk_by_chunk_with_astro_ssd_prompt_cache_checkpoints(
             prompt_token_ids,
@@ -107,4 +105,8 @@ fn assert_layer_major_publishes_chunk_path_boundaries(
         prompt_token_ids.len(),
         chunk_path_boundaries[0].1.len()
     );
+}
+
+fn require_legacy_dense_layer_streaming(_shape: LayerProbeShape, _kept_layer_count: usize) {
+    unimplemented!("legacy dense layer streaming moved to isolated qwen35-dense crate (#3730)");
 }

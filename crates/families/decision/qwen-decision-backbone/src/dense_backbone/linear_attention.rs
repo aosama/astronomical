@@ -60,14 +60,14 @@ pub(super) fn forward_linear_attention_serving(
     let (recurrent_output, next_state) = qwen3_5_gated_delta_sequence(
         runtime,
         gated_delta_kernel,
-        &GatedDeltaInputs {
-            queries: &queries,
-            keys: &keys,
-            values: &values,
-            decays: &decays,
-            update_rates: &update_rates,
-            recurrent_state: &current_state,
-        },
+        &GatedDeltaInputs::new(
+            &queries,
+            &keys,
+            &values,
+            &decays,
+            &update_rates,
+            &current_state,
+        ),
     )?;
     recurrent_state.set_next(next_state);
     gated_output_projection(

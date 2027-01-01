@@ -34,6 +34,94 @@ pub struct TransposedDynamicRows<Rotation> {
     pub rotation: Option<Rotation>,
 }
 
+/// Casts dequantized dynamic output-head `rows` to `activation_dtype` when
+/// needed and transposes them to `[hidden, count]` for shortlist scoring.
+pub fn match_dtype_and_transpose_dynamic_rows<Rotation>(
+    runtime: &MlxRuntime,
+    rows: MlxArray,
+    activation_dtype: MlxDtype,
+    rotation: Option<Rotation>,
+) -> Result<TransposedDynamicRows<Rotation>, TextExecutionError> {
+    let matched = if rows.dtype() == activation_dtype {
+        rows
+    } else {
+        runtime.astype(&rows, activation_dtype)?
+    };
+    let rows_transposed = runtime.transpose_axes(&matched, &[1, 0])?;
+    Ok(TransposedDynamicRows {
+        rows_transposed,
+        rotation,
+    })
+}
+
+/// Defines a `DraftShortlistTarget` adapter struct wrapping a model reference,
+/// static token-ID vector, and static head-logits closure.
+#[macro_export]
+macro_rules! define_hybrid_shortlist_target {
+    (
+        struct = $target_ty:ident,
+        model = $model_ty:ty,
+        rotation = $rotation_ty:ty,
+        apply_rotation = |$self_rot:ident, $rot:ident, $rows_in:ident| $apply_body:block,
+        dequantize = |$self_deq:ident, $ids:ident, $dtype:ident| $deq_body:block
+    ) => {
+        pub struct $target_ty<'model> {
+            pub model: &'model $model_ty,
+            pub static_token_ids: &'model mlx_bridge::MlxArray,
+            pub static_head_logits: &'model dyn Fn(
+                &mlx_bridge::MlxArray,
+            ) -> Result<
+                mlx_bridge::MlxArray,
+                $crate::execution_error::TextExecutionError,
+            >,
+        }
+
+        impl $crate::speculative::shortlist_candidates::DraftShortlistTarget for $target_ty<'_> {
+            type Rotation = $rotation_ty;
+
+            fn runtime(&self) -> &runtime_integration::MlxRuntime {
+                &self.model.runtime
+            }
+
+            fn static_token_ids(&self) -> &mlx_bridge::MlxArray {
+                self.static_token_ids
+            }
+
+            fn static_shortlist_logits(
+                &self,
+                hidden_rows: &mlx_bridge::MlxArray,
+            ) -> Result<mlx_bridge::MlxArray, $crate::execution_error::TextExecutionError> {
+                (self.static_head_logits)(hidden_rows)
+            }
+
+            fn apply_dynamic_rotation(
+                &self,
+                $rot: &Self::Rotation,
+                $rows_in: &mlx_bridge::MlxArray,
+            ) -> Result<mlx_bridge::MlxArray, $crate::execution_error::TextExecutionError> {
+                let $self_rot = self;
+                $apply_body
+            }
+
+            fn dequantized_transposed_head_rows(
+                &self,
+                $ids: &[i32],
+                $dtype: mlx_bridge::MlxDtype,
+            ) -> Result<
+                Option<
+                    $crate::speculative::shortlist_candidates::TransposedDynamicRows<
+                        Self::Rotation,
+                    >,
+                >,
+                $crate::execution_error::TextExecutionError,
+            > {
+                let $self_deq = self;
+                $deq_body
+            }
+        }
+    };
+}
+
 /// Family-agnostic hooks for scoring the static draft shortlist head and
 /// dequantizing dynamic context output-head columns.
 pub trait DraftShortlistTarget {

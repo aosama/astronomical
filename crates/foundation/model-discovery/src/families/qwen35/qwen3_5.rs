@@ -41,19 +41,29 @@ pub(super) struct Qwen3_5DiscoveredModelMetadata {
     pub ane_prefill_supports_concurrent_overlap: bool,
 }
 
-/// Recognizes every Qwen model type served by the existing runtime.
-/// Qwen3.8-Flash-Next (`qwen4_exp`) and Qwen4-MoE (`qwen4_moe`) extend the
-/// Qwen 3.5 stack with hyper-connection lane mixing, sparse attention, and
-/// n-gram lookup, and are served as one Qwen4 generation of this family (#2918).
-pub fn recognizes_model_type(model_type: Option<&str>) -> bool {
+/// Recognizes only native dense Qwen 3.5 checkpoints (`qwen3_5`).
+/// MoE and Qwen4 checkpoints are claimed by `QWEN3_5_MOE_FAMILY_DESCRIPTION`
+/// transitionally until Phases 10 and 11 extract them into isolated crates.
+pub fn recognizes_dense_model_type(model_type: Option<&str>) -> bool {
+    matches!(model_type, Some("qwen3_5"))
+}
+
+/// Recognizes sparse MoE Qwen 3.5 and Qwen4 checkpoints routed to the legacy
+/// `qwen35` crate until Phases 10 and 11 extract them.
+pub fn recognizes_moe_model_type(model_type: Option<&str>) -> bool {
     matches!(
         model_type,
-        Some("qwen3_5")
-            | Some("qwen3_5_moe")
+        Some("qwen3_5_moe")
             | Some("qwen3_5_moe_vision")
             | Some(QWEN4_EXP_MODEL_TYPE)
             | Some(QWEN4_MOE_MODEL_TYPE)
     )
+}
+
+/// Recognizes any Qwen 3.5 or Qwen4 model type (dense, MoE, or Qwen4).
+#[cfg(test)]
+pub fn recognizes_model_type(model_type: Option<&str>) -> bool {
+    recognizes_dense_model_type(model_type) || recognizes_moe_model_type(model_type)
 }
 
 /// The `model_type` of Qwen3.8-Flash-Next.
@@ -361,8 +371,12 @@ fn measure_model_weight_payload_bytes(model_directory: &Path) -> Option<u64> {
     Some(model_size_bytes)
 }
 
-/// The Qwen 3.5 chat family, resident or streamed.
+/// The native dense Qwen 3.5 chat family (`qwen3_5`).
 pub const QWEN3_5_MODEL_FAMILY: ModelFamily = ModelFamily::named("qwen3_5");
+
+/// Transitional family identifier for Qwen 3.5 MoE and Qwen4 checkpoints
+/// served by the legacy `qwen35` crate until Phases 10 and 11 extract them.
+pub const QWEN3_5_MOE_MODEL_FAMILY: ModelFamily = ModelFamily::named("qwen3_5_moe");
 
 #[cfg(test)]
 #[path = "qwen3_5_tests.rs"]

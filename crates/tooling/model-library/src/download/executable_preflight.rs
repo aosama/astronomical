@@ -200,7 +200,7 @@ impl DownloadExecutablePreflight {
             return validate_speech_manifest_shape(manifest_file_paths, &config_document);
         };
         match model_family {
-            config::QWEN3_5_MODEL_FAMILY => {
+            config::QWEN3_5_MODEL_FAMILY | config::QWEN3_5_MOE_MODEL_FAMILY => {
                 self.validate_qwen3_5_manifest_shape(
                     manifest,
                     manifest_file_paths,

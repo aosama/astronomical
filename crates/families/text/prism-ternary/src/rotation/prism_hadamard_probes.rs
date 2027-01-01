@@ -52,6 +52,25 @@ pub fn capability_probes(runtime: &MlxRuntime) -> Vec<Box<dyn CustomMetalKernelP
     probes
 }
 
+/// Checks whether one of `prism-ternary`'s custom Metal kernels is supported
+/// without populating the process-global worker verdict table with only this
+/// family's subset of probes (which would mask MoE/Qwen4 probes on hot-swap).
+pub fn is_prism_kernel_supported(
+    runtime: &MlxRuntime,
+    target_family: CustomMetalKernelFamily,
+    performance_attribution: &mut PerformanceAttribution,
+) -> bool {
+    capability_probes(runtime)
+        .into_iter()
+        .find(|probe| probe.family() == target_family)
+        .is_some_and(|probe| {
+            engine_core::kernel_capability_registry::is_family_custom_kernel_supported(
+                probe.as_ref(),
+                performance_attribution,
+            )
+        })
+}
+
 /// Returns this process's cached custom kernel capability verdicts, probing
 /// on first call for the `prism-ternary` family.
 pub fn worker_process_kernel_capabilities(

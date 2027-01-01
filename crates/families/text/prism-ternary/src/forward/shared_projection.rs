@@ -62,7 +62,7 @@ impl<'model> SharedRotatedProjectionSource<'model> {
         &self,
         weight: &RegisterOrderedWeight,
     ) -> Result<MlxArray, TextExecutionError> {
-        let kernels = self.model.register_ordered_kernels.as_ref().ok_or(
+        let kernels = self.model.kernels.register_ordered_kernels.as_ref().ok_or(
             TextExecutionError::InvalidInput {
                 description: "register-ordered Prism projection requires declared kernels",
             },

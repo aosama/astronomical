@@ -125,11 +125,9 @@ impl Qwen3_5Model {
         idle_floor_bytes: u64,
         current_active_memory_bytes: u64,
     ) -> Result<(u64, MemoryCeilingChangeDecision), InferenceEngineError> {
-        // Kept dense layers are given back like retained experts.
         let retained_paged_expert_payload_bytes = self
             .astro_expert_cache_statistics()
-            .resident_payload_byte_count
-            .saturating_add(self.dense_kept_layer_payload_bytes());
+            .resident_payload_byte_count;
         let minimum_mlx_memory_ceiling_bytes = self.ceiling_floor_bytes(
             idle_floor_bytes,
             request_is_running,
@@ -309,7 +307,7 @@ impl Qwen3_5Model {
                 )
             })?;
         self.govern_limit_change();
-        Ok(self.keep_dense_layers_the_governor_has_room_for()?)
+        Ok(())
     }
 
     /// Returns the budget, the pager and a dense model's kept layers to the
