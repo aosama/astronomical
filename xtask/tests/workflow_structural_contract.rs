@@ -282,12 +282,11 @@ fn should_check_committed_notices_on_ubuntu_when_classifier_flags_notices_inputs
 }
 
 #[test]
-fn nightly_notices_freshness_lane_stays_pinned() {
+fn weekly_notices_freshness_lane_stays_pinned() {
     // The freshness contract that replaced the retired in-run refresh
-    // (issue #1684): without this lane, a bot-merged dependency update can
-    // leave the committed notices one regeneration behind with nothing
-    // failing. The lane must stay scheduled nightly, keep the on-demand
-    // dispatch, stay read-only, and check the committed copy.
+    // (issue #1684): ci.yml already gates PRs touching Cargo.lock or
+    // third-party/ on Ubuntu, so this backstop runs weekly on Sunday on
+    // ubuntu-24.04 instead of claiming a macOS runner every night.
     let freshness_lane = notices_freshness_workflow_contract();
     let freshness_triggers = triggers_of(&freshness_lane);
     assert!(
@@ -311,16 +310,10 @@ fn nightly_notices_freshness_lane_stays_pinned() {
         "the notices-freshness schedule entry",
     );
     let cron_fields: Vec<&str> = cron_expression.split_whitespace().collect();
-    assert_eq!(
-        cron_fields.len(),
-        5,
-        "the notices-freshness cron expression must stay a five-field cron"
-    );
-    // Day-of-month, month, and day-of-week must stay wildcard so the check
-    // runs every night; drift beyond a day is what the lane exists to catch.
+    assert_eq!(cron_fields.len(), 5, "cron must stay five fields");
     assert!(
-        cron_fields[2] == "*" && cron_fields[3] == "*" && cron_fields[4] == "*",
-        "the notices-freshness schedule must stay nightly"
+        cron_fields[2] == "*" && cron_fields[3] == "*" && cron_fields[4] == "0",
+        "the notices-freshness schedule must stay weekly on Sunday"
     );
     let lane_permissions = required_field(
         &freshness_lane,
@@ -335,7 +328,13 @@ fn nightly_notices_freshness_lane_stays_pinned() {
         ) == "read",
         "the read-only freshness lane gained write permissions"
     );
-    let freshness_steps = steps_of(required_job(&freshness_lane, "check"), "check");
+    let freshness_job = required_job(&freshness_lane, "check");
+    assert_eq!(
+        required_text(freshness_job, "runs-on", "notices-freshness check"),
+        "ubuntu-24.04",
+        "the notices-freshness backstop should run on Ubuntu rather than macOS"
+    );
+    let freshness_steps = steps_of(freshness_job, "check");
     let freshness_check_step = find_step_by_name(
         &freshness_steps,
         "Check committed Rust dependency notices freshness",

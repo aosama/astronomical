@@ -1,6 +1,6 @@
 name: Notices freshness
 
-# Nightly freshness contract for third-party/RUST_DEPENDENCY_NOTICES. The
+# Weekly freshness contract for third-party/RUST_DEPENDENCY_NOTICES. The
 # retired in-run refresh in the macOS build job regenerated the file into
 # that runner's ephemeral working tree, where no bundle ever consumed it —
 # 41 seconds of every default-branch run buying nothing durable. This lane
@@ -13,16 +13,15 @@ name: Notices freshness
 # notices-freshness lane runs this same check only when a pull request
 # changes a notices input (Cargo.lock, the cargo-about pin, its config or
 # template), so ordinary pull requests pay nothing and a lockfile bump that
-# skipped regeneration fails the CI verdict instead of merging. This nightly
-# lane stays as the backstop for anything that reaches the default branch
-# around that gate (a direct push, or a regression in the gate itself);
-# workflow_dispatch allows an on-demand check after dependency churn.
+# skipped regeneration fails the CI verdict instead of merging. This weekly
+# Ubuntu backstop catches anything that reaches the default branch around that
+# gate without consuming a macOS runner slot every night; workflow_dispatch
+# allows an on-demand check after dependency churn.
 
 on:
   schedule:
-    # Nightly at 02:23 UTC — off the hour to dodge GitHub's top-of-hour
-    # schedule congestion.
-    - cron: "23 2 * * *"
+    # Weekly on Sundays at 08:23 UTC — off the hour and off peak hours.
+    - cron: "23 8 * * 0"
   workflow_dispatch:
 
 permissions:
@@ -36,22 +35,22 @@ concurrency:
 jobs:
   check:
     name: Rust dependency notices freshness
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # ci.yml's rust-core saves this macOS entry on main; restore-only here,
-      # so a release-edge 504 cannot fail the nightly check.
+      # ci.yml's ubuntu notices-freshness job saves this Linux entry on main;
+      # restore-only here, so a release-edge 504 cannot fail the weekly check.
       - name: Restore verification tools from the github_actions_cache
         uses: ./.github/actions/astronomical-cache
         with:
           operation: restore
           owner: verification-tools
-          path: ~/Library/Caches/Astronomical/verification-tools
+          path: ~/.cache/astronomical/verification-tools
           key: astronomical-v2-verification-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/tool-pins/Cargo.toml') }}
       - name: Install verification tools
-        run: cargo run --locked --quiet -p xtask -- install-verification-tools --prefix ~/Library/Caches/Astronomical/verification-tools
+        run: cargo run --locked --quiet -p xtask -- install-verification-tools --prefix ~/.cache/astronomical/verification-tools
       - name: Check committed Rust dependency notices freshness
         # Fails when regenerating from the current manifests differs from
         # the committed file. The digest memo may lag behind (manifest edits
