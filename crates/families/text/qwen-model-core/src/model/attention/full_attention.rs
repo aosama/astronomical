@@ -134,25 +134,18 @@ fn attended_values(
     active_values: &MlxArray,
     attention_scale: f32,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    if is_causal {
-        // Keep the stock MLX route so each Apple GPU receives the fastest
-        // supported fused or matrix-kernel graph for this head geometry.
-        return Ok(runtime.causal_scaled_dot_product_attention(
-            rotated_queries,
-            active_keys,
-            active_values,
-            attention_scale,
-        )?);
-    }
-    // A generated token supplies one query against every `astro_decoder_state_cache` key. That
-    // is O(active_tokens) for this individual decode step. Reusing stored
-    // K and V is the important optimization over recomputing the prefix.
-    Ok(runtime.scaled_dot_product_attention(
+    // Keep the stock MLX route so each Apple GPU receives the fastest
+    // supported fused or matrix-kernel graph for this head geometry. Single
+    // decode queries attend over the full active KV prefix without masking.
+    let query_token_count = if is_causal { 2 } else { 1 };
+    text_generation::layers::full_attention_layer::scaled_dot_product_attention_by_query_length(
+        runtime,
         rotated_queries,
         active_keys,
         active_values,
         attention_scale,
-    )?)
+        query_token_count,
+    )
 }
 
 impl Qwen3_5ModelBase {

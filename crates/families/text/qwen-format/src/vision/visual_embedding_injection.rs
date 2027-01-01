@@ -143,11 +143,7 @@ pub fn qwen3_5_inject_visual_embeddings(
     Ok((injected_embeddings, image_pad_token_count))
 }
 
-fn usize_to_i32(dimension_size: usize) -> Result<i32, TextExecutionError> {
-    i32::try_from(dimension_size).map_err(|_conversion_error| TextExecutionError::InvalidInput {
-        description: "visual embedding index exceeds the MLX integer range",
-    })
-}
+use super::vision_model::usize_to_i32;
 
 #[cfg(test)]
 #[path = "visual_embedding_injection_tests.rs"]

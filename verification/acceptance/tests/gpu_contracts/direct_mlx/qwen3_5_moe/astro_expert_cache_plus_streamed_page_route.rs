@@ -43,7 +43,7 @@ async fn should_reject_a_astro_expert_cache_plus_streamed_route_with_an_empty_as
                 .expect("selected expert scores should be valid");
             let route_partition = retained_page_manifest.partition_route_assignments(&[3, 1]);
 
-            let route_error = Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute::build(
+            let route_error = build_route(
                 &runtime,
                 &selected_indices,
                 &selected_scores,
@@ -86,7 +86,7 @@ async fn should_reject_an_expert_absent_from_its_declared_astro_expert_cache_plu
                 missing_expert_ids: vec![3],
             };
 
-            let route_error = Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute::build(
+            let route_error = build_route(
                 &runtime,
                 &selected_indices,
                 &selected_scores,
@@ -125,7 +125,7 @@ async fn verify_compact_astro_expert_cache_plus_streamed_page_route_parity() {
     eprintln!(
         "[astro-expert-cache-plus-streamed-page-route] status=progress phase=build_compact_route_arrays"
     );
-    let astro_expert_cache_plus_streamed_page_route = Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute::build(
+    let astro_expert_cache_plus_streamed_page_route = build_route(
         &runtime,
         &selected_indices,
         &selected_scores,
@@ -273,6 +273,26 @@ fn weighted_output_from_one_global_gather(
         .expect("the combined route should sum weighted assignments")
 }
 
+fn build_route(
+    runtime: &MlxRuntime,
+    selected_indices: &MlxArray,
+    selected_scores: &MlxArray,
+    route_partition: &ExpertPageRoutePartition,
+    retained_page_manifest: &QuantizedExpertPageManifest,
+    missing_page_manifest: &QuantizedExpertPageManifest,
+) -> Result<Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute, runtime_integration::MlxRuntimeError> {
+    model_serving::expert_paging::build_streamed_page_route_arrays(
+        runtime,
+        selected_indices,
+        selected_scores,
+        route_partition,
+        retained_page_manifest,
+        missing_page_manifest,
+        "build Qwen3.5-MoE astro-expert-cache-plus-streamed expert page route",
+        "remap Qwen3.5-MoE expert page slots",
+    )
+}
+
 fn direct_mlx_runtime() -> MlxRuntime {
     crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }
@@ -352,16 +372,15 @@ async fn verify_partial_routes_restore_single_page_assignment_order() {
         .array_from_f32(&[0.1, 0.2, 0.3, 0.4], &[1, 1, PARTIAL_ROUTE_TOP_K])
         .expect("the selected expert scores should be valid");
 
-    let astro_expert_cache_plus_streamed_page_route =
-        Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute::build(
-            &runtime,
-            &selected_indices,
-            &selected_scores,
-            &route_partition,
-            &retained_page_manifest,
-            &missing_page_manifest,
-        )
-        .expect("the partial route should build");
+    let astro_expert_cache_plus_streamed_page_route = build_route(
+        &runtime,
+        &selected_indices,
+        &selected_scores,
+        &route_partition,
+        &retained_page_manifest,
+        &missing_page_manifest,
+    )
+    .expect("the partial route should build");
 
     let combined_rows = restore_single_page_order_rows(
         &runtime,

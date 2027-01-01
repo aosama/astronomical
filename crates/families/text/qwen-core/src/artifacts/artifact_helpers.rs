@@ -62,20 +62,3 @@ pub(super) fn push_optional_generation_config(
         required_file_profiles.push(required_file("generation_config.json"));
     }
 }
-
-/// The shard index of an index document an artifact without one is given,
-/// once the configuration has learned from its tensor names which modules
-/// are stored unquantized.
-pub(super) fn shard_index_from_synthesized_document(
-    index_bytes: &[u8],
-    config: &mut super::Qwen3_5Config,
-) -> Result<super::Qwen3_5ShardIndex, super::Qwen3_5ArtifactValidationError> {
-    let canonical_model_tensor_names =
-        super::Qwen3_5ShardIndex::extract_language_and_vision_tensor_names_from_json(index_bytes)?;
-    config.resolve_unquantized_modules_from_shard_index(&canonical_model_tensor_names);
-    let language_tensor_profiles = super::tensor_spec::qwen3_5_language_tensor_profiles(config)?;
-    Ok(super::Qwen3_5ShardIndex::from_json_bytes(
-        index_bytes,
-        &language_tensor_profiles,
-    )?)
-}

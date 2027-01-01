@@ -370,8 +370,4 @@ fn linear(
     vision_weights.linear(runtime, input_states, linear_prefix)
 }
 
-fn u32_to_i32(dimension_size: u32) -> Result<i32, TextExecutionError> {
-    i32::try_from(dimension_size).map_err(|_conversion_error| TextExecutionError::InvalidInput {
-        description: "vision dimension exceeds the MLX integer range",
-    })
-}
+use super::vision_model::u32_to_i32;

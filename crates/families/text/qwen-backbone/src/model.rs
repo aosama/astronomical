@@ -81,7 +81,6 @@ use speculative::flash_next_tree_verification;
 pub use speculative::mtp_drafting;
 pub use speculative::mtp_head;
 use speculative::mtp_token_picks;
-use speculative::qwen3_5_mtp_head;
 use speculative::tree_verification_forward;
 
 #[cfg(feature = "direct-mlx")]

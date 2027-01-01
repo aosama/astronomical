@@ -104,6 +104,7 @@ dependencies = [
  "prism-ternary",
  "qwen35",
  "qwen35-dense",
+ "qwen35-moe",
  "qwen4-ngram-compiler",
  "qwen4-ngram-store",
  "rest-contract",
@@ -1787,6 +1788,7 @@ dependencies = [
  "qwen-image-21",
  "qwen35",
  "qwen35-dense",
+ "qwen35-moe",
  "qwen4-ngram-compiler",
  "runtime-integration",
  "serde_json",
@@ -2331,6 +2333,31 @@ dependencies = [
  "artifact-validation",
  "chat-protocol",
  "engine-core",
+ "ipc-protocol",
+ "memory-policy",
+ "mlx-bridge",
+ "model-primitives",
+ "qwen-format",
+ "runtime-integration",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+ "test-harness",
+ "text-generation",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "qwen35-moe"
+version = "0.2.184"
+dependencies = [
+ "artifact-validation",
+ "astro-expert-cache",
+ "chat-protocol",
+ "engine-core",
+ "expert-atlas",
  "ipc-protocol",
  "memory-policy",
  "mlx-bridge",

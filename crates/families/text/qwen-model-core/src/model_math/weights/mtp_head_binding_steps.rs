@@ -16,13 +16,10 @@ use text_generation::execution_error::TextExecutionError;
 use crate::TensorProfile;
 use crate::artifacts::Qwen3_5ShardIndex;
 use crate::configuration::Qwen3_5Config;
-use crate::model_math::mtp_head_layer_weights::{MtpHeadExperts, MtpHeadLayerWeights};
+use crate::model_math::mtp_head_layer_weights::MtpHeadExperts;
 use crate::model_math::weight_binding_dtype::WeightBindingDtype;
 
-use super::attention_binding::take_full_attention_weights;
-use super::{
-    bind_language_tensor, take_dense_projection, take_quantized_affine_weights, take_tensor,
-};
+use super::{bind_language_tensor, take_quantized_affine_weights};
 
 /// A head's tensors, bound, and what they occupy.
 pub struct BoundHeadTensors {
@@ -88,59 +85,6 @@ fn stored_head_tensor(
     )?)
 }
 
-/// A head file must hold only tensors listed in `tensor_profiles`.
-pub(crate) fn refuse_unexpected_head_tensors(
-    shipped_tensor_names: &std::collections::BTreeSet<String>,
-    tensor_profiles: &[TensorProfile],
-) -> Result<(), TextExecutionError> {
-    let expected: std::collections::BTreeSet<&str> = tensor_profiles
-        .iter()
-        .map(|profile| profile.name.as_str())
-        .collect();
-    for shipped_name in shipped_tensor_names {
-        if !expected.contains(shipped_name.as_str()) {
-            return Err(TextExecutionError::UnassignedTensor {
-                tensor_name: shipped_name.clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// The weights every Qwen 3.5 head has, named under `tensor_prefix`.
-pub(super) fn take_mtp_head_layer_weights(
-    bound_tensors: &mut HashMap<String, MlxArray>,
-    head_config: &Qwen3_5Config,
-    tensor_prefix: &str,
-) -> Result<MtpHeadLayerWeights, TextExecutionError> {
-    let layer_prefix = format!("{tensor_prefix}layers.0");
-    Ok(MtpHeadLayerWeights {
-        embedding_norm_scale: take_tensor(
-            bound_tensors,
-            format!("{tensor_prefix}pre_fc_norm_embedding.weight"),
-        )?,
-        hidden_norm_scale: take_tensor(
-            bound_tensors,
-            format!("{tensor_prefix}pre_fc_norm_hidden.weight"),
-        )?,
-        fusion_projection: take_dense_projection(
-            bound_tensors,
-            head_config,
-            &format!("{tensor_prefix}fc"),
-        )?,
-        input_normalization_weight: take_tensor(
-            bound_tensors,
-            format!("{layer_prefix}.input_layernorm.weight"),
-        )?,
-        attention: take_full_attention_weights(bound_tensors, head_config, &layer_prefix)?,
-        post_attention_normalization_weight: take_tensor(
-            bound_tensors,
-            format!("{layer_prefix}.post_attention_layernorm.weight"),
-        )?,
-        final_norm_scale: take_tensor(bound_tensors, format!("{tensor_prefix}norm.weight"))?,
-    })
-}
-
 /// The routed experts of the head layer under `layer_prefix`, stored
 /// stacked as `{layer_prefix}.mlp.switch_mlp.*`.
 pub fn take_mtp_head_experts(
@@ -167,16 +111,4 @@ pub fn take_mtp_head_experts(
         )?,
         single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     })
-}
-
-/// Refuses a tensor left over after a head took everything it owns.
-pub(super) fn refuse_unassigned_head_tensors(
-    bound_tensors: &HashMap<String, MlxArray>,
-) -> Result<(), TextExecutionError> {
-    match bound_tensors.keys().next() {
-        Some(unassigned_tensor_name) => Err(TextExecutionError::UnassignedTensor {
-            tensor_name: unassigned_tensor_name.clone(),
-        }),
-        None => Ok(()),
-    }
 }

@@ -1,7 +1,7 @@
 //! Core `Qwen35DenseModel` runtime state and native projection dispatch.
 
 use engine_core::astro_decoder_state_cache::AstroDecoderStateCacheLayout;
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::MlxArray;
 use model_primitives::PerformanceAttribution;
 use qwen_format::configuration::Qwen3_5Config;
 use qwen_format::vision::Qwen3_5VisionModel;
@@ -9,7 +9,6 @@ use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 use text_generation::layers::hybrid_model::HybridKernelState;
 
-use super::layer_forward::hybrid_config_from_qwen;
 use super::shared_projection::SharedDenseProjectionSource;
 use crate::artifact::ValidatedQwen35DenseArtifact;
 use crate::weights::{
@@ -76,13 +75,8 @@ impl Qwen35DenseModel {
         bound: BoundDenseArtifact,
         attribution: &mut PerformanceAttribution,
     ) -> Result<Self, TextExecutionError> {
-        let kernels = HybridKernelState::initialize(
-            &runtime,
-            hybrid_config_from_qwen(&bound.config),
-            MlxDtype::BFloat16,
-            attribution,
-        )?;
-        let max_context_tokens = bound.config.maximum_position_count();
+        use qwen_format::decoder::hybrid_binding::initialize_qwen_bf16_hybrid_kernels as init;
+        let (kernels, max_context_tokens) = init(&runtime, &bound.config, attribution)?;
         Ok(Self {
             runtime,
             config: bound.config,

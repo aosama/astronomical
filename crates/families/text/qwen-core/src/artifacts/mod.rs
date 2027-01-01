@@ -5,9 +5,7 @@ mod artifact_public_reason_tests;
 pub mod atlas_artifact;
 pub mod atlas_expert_layer_plans;
 mod memory_geometry_measurements;
-pub mod moe_mtp_head_tensor_spec;
 mod optiq_metadata_validation;
-pub mod quantized_expert_layer_plan;
 pub mod qwen4_exp_mtp_tensor_spec;
 #[cfg(feature = "direct-mlx")]
 pub mod serving_artifact;
@@ -37,9 +35,6 @@ pub use model_discovery::families::qwen35::{
     QwenAneVisionAttentionTiling, QwenAneVisionManifest, QwenAneVisionWeightEncoding,
     ValidatedQwenAnePrefillSidecar, ValidatedQwenAneVisionSidecar,
 };
-pub use quantized_expert_layer_plan::{
-    build_quantized_expert_layer_plan, build_quantized_expert_layer_plans,
-};
 #[cfg(feature = "direct-mlx")]
 pub use qwen_format::artifacts::bound_dtype_matches_profile;
 #[cfg(feature = "direct-mlx")]
@@ -48,7 +43,8 @@ pub use qwen_format::artifacts::qwen3_5_resident_language_tensor_profiles;
 pub use qwen_format::artifacts::shard_index_test_support;
 pub use qwen_format::artifacts::{
     MAXIMUM_INDEX_BYTES, Qwen3_5ArtifactError, Qwen3_5ShardIndex, build_index_tensor_inventory,
-    dense_tensor_spec, qwen3_5_language_tensor_profiles, qwen4_exp_tensor_spec,
-    source_id_by_file_name, tensor_spec,
+    build_quantized_expert_layer_plan, build_quantized_expert_layer_plans, dense_tensor_spec,
+    moe_mtp_head_tensor_spec, quantized_expert_layer_plan, qwen3_5_language_tensor_profiles,
+    qwen4_exp_tensor_spec, source_id_by_file_name, tensor_spec,
 };
 pub use validated_artifact::ValidatedQwen3_5Artifact;

@@ -13,7 +13,6 @@ use crate::{PerformanceAttribution, PerformanceOperation};
 pub mod attention_binding;
 mod connection_binding;
 mod language_tensor_binding;
-mod moe_mtp_head_binding;
 pub mod mtp_head_binding_steps;
 #[cfg(test)]
 mod tests;
@@ -27,7 +26,6 @@ use language_tensor_binding::{
     BoundLanguageTensors, TypedLanguageWeights, bind_language_tensors,
     raw_hugging_face_norm_offsets_in_shards, take_typed_language_weights,
 };
-pub use moe_mtp_head_binding::bind_moe_mtp_head_weights;
 
 use super::flash_next_attachments::{FlashNextLaneMixerAttachment, FlashNextWeightBinder};
 use super::weights_validation;

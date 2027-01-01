@@ -215,13 +215,15 @@ impl Qwen3_5Model {
         let route_partition =
             retained_page_manifest.partition_route_assignments(route_order_expert_ids);
         let astro_expert_cache_plus_streamed_route =
-            Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute::build(
+            engine_core::expert_paging::build_streamed_page_route_arrays(
                 &self.runtime,
                 routed_layer_input.selected_indices,
                 routed_layer_input.selected_scores,
                 &route_partition,
                 &retained_page_manifest,
                 &missing_page_manifest,
+                "build Qwen3.5-MoE astro-expert-cache-plus-streamed expert page route",
+                "remap Qwen3.5-MoE expert page slots",
             )
             .map_err(|_route_error| TextExecutionError::InvalidInput {
                 description: "the astro-expert-cache-plus-streamed route could not be built",

@@ -24,6 +24,7 @@ workspace = true
 default = [
     "family-qwen35",
     "family-qwen35-dense",
+    "family-qwen35-moe",
     "family-prism-ternary",
     "family-qwen4-ngram",
     "family-bonsai-ane",
@@ -40,6 +41,7 @@ default = [
 ]
 family-qwen35 = ["dep:qwen35"]
 family-qwen35-dense = ["dep:qwen35-dense"]
+family-qwen35-moe = ["dep:qwen35-moe"]
 family-prism-ternary = ["dep:prism-ternary"]
 family-qwen4-ngram = ["dep:qwen4-ngram-compiler"]
 family-bonsai-ane = ["dep:bonsai-ane"]
@@ -58,6 +60,7 @@ direct-mlx = [
     "decision-models/direct-mlx",
     "qwen35?/direct-mlx",
     "qwen35-dense?/direct-mlx",
+    "qwen35-moe?/direct-mlx",
     "prism-ternary?/direct-mlx",
     "qwen4-ngram-compiler?/direct-mlx",
     "inkling2?/direct-mlx",
@@ -93,6 +96,7 @@ engine-core = { path = "../../engine/engine-core" }
 text-generation = { path = "../../families/text/text-generation" }
 qwen35 = { path = "../../families/text/qwen35", optional = true }
 qwen35-dense = { path = "../../families/text/qwen35-dense", optional = true }
+qwen35-moe = { path = "../../families/text/qwen35-moe", optional = true }
 prism-ternary = { path = "../../families/text/prism-ternary", optional = true }
 qwen4-ngram-compiler = { path = "../../families/text/qwen4-ngram-compiler", optional = true }
 bonsai-ane = { path = "../../families/text/bonsai-ane", optional = true }

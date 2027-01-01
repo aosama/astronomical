@@ -84,23 +84,70 @@ pub fn apply_qk_norm_rope_composed(
     geometry: FullAttentionGeometry,
     rope_offset_tokens: i32,
 ) -> Result<(MlxArray, MlxArray, MlxArray), TextExecutionError> {
+    apply_qk_norm_rope_with_frequencies(
+        runtime,
+        queries,
+        keys,
+        values,
+        query_norm_weight,
+        key_norm_weight,
+        geometry,
+        rope_offset_tokens,
+        None,
+    )
+}
+
+/// Composed QK RMSNorm, head-first transpose, and partial NeoX RoPE with
+/// optional custom `frequency_denominators` for `linear` / `YaRN` RoPE scaling.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_qk_norm_rope_with_frequencies(
+    runtime: &MlxRuntime,
+    queries: &MlxArray,
+    keys: &MlxArray,
+    values: &MlxArray,
+    query_norm_weight: &MlxArray,
+    key_norm_weight: &MlxArray,
+    geometry: FullAttentionGeometry,
+    rope_offset_tokens: i32,
+    frequency_denominators: Option<&MlxArray>,
+) -> Result<(MlxArray, MlxArray, MlxArray), TextExecutionError> {
     let norm_q = runtime.rms_norm(queries, query_norm_weight, geometry.rms_norm_epsilon)?;
     let norm_k = runtime.rms_norm(keys, key_norm_weight, geometry.rms_norm_epsilon)?;
     let head_first_q = runtime.transpose_axes(&norm_q, &[0, 2, 1, 3])?;
     let head_first_k = runtime.transpose_axes(&norm_k, &[0, 2, 1, 3])?;
     let head_first_v = runtime.transpose_axes(values, &[0, 2, 1, 3])?;
-    let rotated_q = runtime.rope(
-        &head_first_q,
-        geometry.rotary_dim,
-        geometry.rope_base,
-        rope_offset_tokens,
-    )?;
-    let rotated_k = runtime.rope(
-        &head_first_k,
-        geometry.rotary_dim,
-        geometry.rope_base,
-        rope_offset_tokens,
-    )?;
+    let (rotated_q, rotated_k) = match frequency_denominators {
+        Some(freqs) => (
+            runtime.rope_with_custom_frequencies(
+                &head_first_q,
+                geometry.rotary_dim,
+                freqs,
+                1.0,
+                rope_offset_tokens,
+            )?,
+            runtime.rope_with_custom_frequencies(
+                &head_first_k,
+                geometry.rotary_dim,
+                freqs,
+                1.0,
+                rope_offset_tokens,
+            )?,
+        ),
+        None => (
+            runtime.rope(
+                &head_first_q,
+                geometry.rotary_dim,
+                geometry.rope_base,
+                rope_offset_tokens,
+            )?,
+            runtime.rope(
+                &head_first_k,
+                geometry.rotary_dim,
+                geometry.rope_base,
+                rope_offset_tokens,
+            )?,
+        ),
+    };
     Ok((rotated_q, rotated_k, head_first_v))
 }
 

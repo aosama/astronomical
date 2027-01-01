@@ -91,42 +91,10 @@ impl<P: HybridProjectionHandle, LL, FL> HybridDecoderLayerWeights<P, LL, FL> {
     pub fn append_array_references<'weights>(&'weights self, arrays: &mut Vec<&'weights MlxArray>) {
         arrays.push(&self.input_normalization_weight);
         arrays.push(&self.post_attention_normalization_weight);
-        match &self.attention_weights {
-            HybridAttentionWeights::Linear(linear) => {
-                linear.qkv_projection.append_array_references(arrays);
-                linear
-                    .output_gate_projection
-                    .append_array_references(arrays);
-                linear
-                    .update_rate_projection
-                    .append_array_references(arrays);
-                linear
-                    .decay_interval_projection
-                    .append_array_references(arrays);
-                linear.output_projection.append_array_references(arrays);
-                if let Some(fused) = &linear.fused_input_projections {
-                    fused.combined.append_array_references(arrays);
-                    if let Some(rates) = &fused.combined_rates {
-                        rates.append_array_references(arrays);
-                    }
-                }
-                arrays.push(&linear.convolution_weight);
-                arrays.push(&linear.decay_interval_bias);
-                arrays.push(&linear.decay_rate_logarithm);
-                arrays.push(&linear.normalization_weight);
-            }
-            HybridAttentionWeights::Full(full) => {
-                full.query_projection.append_array_references(arrays);
-                full.key_projection.append_array_references(arrays);
-                full.value_projection.append_array_references(arrays);
-                full.output_projection.append_array_references(arrays);
-                if let Some(fused) = &full.fused_qkv_projection {
-                    fused.combined.append_array_references(arrays);
-                }
-                arrays.push(&full.query_normalization_weight);
-                arrays.push(&full.key_normalization_weight);
-            }
-        }
+        super::native_fusion::append_hybrid_attention_array_references(
+            &self.attention_weights,
+            arrays,
+        );
         self.mlp_weights
             .gate_projection
             .append_array_references(arrays);

@@ -53,7 +53,12 @@ pub use bounded_expert_reader::{
     load_quantized_expert_page_with_resident_overlay,
 };
 #[cfg(feature = "direct-mlx")]
-pub use expert_slot_arrays::{pad_array_to_warm_capacity, write_row_into_slot};
+pub use expert_slot_arrays::{
+    StreamedPageRouteArrays, build_streamed_page_route_arrays, expert_assignment_positions_array,
+    pad_array_to_warm_capacity, rebuild_owned_affine_from_iter, remap_expert_page_slots,
+    validate_expert_route_partition, write_owned_affine_row_into_slot,
+    write_quantized_triple_into_slot, write_row_into_slot,
+};
 #[cfg(feature = "direct-mlx")]
 pub use expert_slot_filler::ExpertSlotFiller;
 #[cfg(feature = "direct-mlx")]

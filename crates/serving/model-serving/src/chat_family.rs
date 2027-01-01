@@ -12,7 +12,8 @@ use ipc_protocol::WorkerAutoregressiveModelConfiguration;
     feature = "family-inkling2",
     feature = "family-bonsai-ane",
     feature = "family-prism-ternary",
-    feature = "family-qwen35-dense"
+    feature = "family-qwen35-dense",
+    feature = "family-qwen35-moe"
 ))]
 use crate::boxed_chat_engine;
 use crate::chat_generation_processor::ChatGenerationProcessor;
@@ -214,121 +215,96 @@ fn bonsai_ane_failure_reason(startup_error: ::bonsai_ane::BonsaiAneStartupError)
     startup_error.to_string()
 }
 
-/// The isolated PrismML Hadamard-rotated 2-bit group-128 folded ternary chat
-/// family (`prism_hadamard_qwen35`).
-#[cfg(feature = "family-prism-ternary")]
-pub struct PrismTernaryChatFamily;
+macro_rules! define_qwen_chat_family {
+    (
+        $(#[$doc:meta])*
+        feature = $feature:literal,
+        family = $family_type:ident,
+        failure_label = $failure_label:literal,
+        krate = $krate:ident,
+        start_fn = $start_fn:ident,
+        start_args = $start_args:ident,
+        variant = $variant:ident
+    ) => {
+        $(#[$doc])*
+        #[cfg(feature = $feature)]
+        pub struct $family_type;
 
-#[cfg(feature = "family-prism-ternary")]
-impl ChatFamilyConstruction for PrismTernaryChatFamily {
-    const INITIALIZATION_TASK_FAILURE: &'static str = "Prism ternary initialization task failed";
+        #[cfg(feature = $feature)]
+        impl ChatFamilyConstruction for $family_type {
+            const INITIALIZATION_TASK_FAILURE: &'static str = $failure_label;
 
-    fn build_chat_runtime(
-        chat_family_settings: ChatFamilySettings,
-        model_directory_path: PathBuf,
-        model_configuration: WorkerAutoregressiveModelConfiguration,
-    ) -> Result<ChatRuntimeParts, String> {
-        let ChatFamilySettings {
-            effective_mlx_memory_ceiling_bytes,
-            mlx_buffer_cache_limit_bytes,
-            astro_ssd_prompt_cache_config,
-            astro_ssd_prompt_cache_enabled,
-            neural_engine_program_directory: _,
-            performance_attribution_enabled,
-            decode_astro_expert_cache_policy: _,
-            performance_attribution_log_path: _,
-            requested_parallel_slots: _,
-        } = chat_family_settings;
-        ::prism_ternary::start_prism_ternary_chat(::prism_ternary::PrismTernaryChatStart {
-            model_directory: model_directory_path,
-            model_id: model_configuration.model_id,
-            active_memory_limit_bytes: effective_mlx_memory_ceiling_bytes,
-            mlx_buffer_cache_limit_bytes,
-            maximum_context_tokens: model_configuration.maximum_context_tokens,
-            maximum_output_tokens: model_configuration.maximum_output_tokens,
-            chunking: model_configuration.chunking,
-            performance_attribution_enabled,
-            astro_ssd_prompt_cache: astro_ssd_prompt_cache_enabled
-                .then_some(astro_ssd_prompt_cache_config),
-        })
-        .map(prism_ternary_runtime_parts)
-        .map_err(prism_ternary_failure_reason)
-    }
+            fn build_chat_runtime(
+                chat_family_settings: ChatFamilySettings,
+                model_directory_path: PathBuf,
+                model_configuration: WorkerAutoregressiveModelConfiguration,
+            ) -> Result<ChatRuntimeParts, String> {
+                let ChatFamilySettings {
+                    effective_mlx_memory_ceiling_bytes,
+                    mlx_buffer_cache_limit_bytes,
+                    astro_ssd_prompt_cache_config,
+                    astro_ssd_prompt_cache_enabled,
+                    neural_engine_program_directory: _,
+                    performance_attribution_enabled,
+                    decode_astro_expert_cache_policy: _,
+                    performance_attribution_log_path: _,
+                    requested_parallel_slots: _,
+                } = chat_family_settings;
+                ::$krate::$start_fn(::$krate::$start_args {
+                    model_directory: model_directory_path,
+                    model_id: model_configuration.model_id,
+                    active_memory_limit_bytes: effective_mlx_memory_ceiling_bytes,
+                    mlx_buffer_cache_limit_bytes,
+                    maximum_context_tokens: model_configuration.maximum_context_tokens,
+                    maximum_output_tokens: model_configuration.maximum_output_tokens,
+                    chunking: model_configuration.chunking,
+                    performance_attribution_enabled,
+                    astro_ssd_prompt_cache: astro_ssd_prompt_cache_enabled
+                        .then_some(astro_ssd_prompt_cache_config),
+                })
+                .map(|startup| ChatRuntimeParts {
+                    generation_processor: ChatGenerationProcessor::$variant(Box::new(
+                        startup.generation_processor,
+                    )),
+                    inference_engine: boxed_chat_engine(startup.inference_engine),
+                    engine_placement: EnginePlacement::CompleteResidencyFits,
+                })
+                .map_err(|startup_error| startup_error.to_string())
+            }
+        }
+    };
 }
 
-#[cfg(feature = "family-prism-ternary")]
-fn prism_ternary_runtime_parts(
-    startup: ::prism_ternary::PrismTernaryChatStartup,
-) -> ChatRuntimeParts {
-    ChatRuntimeParts {
-        generation_processor: ChatGenerationProcessor::PrismTernary(Box::new(
-            startup.generation_processor,
-        )),
-        inference_engine: boxed_chat_engine(startup.inference_engine),
-        engine_placement: EnginePlacement::CompleteResidencyFits,
-    }
-}
+define_qwen_chat_family!(
+    /// The isolated PrismML Hadamard-rotated 2-bit group-128 folded ternary chat
+    /// family (`prism_hadamard_qwen35`).
+    feature = "family-prism-ternary",
+    family = PrismTernaryChatFamily,
+    failure_label = "Prism ternary initialization task failed",
+    krate = prism_ternary,
+    start_fn = start_prism_ternary_chat,
+    start_args = PrismTernaryChatStart,
+    variant = PrismTernary
+);
 
-#[cfg(feature = "family-prism-ternary")]
-fn prism_ternary_failure_reason(
-    startup_error: ::prism_ternary::PrismTernaryStartupError,
-) -> String {
-    startup_error.to_string()
-}
+define_qwen_chat_family!(
+    /// The isolated native dense Qwen 3.5 chat family (`qwen3_5`).
+    feature = "family-qwen35-dense",
+    family = Qwen35DenseChatFamily,
+    failure_label = "Qwen3.5 dense initialization task failed",
+    krate = qwen35_dense,
+    start_fn = start_qwen35_dense_chat,
+    start_args = Qwen35DenseChatStart,
+    variant = Qwen35Dense
+);
 
-/// The isolated native dense Qwen 3.5 chat family (`qwen3_5`).
-#[cfg(feature = "family-qwen35-dense")]
-pub struct Qwen35DenseChatFamily;
-
-#[cfg(feature = "family-qwen35-dense")]
-impl ChatFamilyConstruction for Qwen35DenseChatFamily {
-    const INITIALIZATION_TASK_FAILURE: &'static str = "Qwen3.5 dense initialization task failed";
-
-    fn build_chat_runtime(
-        chat_family_settings: ChatFamilySettings,
-        model_directory_path: PathBuf,
-        model_configuration: WorkerAutoregressiveModelConfiguration,
-    ) -> Result<ChatRuntimeParts, String> {
-        let ChatFamilySettings {
-            effective_mlx_memory_ceiling_bytes,
-            mlx_buffer_cache_limit_bytes,
-            astro_ssd_prompt_cache_config,
-            astro_ssd_prompt_cache_enabled,
-            neural_engine_program_directory: _,
-            performance_attribution_enabled,
-            decode_astro_expert_cache_policy: _,
-            performance_attribution_log_path: _,
-            requested_parallel_slots: _,
-        } = chat_family_settings;
-        ::qwen35_dense::start_qwen35_dense_chat(::qwen35_dense::Qwen35DenseChatStart {
-            model_directory: model_directory_path,
-            model_id: model_configuration.model_id,
-            active_memory_limit_bytes: effective_mlx_memory_ceiling_bytes,
-            mlx_buffer_cache_limit_bytes,
-            maximum_context_tokens: model_configuration.maximum_context_tokens,
-            maximum_output_tokens: model_configuration.maximum_output_tokens,
-            chunking: model_configuration.chunking,
-            performance_attribution_enabled,
-            astro_ssd_prompt_cache: astro_ssd_prompt_cache_enabled
-                .then_some(astro_ssd_prompt_cache_config),
-        })
-        .map(qwen35_dense_runtime_parts)
-        .map_err(qwen35_dense_failure_reason)
-    }
-}
-
-#[cfg(feature = "family-qwen35-dense")]
-fn qwen35_dense_runtime_parts(startup: ::qwen35_dense::Qwen35DenseChatStartup) -> ChatRuntimeParts {
-    ChatRuntimeParts {
-        generation_processor: ChatGenerationProcessor::Qwen35Dense(Box::new(
-            startup.generation_processor,
-        )),
-        inference_engine: boxed_chat_engine(startup.inference_engine),
-        engine_placement: EnginePlacement::CompleteResidencyFits,
-    }
-}
-
-#[cfg(feature = "family-qwen35-dense")]
-fn qwen35_dense_failure_reason(startup_error: ::qwen35_dense::Qwen35DenseStartupError) -> String {
-    startup_error.to_string()
-}
+define_qwen_chat_family!(
+    /// The isolated native 1-lane sparse MoE Qwen 3.5 chat family (`qwen3_5_moe`).
+    feature = "family-qwen35-moe",
+    family = Qwen35MoeChatFamily,
+    failure_label = "Qwen3.5 MoE initialization task failed",
+    krate = qwen35_moe,
+    start_fn = start_qwen35_moe_chat,
+    start_args = Qwen35MoeChatStart,
+    variant = Qwen35Moe
+);

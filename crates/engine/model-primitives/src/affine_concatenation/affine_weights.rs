@@ -50,6 +50,14 @@ impl OwnedAffineWeights {
         }
     }
 
+    #[must_use]
+    pub const fn quantized_slice(&self) -> Option<QuantizedAffineSlice<'_>> {
+        match self.as_view() {
+            AffineWeightView::Quantized(slice) => Some(slice),
+            AffineWeightView::Unquantized(_) => None,
+        }
+    }
+
     pub fn retain_clone(&self) -> Result<Self, MlxRuntimeError> {
         match self {
             Self::Quantized {

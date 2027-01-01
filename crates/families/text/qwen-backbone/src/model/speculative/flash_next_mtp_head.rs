@@ -16,13 +16,17 @@ use text_generation::execution_error::TextExecutionError;
 
 use crate::PerformanceAttribution;
 use crate::Qwen4ExpModelBaseExt as _;
+use crate::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use crate::model::Qwen3_5Model;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
 };
+use crate::qwen3_5_core::model_math::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
+use crate::qwen3_5_core::model_math::mtp_head_layer_weights::MtpHeadExperts;
 use crate::qwen4_exp::hyper_connection::LaneRead;
 use crate::qwen4_exp::mtp_head_weights::FlashNextMtpHeadWeights;
+use runtime_integration::MlxRuntimeError;
 
 use crate::model::mtp_head::{MtpHeadOutput, MtpHeadState};
 
@@ -184,6 +188,46 @@ impl Qwen3_5Model {
             .write_back_to_lanes(&expert_output, &expert_read)
     }
 
+    /// A Flash-Next head layer's feed-forward over experts it holds whole.
+    fn forward_whole_head_experts(
+        &self,
+        feed_forward_input: &MlxArray,
+        feed_forward: &Qwen3_5MoEFeedForwardWeights,
+        experts: &MtpHeadExperts,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let head_page = whole_head_expert_page(experts)?;
+        if let Some(fused_kernels) = self.optional_accelerators.fused_moe_decode_kernels.as_ref()
+            && let Some(single_views) = head_page.retained_single_expert_views(&self.runtime)?
+            && let Some(fused_output) = fused_kernels.forward_qwen_resident_layer(
+                &self.runtime,
+                feed_forward_input,
+                feed_forward,
+                single_views,
+                self.config.expert_count() as i32,
+                self.config.experts_per_token() as i32,
+                self.config.normalizes_top_k_probabilities(),
+            )?
+        {
+            return Ok(fused_output.output);
+        }
+        let (selected_expert_ids, selected_scores) =
+            self.routed_expert_selection(feed_forward_input, feed_forward)?;
+        let routed_output = self.forward_moe_with_streamed_weights(
+            feed_forward_input,
+            &head_page,
+            &selected_expert_ids,
+            &selected_scores,
+            performance_attribution,
+        )?;
+        self.combine_paged_sparse_and_shared_outputs(
+            feed_forward_input,
+            feed_forward,
+            &routed_output,
+            false,
+        )
+    }
+
     /// Slices the post-attention tensors down to the final row when more than
     /// one kept token was folded through attention, avoiding wasted MoE and
     /// output-head compute on earlier rows whose outputs are discarded.
@@ -225,4 +269,15 @@ impl Qwen3_5Model {
             },
         ))
     }
+}
+
+fn whole_head_expert_page(
+    experts: &MtpHeadExperts,
+) -> Result<Qwen3_5PagedExpertWeights, MlxRuntimeError> {
+    Ok(Qwen3_5PagedExpertWeights {
+        gate_projection: experts.gate_projection.retained_reference()?,
+        up_projection: experts.up_projection.retained_reference()?,
+        down_projection: experts.down_projection.retained_reference()?,
+        single_expert_views: std::rc::Rc::clone(&experts.single_expert_views),
+    })
 }

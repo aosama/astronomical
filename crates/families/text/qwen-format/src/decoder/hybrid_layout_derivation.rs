@@ -177,6 +177,93 @@ pub fn derive_hybrid_decoder_state_layout_from_layers<'layer, L>(
     )
 }
 
+/// Computes `(cache_dtypes, attention_output_dtype)` for one hybrid attention
+/// layer given its normalized input dtype and [`HybridAttentionDtypeInputs`].
+pub fn hybrid_attention_layer_dtypes(
+    norm_input_dtype: MlxDtype,
+    attention: &HybridAttentionDtypeInputs,
+) -> Result<(super::Qwen3_5AstroDecoderStateCacheLayerDtypes, MlxDtype), String> {
+    match attention {
+        HybridAttentionDtypeInputs::Linear {
+            invariant_scale_dtype,
+            qkv_contract,
+            convolution_weight_dtype,
+            normalization_weight_dtype,
+            output_gate_contract,
+            output_projection_contract,
+        } => linear_attention_dtypes(&LinearAttentionDtypeFlow {
+            normalized_input_dtype: norm_input_dtype,
+            invariant_scale_dtype: *invariant_scale_dtype,
+            input_queries_keys_values_projection: *qkv_contract,
+            convolution_weight_dtype: *convolution_weight_dtype,
+            normalization_weight_dtype: *normalization_weight_dtype,
+            output_gate_projection: *output_gate_contract,
+            output_projection: *output_projection_contract,
+        })
+        .map_err(|err| err.to_string()),
+        HybridAttentionDtypeInputs::Full {
+            query_contract,
+            query_normalization_weight_dtype,
+            key_contract,
+            key_normalization_weight_dtype,
+            value_contract,
+            output_projection_contract,
+        } => full_attention_dtypes(&FullAttentionDtypeFlow {
+            normalized_input_dtype: norm_input_dtype,
+            query_projection: *query_contract,
+            query_normalization_weight_dtype: *query_normalization_weight_dtype,
+            key_projection: *key_contract,
+            key_normalization_weight_dtype: *key_normalization_weight_dtype,
+            value_projection: *value_contract,
+            output_projection: *output_projection_contract,
+        })
+        .map_err(|err| err.to_string()),
+    }
+}
+
+/// Builds [`HybridAttentionDtypeInputs`] from generic hybrid attention weights
+/// using `proj_contract` to resolve each projection's affine dtype contract.
+pub fn hybrid_attention_dtype_inputs_from_weights<P, LL, FL>(
+    attention: &text_generation::layers::hybrid_weights::HybridAttentionWeights<P, LL, FL>,
+    proj_contract: impl Fn(&P) -> AffineDtypeContract,
+) -> HybridAttentionDtypeInputs {
+    use text_generation::layers::hybrid_weights::HybridAttentionWeights;
+    match attention {
+        HybridAttentionWeights::Linear(linear) => {
+            let qkv = linear.fused_input_projections.as_ref().map_or_else(
+                || proj_contract(&linear.qkv_projection),
+                |f| proj_contract(&f.combined),
+            );
+            let gate = linear.fused_input_projections.as_ref().map_or_else(
+                || proj_contract(&linear.output_gate_projection),
+                |f| proj_contract(&f.combined),
+            );
+            HybridAttentionDtypeInputs::Linear {
+                invariant_scale_dtype: MlxDtype::BFloat16,
+                qkv_contract: qkv,
+                convolution_weight_dtype: linear.convolution_weight.dtype(),
+                normalization_weight_dtype: linear.normalization_weight.dtype(),
+                output_gate_contract: gate,
+                output_projection_contract: proj_contract(&linear.output_projection),
+            }
+        }
+        HybridAttentionWeights::Full(full) => {
+            let qkv = full.fused_qkv_projection.as_ref().map_or_else(
+                || proj_contract(&full.query_projection),
+                |f| proj_contract(&f.combined),
+            );
+            HybridAttentionDtypeInputs::Full {
+                query_contract: qkv,
+                query_normalization_weight_dtype: full.query_normalization_weight.dtype(),
+                key_contract: qkv,
+                key_normalization_weight_dtype: full.key_normalization_weight.dtype(),
+                value_contract: qkv,
+                output_projection_contract: proj_contract(&full.output_projection),
+            }
+        }
+    }
+}
+
 /// Propagates floating-point activation dtypes through every decoder layer and
 /// builds the exact [`AstroDecoderStateCacheLayout`].
 pub fn derive_hybrid_decoder_state_layout(
@@ -192,42 +279,7 @@ pub fn derive_hybrid_decoder_state_layout(
         let norm_input =
             promote_floating_dtypes(activation_dtype, layer.input_normalization_weight_dtype)
                 .map_err(|err| err.to_string())?;
-        let (cache_dtypes, attn_out) = match &layer.attention {
-            HybridAttentionDtypeInputs::Linear {
-                invariant_scale_dtype,
-                qkv_contract,
-                convolution_weight_dtype,
-                normalization_weight_dtype,
-                output_gate_contract,
-                output_projection_contract,
-            } => linear_attention_dtypes(&LinearAttentionDtypeFlow {
-                normalized_input_dtype: norm_input,
-                invariant_scale_dtype: *invariant_scale_dtype,
-                input_queries_keys_values_projection: *qkv_contract,
-                convolution_weight_dtype: *convolution_weight_dtype,
-                normalization_weight_dtype: *normalization_weight_dtype,
-                output_gate_projection: *output_gate_contract,
-                output_projection: *output_projection_contract,
-            })
-            .map_err(|err| err.to_string())?,
-            HybridAttentionDtypeInputs::Full {
-                query_contract,
-                query_normalization_weight_dtype,
-                key_contract,
-                key_normalization_weight_dtype,
-                value_contract,
-                output_projection_contract,
-            } => full_attention_dtypes(&FullAttentionDtypeFlow {
-                normalized_input_dtype: norm_input,
-                query_projection: *query_contract,
-                query_normalization_weight_dtype: *query_normalization_weight_dtype,
-                key_projection: *key_contract,
-                key_normalization_weight_dtype: *key_normalization_weight_dtype,
-                value_projection: *value_contract,
-                output_projection: *output_projection_contract,
-            })
-            .map_err(|err| err.to_string())?,
-        };
+        let (cache_dtypes, attn_out) = hybrid_attention_layer_dtypes(norm_input, &layer.attention)?;
         let residual =
             promote_floating_dtypes(activation_dtype, attn_out).map_err(|err| err.to_string())?;
         let norm_attn =

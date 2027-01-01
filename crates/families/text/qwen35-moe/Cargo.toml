@@ -1,0 +1,54 @@
+[package]
+name = "qwen35-moe"
+description = "Isolated native 1-lane sparse MoE Qwen 3.5 chat model family."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
+direct-mlx-lane-feature = "direct-mlx"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+direct-mlx = [
+    "astro-expert-cache/direct-mlx",
+    "qwen-format/direct-mlx",
+    "text-generation/direct-mlx",
+    "engine-core/direct-mlx",
+    "model-primitives/direct-mlx",
+    "artifact-validation/direct-mlx",
+    "dep:runtime-integration",
+    "dep:mlx-bridge",
+]
+
+[dependencies]
+artifact-validation = { path = "../../../foundation/artifact-validation" }
+astro-expert-cache = { path = "../../../engine/astro-expert-cache" }
+chat-protocol = { path = "../../../foundation/chat-protocol" }
+engine-core = { path = "../../../engine/engine-core" }
+expert-atlas = { path = "../../../weight-formats/expert-atlas" }
+ipc-protocol = { path = "../../../contracts/ipc-protocol" }
+memory-policy = { path = "../../../foundation/memory-policy" }
+mlx-bridge = { workspace = true, optional = true }
+model-primitives = { path = "../../../engine/model-primitives" }
+qwen-format = { path = "../qwen-format" }
+runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
+text-generation = { path = "../text-generation" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }
+qwen-format = { path = "../qwen-format", features = ["test-support"] }
+test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"] }
+serial_test.workspace = true
+tempfile = "=3.27.0"

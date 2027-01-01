@@ -20,11 +20,12 @@ pub use ane_vision_manifest::{
     QWEN_ANE_VISION_MANIFEST_FILE_NAME, QwenAneVisionAttentionTiling, QwenAneVisionManifest,
     QwenAneVisionManifestError, QwenAneVisionWeightEncoding, ValidatedQwenAneVisionSidecar,
 };
+pub(crate) use family_description::discover_qwen3_5_family_model;
 pub use family_description::{
-    QWEN3_5_FAMILY_DESCRIPTION, QWEN3_5_MOE_FAMILY_DESCRIPTION, discover_qwen3_5_model,
-    discover_qwen3_5_moe_model,
+    QWEN3_5_FAMILY_DESCRIPTION, QWEN4_HYBRID_TRANSITIONAL_FAMILY_DESCRIPTION,
+    discover_qwen3_5_model, discover_qwen4_hybrid_transitional_model,
 };
 pub use qwen3_5::{
     MINIMUM_SERVABLE_CONTEXT_WINDOW_TOKENS, context_window_tokens, required_shard_file_names,
 };
-pub use qwen3_5::{QWEN3_5_MODEL_FAMILY, QWEN3_5_MOE_MODEL_FAMILY};
+pub use qwen3_5::{QWEN3_5_MODEL_FAMILY, QWEN4_HYBRID_TRANSITIONAL_MODEL_FAMILY};
