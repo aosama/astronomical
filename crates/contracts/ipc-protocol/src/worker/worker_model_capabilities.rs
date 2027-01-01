@@ -223,7 +223,3 @@ pub enum WorkerModelCapabilitiesValidationError {
     #[error("a speech model must offer at least one voice, and its default among them")]
     MissingSpeechVoice,
 }
-
-#[cfg(test)]
-#[path = "worker_model_capabilities_tests.rs"]
-mod worker_model_capabilities_tests;

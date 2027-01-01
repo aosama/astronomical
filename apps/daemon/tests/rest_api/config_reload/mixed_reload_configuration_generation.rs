@@ -18,9 +18,8 @@ const MODEL_ID: &str = "astronomical/mixed-memory-reload-model";
 async fn should_load_a_model_after_a_mixed_reload_applies_only_the_memory_configuration_generation()
 {
     timeout(Duration::from_secs(10), async {
-        let worker_executable_path = PathBuf::from(
-            std::env::var("CARGO_BIN_EXE_astronomical-daemon-idle-worker")
-                .expect("Cargo should provide the idle worker fixture path"),
+        let worker_executable_path = crate::support::daemon::fixture_worker_executable_path(
+            "astronomical-daemon-idle-worker",
         );
         let config_home =
             tempfile::tempdir().expect("a mixed-reload config home should be created");

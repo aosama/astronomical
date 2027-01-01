@@ -2,7 +2,7 @@
 # share: Lunar Alabaster in Daylight, Starlit Midnight Indigo in Night, and the
 # telescope-plate icon's violet (#6a3fc4 / #a68cff) as the single brand accent.
 # `cargo xtask shared-palette` writes these tokens into the marked regions of
-# apps/thin-talk/web/src/tokens.css and apps/daemon/console/console.css, so a
+# apps/thin-talk/web/src/tokens.css and apps/daemon-observatory/console/console.css, so a
 # value changes here and nowhere else. `cargo xtask shared-palette --check`
 # refuses a stylesheet whose region differs.
 #

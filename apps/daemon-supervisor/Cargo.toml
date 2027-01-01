@@ -1,0 +1,49 @@
+[package]
+name = "daemon-supervisor"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[lints]
+workspace = true
+
+[features]
+test-support = ["model-library/test-support"]
+
+[dependencies]
+audio-contract = { path = "../../crates/contracts/audio-contract" }
+config = { path = "../../crates/foundation/config" }
+decision-contract = { path = "../../crates/contracts/decision-contract" }
+download-catalog = { path = "../../crates/tooling/download-catalog" }
+ipc-protocol = { path = "../../crates/contracts/ipc-protocol" }
+lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
+model-library = { path = "../../crates/tooling/model-library" }
+ngram-database-contract = { path = "../../crates/contracts/ngram-database-contract" }
+qwen4-ngram-store = { path = "../../crates/foundation/qwen4-ngram-store" }
+rest-contract = { path = "../../crates/contracts/rest-contract" }
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+image.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+ipc-protocol = { path = "../../crates/contracts/ipc-protocol", features = ["test-support"] }
+model-library = { path = "../../crates/tooling/model-library", features = ["test-support"] }
+qwen4-ngram-store = { path = "../../crates/foundation/qwen4-ngram-store", features = ["test-support"] }
+tempfile = "=3.27.0"
+tokio = { workspace = true, features = ["test-util"] }
+tower = { version = "0.5.3", features = ["util"] }

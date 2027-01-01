@@ -22,7 +22,7 @@ const PALETTE_SOURCE_PATH: &str = "apps/shared-palette.yaml";
 /// leaving a stylesheet out of step.
 const PALETTE_STYLESHEET_PATHS: [&str; 2] = [
     "apps/thin-talk/web/src/tokens.css",
-    "apps/daemon/console/console.css",
+    "apps/daemon-observatory/console/console.css",
 ];
 const APPEARANCES: [&str; 2] = ["light", "dark"];
 

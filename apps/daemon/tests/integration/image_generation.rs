@@ -167,8 +167,8 @@ async fn should_attribute_image_performance_only_after_finalization() {
     // The scripted worker's finalized-image event reports this elapsed time.
     const SCRIPTED_FINALIZED_IMAGE_ELAPSED_MILLIS: u64 = 30;
     let image_request_id = 107;
-    let executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the scripted worker fixture path");
+    let executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-test-worker");
     let performance_log_directory =
         tempfile::tempdir().expect("the performance log directory should be created");
     let worker_handle =
@@ -223,8 +223,8 @@ async fn should_attribute_image_performance_only_after_finalization() {
 
 #[tokio::test]
 async fn should_contain_an_image_request_without_a_bounded_cancellation_acknowledgement() {
-    let executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the scripted worker fixture path");
+    let executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-test-worker");
     let worker_handle =
         crate::support::daemon::launch_test_executor_with_cancellation_acknowledgement_timeout(
             executable_path,
@@ -279,8 +279,9 @@ async fn should_cancel_image_execution_and_progress_stalls_with_the_shared_bound
             ImageGenerationTimeouts::new(Duration::from_secs(3), Duration::from_secs(1)),
         ),
     ] {
-        let executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-            .expect("Cargo should provide the scripted worker fixture path");
+        let executable_path = crate::support::daemon::fixture_worker_executable_path(
+            "astronomical-daemon-test-worker",
+        );
         let worker_handle =
             crate::support::daemon::launch_test_executor_with_image_generation_timeouts(
                 executable_path,
@@ -319,8 +320,8 @@ async fn should_cancel_image_execution_and_progress_stalls_with_the_shared_bound
 
 #[tokio::test]
 async fn should_refresh_the_stall_deadline_for_every_monotonic_image_progress_event() {
-    let executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the scripted worker fixture path");
+    let executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-test-worker");
     let worker_handle =
         crate::support::daemon::launch_test_executor_with_image_generation_timeouts(
             executable_path,
@@ -460,8 +461,8 @@ async fn should_forward_a_memory_limit_but_keep_prompt_cache_and_replacement_bus
 }
 
 pub(super) async fn launch_scripted_worker() -> astronomical_daemon::WorkerHandle {
-    let executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the scripted worker fixture path");
+    let executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-test-worker");
     let worker_handle = crate::support::daemon::launch_test_executor(executable_path)
         .await
         .expect("the scripted worker should launch");

@@ -4,9 +4,13 @@ use astronomical_daemon::{WorkerProcess, WorkerTerminationOutcome};
 
 #[tokio::test]
 async fn should_stop_after_graceful_shutdown_timeout_escalates_and_reaps_worker() {
-    let worker_executable_path = PathBuf::from(
-        std::env::var("CARGO_BIN_EXE_astronomical-inference-worker-stubborn-eof-worker")
-            .expect("Cargo should provide the stubborn EOF worker fixture path"),
+    let compiled_fixture = PathBuf::from(
+        std::env::var("CARGO_BIN_EXE_astronomical-inference-worker-test-fixture")
+            .expect("Cargo should provide the unified inference-worker fixture path"),
+    );
+    let worker_executable_path = test_harness::ensure_fixture_mode_executable(
+        &compiled_fixture,
+        "astronomical-inference-worker-stubborn-eof-worker",
     );
     let mut worker_client = WorkerProcess::launch_with_timeouts(
         worker_executable_path,

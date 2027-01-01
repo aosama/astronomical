@@ -133,7 +133,8 @@ fn should_find_the_repositorys_stylesheets_in_step_with_the_source() {
 fn should_report_a_drifted_stylesheet_in_check_mode_and_rewrite_it_otherwise() {
     let scratch_root = tempfile::tempdir().expect("a scratch repository");
     fs::create_dir_all(scratch_root.path().join("apps/thin-talk/web/src")).expect("folders");
-    fs::create_dir_all(scratch_root.path().join("apps/daemon/console")).expect("folders");
+    fs::create_dir_all(scratch_root.path().join("apps/daemon-observatory/console"))
+        .expect("folders");
     fs::write(
         scratch_root.path().join("apps/shared-palette.yaml"),
         TWO_TOKEN_SOURCE,
@@ -141,7 +142,7 @@ fn should_report_a_drifted_stylesheet_in_check_mode_and_rewrite_it_otherwise() {
     .expect("source");
     for stylesheet_path in [
         "apps/thin-talk/web/src/tokens.css",
-        "apps/daemon/console/console.css",
+        "apps/daemon-observatory/console/console.css",
     ] {
         fs::write(
             scratch_root.path().join(stylesheet_path),

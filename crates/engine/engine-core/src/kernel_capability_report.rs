@@ -74,7 +74,3 @@ fn unsupported_description(reason: &KernelUnsupportedReason) -> &str {
         KernelUnsupportedReason::Unprobed => "no probe ran for it in this worker process",
     }
 }
-
-#[cfg(test)]
-#[path = "kernel_capability_report_tests.rs"]
-mod kernel_capability_report_tests;

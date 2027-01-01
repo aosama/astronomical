@@ -3,8 +3,7 @@ use ipc_protocol::{
     WorkerCommand, WorkerEvent,
 };
 
-#[tokio::main]
-async fn main() {
+pub(crate) async fn run() {
     let mut command_reader = ProtocolReader::new(tokio::io::stdin());
     let mut event_writer = ProtocolWriter::new(tokio::io::stdout());
     if event_writer

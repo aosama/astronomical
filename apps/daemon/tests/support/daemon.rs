@@ -20,11 +20,24 @@ use tokio::time::{Instant, sleep, timeout};
 const DEFAULT_TEST_MODEL_LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) fn fixture_worker_executable_path(fixture_binary_name: &str) -> PathBuf {
-    PathBuf::from(
-        std::env::var(format!("CARGO_BIN_EXE_{fixture_binary_name}")).unwrap_or_else(|_| {
-            panic!("Cargo should provide the {fixture_binary_name} fixture path")
-        }),
-    )
+    let compiled_daemon_fixture = PathBuf::from(
+        std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-fixture")
+            .expect("Cargo should provide the astronomical-daemon-test-fixture path"),
+    );
+    let daemon_mode_dir = compiled_daemon_fixture
+        .parent()
+        .expect("daemon test fixture binary has a parent folder")
+        .join("fixture-modes");
+    std::fs::create_dir_all(&daemon_mode_dir).expect("daemon fixture-modes folder");
+    let daemon_symlink = daemon_mode_dir.join(fixture_binary_name);
+    #[cfg(unix)]
+    if std::fs::read_link(&daemon_symlink).ok().as_deref()
+        != Some(compiled_daemon_fixture.as_path())
+    {
+        let _ = std::fs::remove_file(&daemon_symlink);
+        let _ = std::os::unix::fs::symlink(&compiled_daemon_fixture, &daemon_symlink);
+    }
+    daemon_symlink
 }
 
 pub(crate) async fn launch_ready_test_worker() -> WorkerHandle {

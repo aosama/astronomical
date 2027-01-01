@@ -1,6 +1,3 @@
-#![forbid(unsafe_code)]
-
-#[tokio::main]
-async fn main() {
+pub(crate) async fn run() {
     std::future::pending::<()>().await;
 }

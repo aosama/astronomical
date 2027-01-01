@@ -24,6 +24,9 @@ exclude = ["apps/astronomical-menu", "apps/thin-talk"]
 default-members = [
     "apps/astronomical-cli",
     "apps/daemon",
+    "apps/daemon-http",
+    "apps/daemon-observatory",
+    "apps/daemon-supervisor",
     "apps/inference-worker",
     "crates/contracts/*",
     "crates/foundation/*",

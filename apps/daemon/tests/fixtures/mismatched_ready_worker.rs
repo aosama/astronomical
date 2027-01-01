@@ -1,9 +1,6 @@
-#![forbid(unsafe_code)]
-
 use ipc_protocol::{ChatModelCapabilities, ProtocolReader, ProtocolWriter, WorkerEvent};
 
-#[tokio::main]
-async fn main() {
+pub(crate) async fn run() {
     let mut command_reader = ProtocolReader::new(tokio::io::stdin());
     let _initialization_command = command_reader.next_command().await;
     let _send_outcome = ProtocolWriter::new(tokio::io::stdout())

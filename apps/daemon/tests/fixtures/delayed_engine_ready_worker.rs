@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 use std::time::Duration;
 
 use ipc_protocol::{
@@ -9,8 +7,7 @@ use ipc_protocol::{
 
 type WorkerEventWriter = ProtocolWriter<tokio::io::Stdout>;
 
-#[tokio::main]
-async fn main() {
+pub(crate) async fn run() {
     let mut command_reader = ProtocolReader::new(tokio::io::stdin());
     let mut event_writer = ProtocolWriter::new(tokio::io::stdout());
     tokio::time::sleep(Duration::from_millis(500)).await;

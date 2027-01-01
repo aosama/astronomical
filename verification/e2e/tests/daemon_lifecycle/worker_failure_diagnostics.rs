@@ -35,6 +35,11 @@ async fn should_persist_the_exact_worker_stderr_when_the_worker_becomes_unavaila
         .expect("the actual daemon should be copied into the synthetic bundle");
     std::fs::copy(worker_executable_path, &bundled_worker_path)
         .expect("the stderr-probe worker should be copied into the synthetic bundle");
+    std::fs::write(
+        synthetic_bundle_executable_directory.join(".astronomical-fixture-mode"),
+        "astronomical-daemon-stderr-probe-worker\n",
+    )
+    .expect("the synthetic bundle fixture-mode selector should be written");
     // The daemon's fatal errors and panics go only to stderr. A file keeps
     // them for the timeout report without a pipe nobody drains.
     let daemon_stderr_file = std::fs::File::create(

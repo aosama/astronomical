@@ -87,6 +87,3 @@ pub use engines::worker_engines::{
     DirectEngines, FactoryEngines, ModelFactory, ModelFactoryRuntime, WorkerEngines,
 };
 pub use runtime::support::WorkerRuntimeError;
-
-#[cfg(test)]
-mod tests;

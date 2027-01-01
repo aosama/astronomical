@@ -10,8 +10,6 @@ mod session_stats;
 mod execution_error_conversion_tests;
 #[cfg(test)]
 mod expert_page_admission_label_tests;
-#[cfg(all(test, feature = "direct-mlx"))]
-mod expert_subset_tests;
 
 pub use expert_page_streaming::Qwen3_5ExpertStreamingRequestShape;
 pub use paged_expert_weights::Qwen3_5PagedExpertWeights;

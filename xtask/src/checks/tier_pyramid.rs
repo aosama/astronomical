@@ -60,11 +60,27 @@ fn excluded_helper_directory(relative_path: &str, helper_names: &[&str]) -> bool
         .any(|helper_name| relative_path.contains(&format!("/{helper_name}/")))
 }
 
+fn is_externalized_unit_test_path(relative_path: &str) -> bool {
+    relative_path.ends_with("/tests/unit_tests.rs") || relative_path.contains("/tests/unit/")
+}
+
 fn count_unit_tier(repository_root: &Path) -> usize {
     let mut total = 0;
     for package_root in glob_package_source_roots(repository_root) {
         for source_file in collect_rs_files(&package_root, true) {
             total += count_matching_lines(&source_file);
+        }
+    }
+    for test_root in glob_package_test_roots(repository_root) {
+        for source_file in collect_rs_files(&test_root, true) {
+            let relative_path = source_file
+                .strip_prefix(repository_root)
+                .unwrap_or(&source_file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if is_externalized_unit_test_path(&relative_path) {
+                total += count_matching_lines(&source_file);
+            }
         }
     }
     total
@@ -133,6 +149,7 @@ fn count_integration_tier(repository_root: &Path) -> usize {
                 .to_string_lossy()
                 .replace('\\', "/");
             if excluded_helper_directory(&relative_path, &["e2e", "fixtures", "support", "common"])
+                || is_externalized_unit_test_path(&relative_path)
             {
                 continue;
             }

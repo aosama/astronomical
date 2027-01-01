@@ -47,7 +47,7 @@ fn should_keep_a_skill_page_edit_without_the_release_record_static() {
 #[test]
 fn should_run_the_macos_lanes_when_a_skill_update_comes_with_code() {
     for code_path in [
-        "apps/daemon/src/astronomical_skill.rs",
+        "apps/daemon-supervisor/src/astronomical_skill.rs",
         "apps/astronomical-cli/src/arguments/help_text.txt",
     ] {
         let verdict = verdict_for(CiEvent::PullRequest, &[SKILL_RELEASE_PATH, code_path]);

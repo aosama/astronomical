@@ -4,7 +4,7 @@ use astronomical_inference_worker::worker_process_runtime;
 use ipc_protocol::{ChatModelCapabilities, ProtocolWriter, WorkerEvent};
 use tokio::io::AsyncReadExt;
 
-fn main() {
+pub(crate) fn run() {
     let should_finish_with_blocked_stdin =
         std::env::args().any(|argument| argument == "--finish-with-blocked-stdin");
     worker_process_runtime::run_worker_future_with_bounded_runtime_shutdown(|| async move {

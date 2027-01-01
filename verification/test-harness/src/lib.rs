@@ -25,7 +25,7 @@ pub mod workspace;
 pub mod flux_reference_oracle;
 
 pub use timeout::run_with_timeout;
-pub use workspace::workspace_binary;
+pub use workspace::{ensure_fixture_mode_executable, workspace_binary};
 
 /// Default test timeout in seconds, per the repository testing rules.
 pub const DEFAULT_TEST_TIMEOUT_SECONDS: u64 = 120;

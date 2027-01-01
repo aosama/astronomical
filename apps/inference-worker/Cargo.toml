@@ -14,14 +14,8 @@ version.workspace = true
 test-lanes = ["integration", "integration-and-rest", "nextest"]
 
 [[bin]]
-name = "astronomical-inference-worker-scripted-worker"
-path = "tests/fixtures/scripted_worker.rs"
-bench = false
-test = false
-
-[[bin]]
-name = "astronomical-inference-worker-stubborn-eof-worker"
-path = "tests/fixtures/stubborn_eof_worker.rs"
+name = "astronomical-inference-worker-test-fixture"
+path = "tests/fixtures/fixture_main.rs"
 bench = false
 test = false
 

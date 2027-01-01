@@ -199,7 +199,3 @@ fn copy_tensor_to_host(
         elements,
     })
 }
-
-#[cfg(test)]
-#[path = "host_state_tensor_tests.rs"]
-mod host_state_tensor_tests;

@@ -4,12 +4,7 @@
 //! acknowledgement without losing the queued request. The failure journey proves
 //! that sharing the event handler does not weaken generation correlation rules.
 
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use astronomical_daemon::{
     ChatGenerationExecutor, ChatGenerationStreamEvent, GenerationPerformanceLog,
@@ -313,10 +308,8 @@ async fn should_not_dispatch_an_image_after_disconnect_during_model_swap() {
 }
 
 pub(super) async fn launch_idle_worker_fixture() -> WorkerHandle {
-    let worker_executable_path = PathBuf::from(
-        std::env::var("CARGO_BIN_EXE_astronomical-daemon-idle-worker")
-            .expect("Cargo should provide the idle worker fixture path"),
-    );
+    let worker_executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-idle-worker");
     let temporary_log_directory =
         tempfile::tempdir().expect("test performance log directory should be created");
     let worker_handle = WorkerHandle::launch_with_startup_configuration(

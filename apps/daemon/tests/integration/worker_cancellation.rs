@@ -13,8 +13,8 @@ use crate::support::daemon::{
 
 #[tokio::test]
 async fn should_replace_a_worker_that_does_not_acknowledge_cancellation() {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
+    let worker_executable_path =
+        crate::support::daemon::fixture_worker_executable_path("astronomical-daemon-test-worker");
     let worker_executor = launch_test_executor_with_cancellation_acknowledgement_timeout(
         worker_executable_path,
         Duration::from_millis(100),

@@ -1,0 +1,7 @@
+mod astro_ssd_prompt_cache_diagnostics_tests;
+mod chat_generation_tests;
+mod custom_metal_kernel_report_tests;
+mod daemon_protocol_tests;
+mod decisions_tests;
+mod prompt_processing_chunk_report_tests;
+mod worker_model_capabilities_tests;

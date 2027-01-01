@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 use ipc_protocol::{
     ChatGenerationCompletionReason, ChatModelCapabilities, ImageGenerationCapabilities,
     ProtocolReader, ProtocolWriter, RequestId, WorkerEvent,
@@ -18,8 +16,7 @@ const MATCHING_FLUX_GENERATION: &str =
 const FLUX_MODEL_ID: &str = "FLUX.2-klein-4B";
 const FLUX_REVISION: &str = "reviewed-revision";
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub(crate) async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut command_reader = ProtocolReader::new(tokio::io::stdin());
     let mut event_writer = ProtocolWriter::new(tokio::io::stdout());
     let startup_configuration = read_optional_startup_configuration(&mut command_reader).await?;

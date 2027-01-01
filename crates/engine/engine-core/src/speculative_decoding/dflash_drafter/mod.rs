@@ -44,15 +44,7 @@ pub mod host_linear_chain_selector;
 pub mod selector_codebook;
 
 #[cfg(test)]
-mod block_attention_mask_tests;
-#[cfg(test)]
-mod draft_tree_tests;
-#[cfg(test)]
 mod drafter_checkpoint_format_tests;
-#[cfg(test)]
-pub(super) mod drafter_configuration_tests;
-#[cfg(test)]
-mod dynamic_context_shortlist_tests;
 
 #[cfg(feature = "direct-mlx")]
 pub use candidate_selector::{PathChoice, ProposedPath, select_path};
@@ -97,3 +89,6 @@ pub use head_only_draft_lattice::{
 pub use host_linear_chain_selector::select_host_linear_chain_from_candidates;
 pub use host_linear_chain_selector::{HostLinearChainInputs, select_host_linear_chain};
 pub use selector_codebook::HostQ8Codebook;
+
+#[cfg(test)]
+pub(in crate::speculative_decoding) mod drafter_configuration_tests;

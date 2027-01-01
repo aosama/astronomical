@@ -12,15 +12,10 @@ use ipc_protocol::{
     WorkerModelConfiguration, WorkerRuntimeFeatureConfiguration, WorkerStartupConfiguration,
 };
 
-// This smaller fixture reuses only capability and completion helpers from the shared scenario module.
-#[allow(dead_code)]
-mod scripted_worker_image;
-
-mod fixture_chat_capabilities;
-mod fixture_memory_limit_answers;
-mod scripted_worker_decisions;
-mod scripted_worker_single_shot;
-mod scripted_worker_speech;
+use super::{
+    fixture_chat_capabilities, fixture_memory_limit_answers, scripted_worker_image,
+    scripted_worker_single_shot,
+};
 
 const DELAYED_COMPLETION_MODEL_ID: &str = "astronomical/delayed-completion-model";
 const GENERATION_EVENT_BEFORE_SWAP_MODEL_ID: &str =
@@ -32,8 +27,7 @@ const DELAYED_STARTUP_RUNTIME_CONFIGURATION_GENERATION: &str =
     "delayed-startup-runtime-configuration";
 const OPTIONAL_STARTUP_CONFIGURATION_TIMEOUT: Duration = Duration::from_millis(100);
 
-#[tokio::main]
-async fn main() -> ExitCode {
+pub(crate) async fn run() -> ExitCode {
     match run_fixture().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(fixture_error) => {
