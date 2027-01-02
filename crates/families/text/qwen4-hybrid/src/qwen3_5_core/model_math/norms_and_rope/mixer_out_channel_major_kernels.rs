@@ -17,6 +17,7 @@ use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN4_HYBRID_CHANNEL_MAJOR_FP16_UNIT_SCALE,
     ASTRO_FAMILY_QWEN4_HYBRID_CHANNEL_MAJOR_TILES_TO_TOKEN_MAJOR,
     ASTRO_FAMILY_QWEN4_HYBRID_RMS_NORM_GATED_OUTPUT_CHANNEL_MAJOR_FP16,
+    ASTRO_FAMILY_QWEN4_HYBRID_TOKEN_MAJOR_ROW_PEAKS,
     ASTRO_FAMILY_QWEN4_HYBRID_TOKEN_MAJOR_TO_CHANNEL_MAJOR_FP16,
 };
 
@@ -42,8 +43,12 @@ pub struct MixerOutChannelMajorKernels {
     attention_gate_channel_major_fp16: MlxMetalKernel,
     channel_major_fp16_unit_scale: MlxMetalKernel,
     channel_major_tiles_to_token_major: MlxMetalKernel,
+    token_major_row_peaks: MlxMetalKernel,
     token_major_to_channel_major_fp16: MlxMetalKernel,
     unit_scale_placeholder: MlxArray,
+    residual_placeholder_bf16: MlxArray,
+    residual_placeholder_fp16: MlxArray,
+    residual_placeholder_fp32: MlxArray,
     is_metal_available: bool,
 }
 
@@ -65,20 +70,34 @@ impl MixerOutChannelMajorKernels {
             &ASTRO_FAMILY_QWEN4_HYBRID_CHANNEL_MAJOR_TILES_TO_TOKEN_MAJOR,
             &[],
         )?;
+        let token_major_row_peaks =
+            declare_metal_kernel(&ASTRO_FAMILY_QWEN4_HYBRID_TOKEN_MAJOR_ROW_PEAKS, &[])?;
         let token_major_to_channel_major_fp16 = declare_metal_kernel(
             &ASTRO_FAMILY_QWEN4_HYBRID_TOKEN_MAJOR_TO_CHANNEL_MAJOR_FP16,
             &[],
         )?;
         let unit_scale_placeholder = runtime.array_from_f32(&[1.0], &[1])?;
-        runtime.evaluate_arrays(&[&unit_scale_placeholder])?;
+        let residual_placeholder_fp32 = runtime.zeros(&[1], MlxDtype::Float32)?;
+        let residual_placeholder_bf16 = runtime.zeros(&[1], MlxDtype::BFloat16)?;
+        let residual_placeholder_fp16 = runtime.zeros(&[1], MlxDtype::Float16)?;
+        runtime.evaluate_arrays(&[
+            &unit_scale_placeholder,
+            &residual_placeholder_fp32,
+            &residual_placeholder_bf16,
+            &residual_placeholder_fp16,
+        ])?;
         let is_metal_available = mlx_bridge::metal_is_available().unwrap_or(false);
         Ok(Self {
             rms_norm_gated_output_channel_major_fp16,
             attention_gate_channel_major_fp16,
             channel_major_fp16_unit_scale,
             channel_major_tiles_to_token_major,
+            token_major_row_peaks,
             token_major_to_channel_major_fp16,
             unit_scale_placeholder,
+            residual_placeholder_bf16,
+            residual_placeholder_fp16,
+            residual_placeholder_fp32,
             is_metal_available,
         })
     }
@@ -240,12 +259,87 @@ impl MixerOutChannelMajorKernels {
         token_peaks: Option<&MlxArray>,
         result_dtype: MlxDtype,
     ) -> Result<Option<MlxArray>, MlxRuntimeError> {
-        if !is_supported_float_dtype(result_dtype) {
-            return Ok(None);
-        }
+        self.try_channel_major_tiles_to_token_major_with_residual(
+            runtime,
+            channel_major_fp16,
+            token_peaks,
+            None,
+            result_dtype,
+        )
+    }
+
+    /// Like [`Self::try_channel_major_tiles_to_token_major`], optionally fusing
+    /// `residual + transposed` into the same Metal pass (`ADD_RESIDUAL = 1`) so
+    /// combining ANE `Shared Expert` outputs with GPU routed-expert sums avoids
+    /// writing an intermediate `[1, T, C]` buffer and launching a separate `add`.
+    pub fn try_channel_major_tiles_to_token_major_with_residual(
+        &self,
+        runtime: &MlxRuntime,
+        channel_major_fp16: &MlxArray,
+        token_peaks: Option<&MlxArray>,
+        residual: Option<&MlxArray>,
+        result_dtype: MlxDtype,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
         let Some((tile_count, channel_count, tile_width, total_tokens)) =
             self.validate_channel_major_fp16_tiles(channel_major_fp16, true)
         else {
+            return Ok(None);
+        };
+        self.try_channel_major_tiles_to_token_major_with_valid_tokens(
+            runtime,
+            channel_major_fp16,
+            token_peaks,
+            residual,
+            total_tokens,
+            result_dtype,
+            (tile_count, channel_count, tile_width, total_tokens),
+        )
+    }
+
+    /// Like [`Self::try_channel_major_tiles_to_token_major_with_residual`],
+    /// truncating any zero-padded tail tokens on the final ANE tile directly
+    /// inside the Metal store loop (`0 < valid_tokens <= tile_count * tile_width`)
+    /// so non-multiple-of-512 prompts emit `[1, valid_tokens, C]` with zero
+    /// GPU fallback matmuls and zero `concatenate_axis` copies.
+    pub fn try_channel_major_tiles_to_token_major_for_valid_tokens(
+        &self,
+        runtime: &MlxRuntime,
+        channel_major_fp16: &MlxArray,
+        token_peaks: Option<&MlxArray>,
+        residual: Option<&MlxArray>,
+        valid_tokens: i32,
+        result_dtype: MlxDtype,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let Some(geometry) = self.validate_channel_major_fp16_tiles(channel_major_fp16, true)
+        else {
+            return Ok(None);
+        };
+        self.try_channel_major_tiles_to_token_major_with_valid_tokens(
+            runtime,
+            channel_major_fp16,
+            token_peaks,
+            residual,
+            valid_tokens,
+            result_dtype,
+            geometry,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_channel_major_tiles_to_token_major_with_valid_tokens(
+        &self,
+        runtime: &MlxRuntime,
+        channel_major_fp16: &MlxArray,
+        token_peaks: Option<&MlxArray>,
+        residual: Option<&MlxArray>,
+        valid_tokens: i32,
+        result_dtype: MlxDtype,
+        (tile_count, channel_count, tile_width, total_tokens): (i32, i32, i32, i32),
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        if valid_tokens <= 0 || valid_tokens > total_tokens {
+            return Ok(None);
+        }
+        let Some(residual_placeholder) = self.residual_placeholder_for_dtype(result_dtype) else {
             return Ok(None);
         };
         if let Some(peaks) = token_peaks
@@ -253,20 +347,36 @@ impl MixerOutChannelMajorKernels {
         {
             return Ok(None);
         }
+        let (residual_arg, add_residual) = match residual {
+            Some(res) => {
+                if res.dtype() != result_dtype || res.shape() != [1, valid_tokens, channel_count] {
+                    return Ok(None);
+                }
+                (res, 1)
+            }
+            None => (residual_placeholder, 0),
+        };
         let (peaks_arg, apply_scale) = match token_peaks {
             Some(peaks) => (peaks, 1),
             None => (&self.unit_scale_placeholder, 0),
         };
+        let valid_tokens_param = runtime.array_from_i32(&[valid_tokens], &[1])?;
+        let token_blocks = (valid_tokens + TILE_BLOCK_SIZE - 1) / TILE_BLOCK_SIZE;
         let mut outputs = runtime.apply_metal_kernel(
             &self.channel_major_tiles_to_token_major,
-            &[channel_major_fp16, peaks_arg],
+            &[
+                channel_major_fp16,
+                peaks_arg,
+                residual_arg,
+                &valid_tokens_param,
+            ],
             &[MlxMetalKernelOutput::new(
-                vec![1, total_tokens, channel_count],
+                vec![1, valid_tokens, channel_count],
                 result_dtype,
             )],
             [
                 THREADGROUP_THREADS,
-                total_tokens / TILE_BLOCK_SIZE,
+                token_blocks,
                 channel_count / TILE_BLOCK_SIZE,
             ],
             [THREADGROUP_THREADS, 1, 1],
@@ -274,15 +384,25 @@ impl MixerOutChannelMajorKernels {
                 dtype_arg("OUT_T", result_dtype),
                 int_arg("TILE_WIDTH", tile_width),
                 int_arg("APPLY_TOKEN_SCALE", apply_scale),
+                int_arg("ADD_RESIDUAL", add_residual),
             ],
         )?;
         Ok(outputs.pop())
     }
 
-    /// Transposes and casts token-major `[1, tile_count * tile_width, C]` into
-    /// contiguous `[tile_count, C, tile_width]` `Float16` in one coalesced
-    /// Metal pass, optionally fusing per-token dynamic peak extraction and
-    /// `[-1, 1]` rescaling for `PreScaledW8A8` (issue #3662).
+    fn residual_placeholder_for_dtype(&self, dtype: MlxDtype) -> Option<&MlxArray> {
+        match dtype {
+            MlxDtype::BFloat16 => Some(&self.residual_placeholder_bf16),
+            MlxDtype::Float16 => Some(&self.residual_placeholder_fp16),
+            MlxDtype::Float32 => Some(&self.residual_placeholder_fp32),
+            _ => None,
+        }
+    }
+
+    /// Transposes and casts token-major `[1, valid_tokens, C]` into contiguous
+    /// zero-padded `[ceil(valid_tokens / tile_width), C, tile_width]` `Float16`
+    /// in one coalesced Metal pass, optionally fusing per-token dynamic peak
+    /// extraction and `[-1, 1]` rescaling for `PreScaledW8A8` (issue #3662).
     pub fn try_token_major_to_channel_major_fp16(
         &self,
         runtime: &MlxRuntime,
@@ -302,30 +422,47 @@ impl MixerOutChannelMajorKernels {
             return Ok(None);
         }
         let (total_tokens, channel_count) = (shape[1], shape[2]);
-        if total_tokens <= 0
-            || total_tokens % tile_width != 0
+        let minimum_tokens = (tile_width / 2).max(TILE_BLOCK_SIZE);
+        if total_tokens < minimum_tokens
             || channel_count <= 0
             || channel_count % TILE_BLOCK_SIZE != 0
         {
             return Ok(None);
         }
-        let tile_count = total_tokens / tile_width;
-        let (grid_z, peaks_shape) = if compute_unit_scale {
-            (1, vec![tile_count, tile_width])
+        let tile_count = (total_tokens + tile_width - 1) / tile_width;
+        let padded_tokens = tile_count * tile_width;
+        let token_peaks = if compute_unit_scale {
+            let mut peak_outputs = runtime.apply_metal_kernel(
+                &self.token_major_row_peaks,
+                &[token_major],
+                &[MlxMetalKernelOutput::new(
+                    vec![tile_count, tile_width],
+                    MlxDtype::Float32,
+                )],
+                [THREADGROUP_THREADS, padded_tokens / 8, 1],
+                [THREADGROUP_THREADS, 1, 1],
+                &[dtype_arg("IN_T", token_major.dtype())],
+            )?;
+            let Some(peaks) = peak_outputs.pop() else {
+                return Ok(None);
+            };
+            Some(peaks)
         } else {
-            (channel_count / TILE_BLOCK_SIZE, vec![1])
+            None
         };
+        let peaks_arg = token_peaks.as_ref().unwrap_or(&self.unit_scale_placeholder);
         let mut outputs = runtime.apply_metal_kernel(
             &self.token_major_to_channel_major_fp16,
-            &[token_major],
-            &[
-                MlxMetalKernelOutput::new(
-                    vec![tile_count, channel_count, tile_width],
-                    MlxDtype::Float16,
-                ),
-                MlxMetalKernelOutput::new(peaks_shape, MlxDtype::Float32),
+            &[token_major, peaks_arg],
+            &[MlxMetalKernelOutput::new(
+                vec![tile_count, channel_count, tile_width],
+                MlxDtype::Float16,
+            )],
+            [
+                THREADGROUP_THREADS,
+                padded_tokens / TILE_BLOCK_SIZE,
+                channel_count / TILE_BLOCK_SIZE,
             ],
-            [THREADGROUP_THREADS, total_tokens / TILE_BLOCK_SIZE, grid_z],
             [THREADGROUP_THREADS, 1, 1],
             &[
                 dtype_arg("IN_T", token_major.dtype()),
@@ -333,13 +470,10 @@ impl MixerOutChannelMajorKernels {
                 int_arg("COMPUTE_UNIT_SCALE", i32::from(compute_unit_scale)),
             ],
         )?;
-        let (Some(peaks_out), Some(channel_major_fp16)) = (outputs.pop(), outputs.pop()) else {
+        let Some(channel_major_fp16) = outputs.pop() else {
             return Ok(None);
         };
-        Ok(Some((
-            channel_major_fp16,
-            compute_unit_scale.then_some(peaks_out),
-        )))
+        Ok(Some((channel_major_fp16, token_peaks)))
     }
 
     fn validate_channel_major_fp16_tiles(

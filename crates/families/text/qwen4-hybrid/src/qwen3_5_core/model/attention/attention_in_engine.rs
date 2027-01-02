@@ -32,8 +32,20 @@ pub struct FullAttentionInRequest<'a> {
     pub result_dtype: MlxDtype,
 }
 
-/// Hardware-agnostic seam for ANE `Attention-IN` (Thermal Offload) and
-/// concurrent `in_proj_z` (Concurrent Overlap) execution.
+/// Parameters for preparing one asynchronous concurrent or lookahead full
+/// `Attention-IN` (`12,352` on GDN, `9,216` on Full-Attn) ANE tile batch.
+pub struct FullAttentionInOverlapRequest<'a> {
+    pub runtime: &'a MlxRuntime,
+    pub layer_index: usize,
+    pub hidden_states: &'a MlxArray,
+    pub tile_count: usize,
+    pub expected_output_channels: usize,
+    pub pre_prepared_tiles: Option<&'a PrePreparedAneInputTiles>,
+    pub should_flush_cb1: bool,
+}
+
+/// Hardware-agnostic seam for ANE `Attention-IN` (Thermal Offload and
+/// Pipelined Concurrent Overlap) and concurrent `in_proj_z` execution.
 pub trait AttentionInEngine: std::fmt::Debug {
     /// Fixed spatial tile width (`512`) compiled into the ANE package.
     fn tile_token_count(&self) -> usize;
@@ -43,7 +55,7 @@ pub trait AttentionInEngine: std::fmt::Debug {
     fn is_fail_closed(&self) -> bool;
 
     /// Whether this engine offloads the full `Attention-IN` projection
-    /// (`12,352` on GDN or `9,216` on Full-Attn) for `(layer_index, token_count)`.
+    /// (`12,352` on GDN or `9,216` on Full-Attn) synchronously for `(layer_index, token_count)`.
     fn handles_full_attention_in(&self, layer_index: usize, token_count: i32) -> bool {
         let _ = (layer_index, token_count);
         false
@@ -60,6 +72,42 @@ pub trait AttentionInEngine: std::fmt::Debug {
         Err("full Attention-IN offload is not supported by this engine".to_owned())
     }
 
+    /// Whether this engine overlaps full `Attention-IN` (`12,352` on GDN or
+    /// `9,216` on Full-Attn) asynchronously via Cross-Span Lookahead and
+    /// Intra-Span Roofline Token-Split for `(layer_index, token_count)`.
+    fn handles_async_full_attention_in(&self, layer_index: usize, token_count: i32) -> bool {
+        let _ = (layer_index, token_count);
+        false
+    }
+
+    /// Returns tile emission geometry when `lane_mixing_read` can emit
+    /// channel-major FP16 tiles (and optional `PreScaledW8A8` per-token peaks)
+    /// directly for asynchronous full `Attention-IN` overlap.
+    fn async_full_attention_in_tile_emission_spec(
+        &self,
+        _layer_index: usize,
+        _token_count: i32,
+    ) -> Option<AneTileEmissionSpec> {
+        None
+    }
+
+    /// Chooses how many leading `tile_token_count` tiles of a `token_count`
+    /// span should run on ANE concurrently with GPU tail projection when the
+    /// span was not already pre-computed via Cross-Span Lookahead.
+    fn roofline_split_ane_tile_count(&self, _layer_index: usize, _token_count: i32) -> usize {
+        0
+    }
+
+    /// Prepares channel-major FP16 tiles (and optional `PreScaledW8A8` peaks)
+    /// for asynchronous full `Attention-IN` execution on ANE.
+    fn prepare_async_full_attention_in(
+        &self,
+        request: FullAttentionInOverlapRequest<'_>,
+    ) -> Result<Box<dyn PreparedLinearOutputGateTiles>, String> {
+        let _ = request;
+        Err("asynchronous full Attention-IN overlap is not supported by this engine".to_owned())
+    }
+
     /// Whether this engine overlaps GDN `in_proj_z` (`2,048 -> 4,096`)
     /// concurrently on ANE for `(layer_index, token_count)`.
     fn handles_async_linear_output_gate(&self, layer_index: usize, token_count: i32) -> bool {
@@ -72,10 +120,9 @@ pub trait AttentionInEngine: std::fmt::Debug {
     /// `lane_mixing_read` (#3688).
     fn async_linear_gate_tile_emission_spec(
         &self,
-        layer_index: usize,
-        token_count: i32,
+        _layer_index: usize,
+        _token_count: i32,
     ) -> Option<AneTileEmissionSpec> {
-        let _ = (layer_index, token_count);
         None
     }
 
@@ -107,7 +154,8 @@ pub trait AttentionInEngine: std::fmt::Debug {
 }
 
 /// Computes `(tile_count, offloaded_tokens, leading_prefix_tensor)` for one
-/// `[1, tokens, channels]` activation given an ANE `tile_token_count`.
+/// `[1, tokens, channels]` activation given an ANE `tile_token_count` (exact
+/// floor tiles).
 pub fn slice_ane_tiled_prefix(
     runtime: &MlxRuntime,
     hidden_states: &MlxArray,
@@ -122,6 +170,25 @@ pub fn slice_ane_tiled_prefix(
     let offloaded_tokens = (tile_count as i32) * tile_width;
     let ane_input = slice_leading_tokens(runtime, hidden_states, offloaded_tokens)?;
     Ok(Some((tile_count, offloaded_tokens, ane_input)))
+}
+
+/// Computes `(ceil_tile_count, valid_token_count, retained_input)` for token-wise
+/// `1x1 conv` ANE projections (`Shared Expert` and Lookahead `Attention-IN`),
+/// zero-padding any partial trailing tile inside the fused Metal transpose
+/// kernels so 100% of tokens run on ANE without GPU tail matmuls or `concat`.
+pub fn slice_or_pad_ane_tiles(
+    hidden_states: &MlxArray,
+    tile_token_count: usize,
+) -> Result<Option<(usize, i32, MlxArray)>, TextExecutionError> {
+    let shape = hidden_states.shape();
+    let tile_width = i32::try_from(tile_token_count).unwrap_or(0);
+    let minimum_tokens = (tile_width / 2).max(32);
+    if shape.len() != 3 || shape[0] != 1 || tile_width <= 0 || shape[1] < minimum_tokens {
+        return Ok(None);
+    }
+    let valid_tokens = shape[1];
+    let tile_count = ((valid_tokens + tile_width - 1) / tile_width) as usize;
+    Ok(Some((tile_count, valid_tokens, hidden_states.retain()?)))
 }
 
 pub(crate) fn slice_leading_tokens(

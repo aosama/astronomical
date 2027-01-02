@@ -1,6 +1,9 @@
 use mlx_bridge::MlxArray;
 
 use crate::qwen3_5_core::astro_decoder_state_cache::{ConvolutionState, GatedDeltaRecurrentState};
+use crate::qwen3_5_core::model::attention::mixer_out_engine::{
+    InFlightAneOverlapJob, PrePreparedAneInputTiles,
+};
 use crate::qwen3_5_core::model::base::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5LinearAttentionWeights;
 use crate::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
@@ -60,7 +63,7 @@ impl Qwen3_5ModelBase {
         boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        self.forward_linear_attention_with_ane_tiles(
+        self.forward_linear_attention_with_ane_overlap(
             hidden_states,
             token_count,
             decoder_layer_index,
@@ -69,12 +72,13 @@ impl Qwen3_5ModelBase {
             recurrent_state,
             boundary_checkpoint_collector,
             None,
+            None,
             performance_attribution,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn forward_linear_attention_with_ane_tiles(
+    pub fn forward_linear_attention_with_ane_overlap(
         &self,
         hidden_states: &MlxArray,
         token_count: i32,
@@ -83,9 +87,8 @@ impl Qwen3_5ModelBase {
         convolution_state: &mut ConvolutionState,
         recurrent_state: &mut GatedDeltaRecurrentState,
         boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
-        pre_prepared_ane_tiles: Option<
-            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
-        >,
+        pre_prepared_ane_tiles: Option<&PrePreparedAneInputTiles>,
+        pre_dispatched_ane_attention_in: Option<InFlightAneOverlapJob>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let front = self.prepare_linear_attention_front_half(
@@ -95,6 +98,7 @@ impl Qwen3_5ModelBase {
                 token_count,
                 decoder_layer_index,
                 pre_prepared_ane_tiles,
+                pre_dispatched_ane_attention_in,
             },
             performance_attribution,
         )?;

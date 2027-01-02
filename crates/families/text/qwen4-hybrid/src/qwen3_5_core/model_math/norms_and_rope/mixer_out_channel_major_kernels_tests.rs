@@ -229,7 +229,52 @@ fn should_match_channel_major_tiles_to_token_major_bit_for_bit_across_dtypes() {
             diff, 0.0,
             "channel_major_tiles_to_token_major must be bit-exact for {result_dtype:?}, got diff={diff}"
         );
+
+        let residual = random_tensor(
+            &runtime,
+            902,
+            &[1, tile_count * tile_width, channels],
+            result_dtype,
+            0.0,
+            1.5,
+        );
+        let expected_with_residual = runtime.add(&residual, &expected).expect("reference add");
+        let actual_with_residual = kernels
+            .try_channel_major_tiles_to_token_major_with_residual(
+                &runtime,
+                &source,
+                None,
+                Some(&residual),
+                result_dtype,
+            )
+            .expect("fused residual transpose kernel")
+            .expect("fused residual kernel active");
+        assert_eq!(
+            max_abs_diff(&runtime, &actual_with_residual, &expected_with_residual),
+            0.0,
+            "fused residual add must match standalone add bit-for-bit for {result_dtype:?}"
+        );
     }
+
+    // Negative test: mismatched residual shape or dtype declines cleanly.
+    let wrong_shape_residual = runtime
+        .zeros(
+            &[1, tile_count * tile_width - 32, channels],
+            MlxDtype::BFloat16,
+        )
+        .expect("wrong shape");
+    assert!(
+        kernels
+            .try_channel_major_tiles_to_token_major_with_residual(
+                &runtime,
+                &source,
+                None,
+                Some(&wrong_shape_residual),
+                MlxDtype::BFloat16,
+            )
+            .expect("ok none")
+            .is_none()
+    );
 }
 
 #[test]
@@ -386,12 +431,86 @@ fn should_match_token_major_to_channel_major_fp16_plain_and_unit_scaled_exactly(
         0.0
     );
 
-    // Negative / boundary cases return None cleanly without error.
-    let unaligned_tokens =
-        random_tensor(&runtime, 910, &[1, 60, 128], MlxDtype::BFloat16, 0.0, 1.0);
+    // Zero-padded partial-tile round-trip (75 valid tokens across 2 x 64-token tiles)
+    // must match unpadded values bit-for-bit on plain FP16 and accurately with unit-scale + residual.
+    let unaligned_75 = random_tensor(
+        &runtime,
+        912,
+        &[1, 75, channels],
+        MlxDtype::BFloat16,
+        0.0,
+        8.0,
+    );
+    let (padded_plain, none_peaks) = kernels
+        .try_token_major_to_channel_major_fp16(&runtime, &unaligned_75, tile_width, false)
+        .expect("padded plain transpose")
+        .expect("padded plain active");
+    assert!(none_peaks.is_none());
+    assert_eq!(padded_plain.shape(), vec![2, channels, tile_width]);
+    let round_trip_plain = kernels
+        .try_channel_major_tiles_to_token_major_for_valid_tokens(
+            &runtime,
+            &padded_plain,
+            None,
+            None,
+            75,
+            MlxDtype::BFloat16,
+        )
+        .expect("valid token transpose")
+        .expect("valid token kernel active");
+    assert_eq!(round_trip_plain.shape(), vec![1, 75, channels]);
+    let expected_75_bf16 = runtime
+        .astype(
+            &runtime
+                .astype(&unaligned_75, MlxDtype::Float16)
+                .expect("fp16"),
+            MlxDtype::BFloat16,
+        )
+        .expect("bf16");
+    assert_eq!(
+        max_abs_diff(&runtime, &round_trip_plain, &expected_75_bf16),
+        0.0
+    );
+
+    let (padded_scaled, padded_peaks) = kernels
+        .try_token_major_to_channel_major_fp16(&runtime, &unaligned_75, tile_width, true)
+        .expect("padded scaled transpose")
+        .expect("padded scaled active");
+    let residual_75 = random_tensor(
+        &runtime,
+        913,
+        &[1, 75, channels],
+        MlxDtype::Float32,
+        0.0,
+        2.0,
+    );
+    let restored_75 = kernels
+        .try_channel_major_tiles_to_token_major_for_valid_tokens(
+            &runtime,
+            &padded_scaled,
+            padded_peaks.as_ref(),
+            Some(&residual_75),
+            75,
+            MlxDtype::Float32,
+        )
+        .expect("restored 75")
+        .expect("restored 75 active");
+    let expected_restored_75 = runtime
+        .add(
+            &residual_75,
+            &runtime
+                .astype(&expected_75_bf16, MlxDtype::Float32)
+                .expect("f32"),
+        )
+        .expect("add");
+    assert!(max_abs_diff(&runtime, &restored_75, &expected_restored_75) <= 0.05);
+
+    // Negative / sub-threshold boundary cases return None cleanly without error.
+    let sub_threshold_tokens =
+        random_tensor(&runtime, 910, &[1, 30, 128], MlxDtype::BFloat16, 0.0, 1.0);
     assert!(
         kernels
-            .try_token_major_to_channel_major_fp16(&runtime, &unaligned_tokens, 64, false)
+            .try_token_major_to_channel_major_fp16(&runtime, &sub_threshold_tokens, 64, false)
             .unwrap()
             .is_none()
     );

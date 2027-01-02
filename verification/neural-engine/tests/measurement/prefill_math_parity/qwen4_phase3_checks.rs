@@ -334,61 +334,26 @@ pub(super) fn verify_zero_decode_overhead(
     let gpu_t1_a1 = measure_steady_forward_ms(model, t1, 16);
     let gpu_w16_a1 = measure_steady_forward_ms(model, w16, 12);
 
-    let _ = attach_mode(model, packages, Phase3Mode::ConcurrentOverlap40L, false);
-    let co_t1 = measure_steady_forward_ms(model, t1, 16);
-    let co_w16 = measure_steady_forward_ms(model, w16, 12);
-    assert_eq!(
-        model
-            .base
-            .optional_accelerators
-            .shared_expert_overlap_engine
-            .as_ref()
-            .unwrap()
-            .telemetry_snapshot()
-            .offloaded_layer_invocations,
-        0
+    let (co_t1, co_w16) = measure_mode_zero_decode_overhead(
+        model,
+        packages,
+        Phase3Mode::ConcurrentOverlap40L,
+        t1,
+        w16,
     );
-    assert_eq!(
-        model
-            .base
-            .optional_accelerators
-            .attention_in_engine
-            .as_ref()
-            .unwrap()
-            .telemetry_snapshot()
-            .offloaded_layer_invocations,
-        0
+    let (pipe_t1, pipe_w16) = measure_mode_zero_decode_overhead(
+        model,
+        packages,
+        Phase3Mode::PipelinedAttentionInOverlap,
+        t1,
+        w16,
     );
-
-    let _ = attach_mode(
+    let (th_t1, th_w16) = measure_mode_zero_decode_overhead(
         model,
         packages,
         Phase3Mode::AttentionInPlusSharedExpert,
-        false,
-    );
-    let th_t1 = measure_steady_forward_ms(model, t1, 16);
-    let th_w16 = measure_steady_forward_ms(model, w16, 12);
-    assert_eq!(
-        model
-            .base
-            .optional_accelerators
-            .attention_in_engine
-            .as_ref()
-            .unwrap()
-            .telemetry_snapshot()
-            .offloaded_layer_invocations,
-        0
-    );
-    assert_eq!(
-        model
-            .base
-            .optional_accelerators
-            .shared_expert_overlap_engine
-            .as_ref()
-            .unwrap()
-            .telemetry_snapshot()
-            .offloaded_layer_invocations,
-        0
+        t1,
+        w16,
     );
     detach_all_ane_prefill_engines(model);
 
@@ -398,13 +363,46 @@ pub(super) fn verify_zero_decode_overhead(
     let gpu_w16 = 0.5 * (gpu_w16_a1 + gpu_w16_a2);
     eprintln!(
         "[qwen4-phase3] STEADY DECODE ZERO-OVERHEAD CHECK (A1/A2, ANE invocations=0):\n  \
-         T=1  decode : GPU={gpu_t1:.2} ms ({gpu_t1_a1:.2}/{gpu_t1_a2:.2}) | ConcurrentOverlap={co_t1:.2} ms ({:.3}x) | ThermalHybrid={th_t1:.2} ms ({:.3}x)\n  \
-         W=16 verify : GPU={gpu_w16:.2} ms ({gpu_w16_a1:.2}/{gpu_w16_a2:.2}) | ConcurrentOverlap={co_w16:.2} ms ({:.3}x) | ThermalHybrid={th_w16:.2} ms ({:.3}x)",
+         T=1  decode : GPU={gpu_t1:.2} ms ({gpu_t1_a1:.2}/{gpu_t1_a2:.2}) | Pipelined={pipe_t1:.2} ms ({:.3}x) | ConcurrentOverlap={co_t1:.2} ms ({:.3}x) | ThermalHybrid={th_t1:.2} ms ({:.3}x)\n  \
+         W=16 verify : GPU={gpu_w16:.2} ms ({gpu_w16_a1:.2}/{gpu_w16_a2:.2}) | Pipelined={pipe_w16:.2} ms ({:.3}x) | ConcurrentOverlap={co_w16:.2} ms ({:.3}x) | ThermalHybrid={th_w16:.2} ms ({:.3}x)",
+        gpu_t1 / pipe_t1,
         gpu_t1 / co_t1,
         gpu_t1 / th_t1,
+        gpu_w16 / pipe_w16,
         gpu_w16 / co_w16,
         gpu_w16 / th_w16,
     );
+}
+
+fn measure_mode_zero_decode_overhead(
+    model: &mut Qwen3_5TextModel,
+    packages: &CompiledPhase3Packages,
+    mode: Phase3Mode,
+    t1: &[u32],
+    w16: &[u32],
+) -> (f64, f64) {
+    let _ = attach_mode(model, packages, mode, false);
+    let t1_ms = measure_steady_forward_ms(model, t1, 16);
+    let w16_ms = measure_steady_forward_ms(model, w16, 12);
+    let se_invocations = model
+        .base
+        .optional_accelerators
+        .shared_expert_overlap_engine
+        .as_ref()
+        .expect("shared_expert attached")
+        .telemetry_snapshot()
+        .offloaded_layer_invocations;
+    let attn_invocations = model
+        .base
+        .optional_accelerators
+        .attention_in_engine
+        .as_ref()
+        .expect("attention_in attached")
+        .telemetry_snapshot()
+        .offloaded_layer_invocations;
+    assert_eq!(se_invocations, 0);
+    assert_eq!(attn_invocations, 0);
+    (t1_ms, w16_ms)
 }
 
 fn measure_steady_forward_ms(model: &Qwen3_5TextModel, tokens: &[u32], steps: usize) -> f64 {
@@ -455,9 +453,10 @@ pub(super) fn benchmark_all_modes_aba(
     model: &mut Qwen3_5TextModel,
     packages: &CompiledPhase3Packages,
     bench_tokens: &[u32],
+    multi_span_tokens: &[u32],
 ) {
     eprintln!(
-        "\n=== PHASE 3 (#3662/#3687) A-B-A 4,096-TOKEN DUAL-ENGINE PREFILL BENCHMARK ===\n\
+        "\n=== PHASE 3 (#3662/#3687) SYMMETRIC LAYER-MAJOR A-B-A 4,096-TOKEN PREFILL BENCHMARK ===\n\
          Blobs: SE={:.3} GB | Z30={:.3} GB | Z40={:.3} GB | AttnIN={:.3} GB | MixOUT={:.3} GB",
         packages.shared_expert_blob_bytes as f64 / BYTES_PER_GIB,
         packages.in_proj_z_blob_bytes as f64 / BYTES_PER_GIB,
@@ -465,35 +464,53 @@ pub(super) fn benchmark_all_modes_aba(
         packages.attn_in_blob_bytes as f64 / BYTES_PER_GIB,
         packages.mixer_out_blob_bytes as f64 / BYTES_PER_GIB,
     );
-    let _ = run_full_40_layer_forward_with_sync(model, bench_tokens, 1, true);
-    let (_, _, _, gpu_a1_ms) = run_full_40_layer_forward_with_sync(model, bench_tokens, 1, true);
+    // Run every arm (GPU-only and ANE modes alike) through the exact same
+    // production `prefill_prompt_layer_major` loop so submission cadence is
+    // 100% symmetric (eliminating the earlier sync_per_layer=true vs false skew).
+    let span_tokens = bench_tokens.len();
+    let _ = time_layer_major_prefill_ms(model, bench_tokens, span_tokens);
+    let gpu_a1_ms = time_layer_major_prefill_ms(model, bench_tokens, span_tokens);
     let mut rows = Vec::new();
     for mode in Phase3Mode::ALL {
         let _ = attach_mode(model, packages, mode, false);
-        let _ = run_full_40_layer_forward_with_sync(model, &bench_tokens[..TILE_TOKENS], 1, false);
+        let _ = time_layer_major_prefill_ms(model, &bench_tokens[..TILE_TOKENS], TILE_TOKENS);
         let before = read_combined_ane_counters(model);
-        let (_, _, _, wall_ms) = run_full_40_layer_forward_with_sync(model, bench_tokens, 1, false);
+        let wall_ms = time_layer_major_prefill_ms(model, bench_tokens, span_tokens);
         let after = read_combined_ane_counters(model);
-        detach_all_ane_prefill_engines(model);
         rows.push((
-            mode,
+            mode.label(),
             wall_ms,
             (after.predict_us - before.predict_us) as f64 / 1_000.0,
             (after.join_us - before.join_us) as f64 / 1_000.0,
             (after.wait_us - before.wait_us) as f64 / 1_000.0,
         ));
+        if matches!(mode, Phase3Mode::PipelinedAttentionInOverlap) && span_tokens >= 2 * TILE_TOKENS
+        {
+            let two_span_width = span_tokens / 2;
+            let before_2s = read_combined_ane_counters(model);
+            let wall_2s = time_layer_major_prefill_ms(model, bench_tokens, two_span_width);
+            let after_2s = read_combined_ane_counters(model);
+            rows.push((
+                "PipelinedOverlap 2-span Lookahead (2x2K)",
+                wall_2s,
+                (after_2s.predict_us - before_2s.predict_us) as f64 / 1_000.0,
+                (after_2s.join_us - before_2s.join_us) as f64 / 1_000.0,
+                (after_2s.wait_us - before_2s.wait_us) as f64 / 1_000.0,
+            ));
+        }
+        detach_all_ane_prefill_engines(model);
     }
-    let (_, _, _, gpu_a2_ms) = run_full_40_layer_forward_with_sync(model, bench_tokens, 1, true);
+    let gpu_a2_ms = time_layer_major_prefill_ms(model, bench_tokens, span_tokens);
     let gpu_mean = 0.5 * (gpu_a1_ms + gpu_a2_ms);
     let gpu_tps = bench_tokens.len() as f64 / (gpu_mean / 1_000.0);
     eprintln!(
-        "  GPU-only A1/A2 (PromptLayer sync): {gpu_a1_ms:.1} / {gpu_a2_ms:.1} ms (mean {gpu_mean:.1} ms | {gpu_tps:.1} tok/s)"
+        "  GPU-only A1/A2 (symmetric layer-major): {gpu_a1_ms:.1} / {gpu_a2_ms:.1} ms (mean {gpu_mean:.1} ms | {gpu_tps:.1} tok/s)"
     );
-    for (mode, wall_ms, predict_ms, join_ms, wait_ms) in rows {
+    for (label, wall_ms, predict_ms, join_ms, wait_ms) in rows {
         let tps = bench_tokens.len() as f64 / (wall_ms / 1_000.0);
         eprintln!(
-            "  {:<40}: {:6.1} ms ({:6.1} tok/s | {:.3}x GPU) | ane_predict={:5.1}ms | cb1/eval_wait={:5.1}ms | join_wait={:4.1}ms",
-            mode.label(),
+            "  {:<42}: {:6.1} ms ({:6.1} tok/s | {:.3}x GPU) | ane_predict={:5.1}ms | cb1/eval_wait={:5.1}ms | join_wait={:4.1}ms",
+            label,
             wall_ms,
             tps,
             gpu_mean / wall_ms,
@@ -502,7 +519,76 @@ pub(super) fn benchmark_all_modes_aba(
             join_ms,
         );
     }
+    benchmark_multi_span_4k_aba(model, packages, multi_span_tokens, bench_tokens.len());
     eprintln!("========================================================================\n");
+}
+
+fn benchmark_multi_span_4k_aba(
+    model: &mut Qwen3_5TextModel,
+    packages: &CompiledPhase3Packages,
+    multi_span_tokens: &[u32],
+    span_tokens: usize,
+) {
+    let _ = time_layer_major_prefill_ms(model, multi_span_tokens, span_tokens);
+    let gpu_a1 = time_layer_major_prefill_ms(model, multi_span_tokens, span_tokens);
+    let mut multi_rows = Vec::new();
+    for mode in [
+        Phase3Mode::SharedExpertOnly,
+        Phase3Mode::ConcurrentOverlap40L,
+        Phase3Mode::PipelinedAttentionInOverlap,
+    ] {
+        let _ = attach_mode(model, packages, mode, false);
+        let _ = time_layer_major_prefill_ms(model, &multi_span_tokens[..TILE_TOKENS], TILE_TOKENS);
+        let before = read_combined_ane_counters(model);
+        let wall_ms = time_layer_major_prefill_ms(model, multi_span_tokens, span_tokens);
+        let after = read_combined_ane_counters(model);
+        multi_rows.push((
+            mode.label(),
+            wall_ms,
+            (after.predict_us - before.predict_us) as f64 / 1_000.0,
+            (after.join_us - before.join_us) as f64 / 1_000.0,
+            (after.wait_us - before.wait_us) as f64 / 1_000.0,
+        ));
+        detach_all_ane_prefill_engines(model);
+    }
+    let gpu_a2 = time_layer_major_prefill_ms(model, multi_span_tokens, span_tokens);
+    let gpu_mean = 0.5 * (gpu_a1 + gpu_a2);
+    let gpu_tps = multi_span_tokens.len() as f64 / (gpu_mean / 1_000.0);
+    eprintln!(
+        "\n  --- Multi-Span 2x4,096 ({} tok) Steady-State Lookahead A-B-A ---\n  \
+         GPU-only A1/A2 (2x4K layer-major): {gpu_a1:.1} / {gpu_a2:.1} ms (mean {gpu_mean:.1} ms | {gpu_tps:.1} tok/s)",
+        multi_span_tokens.len(),
+    );
+    for (label, wall_ms, predict_ms, join_ms, wait_ms) in multi_rows {
+        let tps = multi_span_tokens.len() as f64 / (wall_ms / 1_000.0);
+        eprintln!(
+            "  {:<42}: {:6.1} ms ({:6.1} tok/s | {:.3}x GPU) | ane_predict={:5.1}ms | cb1/eval_wait={:5.1}ms | join_wait={:4.1}ms",
+            label,
+            wall_ms,
+            tps,
+            gpu_mean / wall_ms,
+            predict_ms,
+            wait_ms,
+            join_ms,
+        );
+    }
+}
+
+fn time_layer_major_prefill_ms(
+    model: &Qwen3_5TextModel,
+    tokens: &[u32],
+    span_token_count: usize,
+) -> f64 {
+    let mut state = prepare_fresh_qwen4_state(model, tokens);
+    let started = std::time::Instant::now();
+    let logits = model
+        .prefill_prompt_layer_major(tokens, 0, span_token_count, &mut state)
+        .expect("symmetric layer-major prefill");
+    model
+        .runtime()
+        .evaluate_arrays(&[&logits])
+        .expect("evaluate final logits");
+    started.elapsed().as_secs_f64() * 1_000.0
 }
 
 pub(super) fn build_all_phase3_mlpackages(

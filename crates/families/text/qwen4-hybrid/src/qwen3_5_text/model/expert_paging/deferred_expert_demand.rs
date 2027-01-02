@@ -89,6 +89,20 @@ impl Qwen3_5Model {
             .deferred_expert_demand
             .borrow_mut()
             .take_pending_layer_routes();
+        self.record_pending_layer_routes(pending_layer_routes, performance_attribution);
+    }
+
+    /// Records a previously drained batch of already-evaluated layer routes
+    /// into `astro_expert_cache` demand counts without waiting on newer routes
+    /// queued for a subsequent layer.
+    pub(in crate::qwen3_5_text::model) fn record_pending_layer_routes(
+        &self,
+        pending_layer_routes: Vec<PendingLayerRoute>,
+        performance_attribution: &mut PerformanceAttribution,
+    ) {
+        if pending_layer_routes.is_empty() {
+            return;
+        }
         let Some(astro_expert_cache) = self.astro_expert_cache.as_ref() else {
             return;
         };

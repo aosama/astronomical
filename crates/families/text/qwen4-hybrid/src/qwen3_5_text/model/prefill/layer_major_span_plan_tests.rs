@@ -310,3 +310,65 @@ fn should_clamp_spans_at_ready_token_frontier_without_premature_partial_tail_sto
         None
     );
 }
+
+#[test]
+fn should_split_single_large_span_for_ane_lookahead_and_leave_multi_span_plans_unchanged() {
+    // Positive: single 4,096-token and 4,001-token spans split into two 512-aligned sub-spans.
+    let single_4k = layer_major_span_plan(0, 4_096, 4_096, None)
+        .expect("single 4k")
+        .split_single_span_for_ane_lookahead(0, 512, None);
+    assert_eq!(single_4k.group_end_token, 4_096);
+    assert_eq!(
+        single_4k.spans,
+        vec![
+            span(0, 2_048, vec![], false),
+            span(2_048, 4_096, vec![], false)
+        ]
+    );
+
+    let single_4001 = layer_major_span_plan(0, 4_001, 4_096, None)
+        .expect("single 4001")
+        .split_single_span_for_ane_lookahead(0, 512, None);
+    assert_eq!(single_4001.group_end_token, 4_001);
+    assert_eq!(
+        single_4001.spans,
+        vec![
+            span(0, 2_048, vec![], false),
+            span(2_048, 4_001, vec![], false)
+        ]
+    );
+
+    // Positive with astro_ssd_prompt_cache block boundaries (block = 2,048).
+    let with_cache = layer_major_span_plan(0, 4_096, 4_096, Some(2_048))
+        .expect("single 4k cached")
+        .split_single_span_for_ane_lookahead(0, 512, Some(2_048));
+    assert_eq!(
+        with_cache.spans,
+        vec![
+            span(0, 2_048, vec![], true),
+            span(2_048, 4_096, vec![], false)
+        ]
+    );
+
+    // Boundary / Negative: multi-span plan (>= 8K), short span (< 2 * tile), and tile=0 stay untouched.
+    let multi_span = layer_major_span_plan(0, 8_192, 4_096, None).expect("multi span");
+    assert_eq!(
+        multi_span
+            .clone()
+            .split_single_span_for_ane_lookahead(0, 512, None),
+        multi_span
+    );
+    let short_span = layer_major_span_plan(0, 1_000, 4_096, None).expect("short span");
+    assert_eq!(
+        short_span
+            .clone()
+            .split_single_span_for_ane_lookahead(0, 512, None),
+        short_span
+    );
+    assert_eq!(
+        short_span
+            .clone()
+            .split_single_span_for_ane_lookahead(0, 0, None),
+        short_span
+    );
+}

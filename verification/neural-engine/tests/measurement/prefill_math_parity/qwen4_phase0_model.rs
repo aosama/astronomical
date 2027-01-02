@@ -103,20 +103,33 @@ pub(super) fn load_qwen4_audit_model() -> LoadedQwen4AuditModel {
         &mut attribution,
     )
     .expect("load Qwen4 checkpoint");
-    configure_qwen4_audit_residency(&mut model);
+    configure_qwen4_audit_residency(&mut model, active_limit_bytes);
     LoadedQwen4AuditModel { model, tokenizer }
 }
 
-fn configure_qwen4_audit_residency(model: &mut Qwen3_5TextModel) {
-    model
-        .materialize_target_weights_with(
-            qwen4_hybrid::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
-        )
-        .expect("materialize target weights");
-    model.open_memory_governor();
-    let _ = model.bound_mlx_buffer_cache_to_measured_working_buffers();
-    if model.expert_pager.is_some() {
-        model.set_in_graph_table_serving(true);
+fn configure_qwen4_audit_residency(model: &mut Qwen3_5TextModel, active_limit_bytes: u64) {
+    let fits_whole_in_memory = model
+        .expert_pager
+        .as_ref()
+        .and_then(|pager| pager.complete_expert_payload_byte_count().ok())
+        .is_some_and(|expert_bytes| {
+            expert_bytes.saturating_add(4 * BYTES_PER_GIB) <= active_limit_bytes
+        });
+    if !(fits_whole_in_memory
+        && model
+            .hold_every_layer_in_memory()
+            .expect("seat resident Qwen4 layers in astro_expert_cache"))
+    {
+        model
+            .materialize_target_weights_with(
+                qwen4_hybrid::qwen3_5_core::model_math::weights::DecoderLayerResidency::BoundWeights,
+            )
+            .expect("materialize target weights");
+        model.open_memory_governor();
+        let _ = model.bound_mlx_buffer_cache_to_measured_working_buffers();
+        if model.expert_pager.is_some() {
+            model.set_in_graph_table_serving(true);
+        }
     }
     // Keep `fuse_shared_input_projections()` off so every individual dense
     // projection (`in_proj_qkv`, `in_proj_z`, `q/k/v_proj`, `index_qk_proj`)
@@ -125,7 +138,9 @@ fn configure_qwen4_audit_residency(model: &mut Qwen3_5TextModel) {
     model.base.enable_fused_moe_decode();
 }
 
-/// Encodes the repository coding fixture and returns its first `token_count` IDs.
+/// Encodes the repository coding fixture and returns `token_count` IDs
+/// (repeating the fixture deterministically when `token_count` exceeds one
+/// pass of the fixture).
 pub(super) fn encode_coding_fixture_tokens(
     tokenizer: &Qwen3_5Tokenizer,
     token_count: usize,
@@ -133,12 +148,8 @@ pub(super) fn encode_coding_fixture_tokens(
     let encoded = tokenizer
         .encode_prompt(CODING_FIXTURE_TEXT)
         .expect("encode synthetic coding fixture");
-    assert!(
-        encoded.len() >= token_count,
-        "coding fixture produced {} tokens, need {token_count}",
-        encoded.len()
-    );
-    encoded.into_iter().take(token_count).collect()
+    assert!(!encoded.is_empty(), "coding fixture produced no tokens");
+    encoded.into_iter().cycle().take(token_count).collect()
 }
 
 /// Initializes an empty `RequestDecoderStateStack` with Qwen4 family state and

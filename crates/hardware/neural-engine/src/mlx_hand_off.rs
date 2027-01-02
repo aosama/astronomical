@@ -392,56 +392,87 @@ pub fn channel_major_tiles_fp16(
     context.concatenate_axis(&[&first_half, &second_half], 1)
 }
 
-/// Validates that `prepared_tiles` is evaluated row-contiguous fp16 with shape
-/// `[tile_count, channels, tile_width]` (or `[channels, tile_width]` when
-/// `tile_count == 1`) and returns its contiguous `u16` view.
+/// Validates that `prepared_tiles` is evaluated row-contiguous fp16 holding at
+/// least `tile_count` leading `[channels, tile_width]` tiles (`[available_tiles,
+/// channels, tile_width]` with `available_tiles >= tile_count`, or
+/// `[channels, tile_width]` when `tile_count == 1`) and returns its leading
+/// `tile_count * channels * tile_width` contiguous `u16` prefix.
+///
+/// Allowing `available_tiles > tile_count` lets fused hyper-connection ANE tile
+/// emission (`lane_mixing_read_ane_tiles`) produce all span tiles in one pass
+/// while Roofline Token-Split hands only the leading `tile_count` tiles to ANE
+/// without an extra GPU slice-copy launch.
 pub fn evaluated_fp16_tile_slice(
     prepared_tiles: &MlxArray,
     tile_count: usize,
     channels: usize,
     tile_width: usize,
 ) -> Result<&[u16], MlxHandOffError> {
-    if !is_row_contiguous_fp16_tiles(prepared_tiles, tile_count, channels, tile_width) {
+    let Some(prefix_element_count) =
+        validated_fp16_tile_prefix_elements(prepared_tiles, tile_count, channels, tile_width)
+    else {
         return Err(MlxHandOffError::PreparedActivationsNotContiguous);
-    }
-    // SAFETY: `is_row_contiguous_fp16_tiles` verified contiguous fp16 storage
-    // matching `tile_count * channels * tile_width`, and caller evaluated the array.
-    Ok(unsafe {
-        std::slice::from_raw_parts(
-            float16_storage(prepared_tiles),
-            prepared_tiles.element_count(),
-        )
-    })
+    };
+    // SAFETY: `validated_fp16_tile_prefix_elements` verified contiguous fp16
+    // storage of at least `prefix_element_count` elements, and the caller
+    // evaluated `prepared_tiles`.
+    Ok(
+        unsafe {
+            std::slice::from_raw_parts(float16_storage(prepared_tiles), prefix_element_count)
+        },
+    )
 }
 
-fn is_row_contiguous_fp16_tiles(
+fn validated_fp16_tile_prefix_elements(
     prepared: &MlxArray,
-    tile_count: usize,
+    requested_tile_count: usize,
     channels: usize,
     tile_width: usize,
-) -> bool {
+) -> Option<usize> {
     if prepared.dtype() != MlxDtype::Float16 {
-        return false;
+        return None;
     }
+    let elements_per_tile = channels.checked_mul(tile_width)?;
+    let requested_elements = requested_tile_count.checked_mul(elements_per_tile)?;
+    if requested_elements == 0 || requested_elements > prepared.element_count() {
+        return None;
+    }
+    let expected_channels = i32::try_from(channels).ok()?;
+    let expected_width = i32::try_from(tile_width).ok()?;
     let shape = prepared.shape();
     let strides = prepared.strides();
-    if shape.len() == 3 {
-        let expected_shape = [tile_count as i32, channels as i32, tile_width as i32];
-        let tile_stride = i64::from(expected_shape[1]) * i64::from(expected_shape[2]);
-        shape == expected_shape
-            && strides.len() == 3
-            && strides[2] == 1
-            && strides[1] == i64::from(expected_shape[2])
-            && strides[0] == tile_stride
-    } else if shape.len() == 2 && tile_count == 1 {
-        let expected_shape = [channels as i32, tile_width as i32];
-        shape == expected_shape
-            && strides.len() == 2
-            && strides[1] == 1
-            && strides[0] == i64::from(expected_shape[1])
-    } else {
-        false
-    }
+    let is_valid_layout = match shape.len() {
+        3 => is_contiguous_3d_tile_prefix(
+            &shape,
+            &strides,
+            requested_tile_count,
+            expected_channels,
+            expected_width,
+        ),
+        2 => {
+            requested_tile_count == 1
+                && shape == [expected_channels, expected_width]
+                && strides == [i64::from(expected_width), 1]
+        }
+        _ => false,
+    };
+    is_valid_layout.then_some(requested_elements)
+}
+
+fn is_contiguous_3d_tile_prefix(
+    shape: &[i32],
+    strides: &[i64],
+    requested_tile_count: usize,
+    expected_channels: i32,
+    expected_width: i32,
+) -> bool {
+    let Ok(available_tiles) = usize::try_from(shape[0]) else {
+        return false;
+    };
+    let tile_stride = i64::from(expected_channels) * i64::from(expected_width);
+    available_tiles >= requested_tile_count
+        && shape[1..] == [expected_channels, expected_width]
+        && strides == [tile_stride, i64::from(expected_width), 1]
 }
 
 /// Uploads `[tile_count, channels, tile_width]` host fp16 tiles into ONE owned

@@ -66,6 +66,41 @@ impl LayerMajorSpanPlan {
         self.limited_to_span_count(prefill_cursor, 1)
     }
 
+    /// Cuts a single `>= 2 * tile_token_count` span into two `tile_token_count`-
+    /// aligned sub-spans when pipelined Apple Neural Engine `Attention-IN`
+    /// lookahead is active, unlocking Cross-Span + Cross-Layer `100%` ANE
+    /// lookahead on single-chunk (`~2K–4K`) prompts while leaving multi-span
+    /// (`>= 8K`, `50K`) plans untouched at full `4,096`-token spans.
+    #[must_use]
+    pub fn split_single_span_for_ane_lookahead(
+        self,
+        prefill_cursor: usize,
+        tile_token_count: usize,
+        capture_block_token_count: Option<usize>,
+    ) -> Self {
+        if self.spans.len() != 1 || tile_token_count == 0 {
+            return self;
+        }
+        let span = &self.spans[0];
+        let total_tokens = span.end_token.saturating_sub(span.start_token);
+        if total_tokens < tile_token_count.saturating_mul(2) {
+            return self;
+        }
+        let first_span_tokens = ((total_tokens / 2).saturating_add(tile_token_count / 2)
+            / tile_token_count)
+            .saturating_mul(tile_token_count)
+            .clamp(tile_token_count, total_tokens - tile_token_count);
+        let first_end_abs = prefill_cursor.saturating_add(first_span_tokens);
+        let final_end_abs = prefill_cursor.saturating_add(total_tokens);
+        let normalized_block =
+            capture_block_token_count.filter(|block_token_count| *block_token_count > 0);
+        spans_with_boundaries(
+            prefill_cursor,
+            &[first_end_abs, final_end_abs],
+            normalized_block,
+        )
+    }
+
     /// Worst-case MLX workspace bytes this group holds simultaneously across
     /// decoder layers: every span's hidden states plus every buffered
     /// `astro_ssd_prompt_cache` boundary checkpoint.

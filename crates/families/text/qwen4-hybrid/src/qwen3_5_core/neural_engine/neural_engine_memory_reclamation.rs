@@ -199,7 +199,7 @@ pub(crate) fn active_ane_prefill_wired_bytes_for(acc: &Qwen3_5OptionalAccelerato
             let attn_surface = if acc
                 .ane_prefill_sidecar
                 .as_ref()
-                .is_some_and(|sidecar| sidecar.manifest.attn_in.is_some() && !se_loaded)
+                .is_some_and(|sidecar| sidecar.manifest.attn_in.is_some())
             {
                 ATTN_IN_SURFACE_BYTES
             } else {
@@ -220,11 +220,14 @@ pub(crate) fn active_ane_prefill_wired_bytes_for(acc: &Qwen3_5OptionalAccelerato
 pub(crate) fn sidecar_planned_program_bytes(sidecar: &ValidatedQwenAnePrefillSidecar) -> u64 {
     let manifest = &sidecar.manifest;
     let surface_bytes = if manifest.shared_expert.is_some() {
-        SHARED_EXPERT_SURFACE_BYTES
-            + manifest
-                .attn_gate
-                .as_ref()
-                .map_or(0, |_| ATTN_GATE_SURFACE_BYTES)
+        let companion_surface = if manifest.attn_in.is_some() {
+            ATTN_IN_SURFACE_BYTES
+        } else if manifest.attn_gate.is_some() {
+            ATTN_GATE_SURFACE_BYTES
+        } else {
+            0
+        };
+        SHARED_EXPERT_SURFACE_BYTES + companion_surface
     } else if manifest.attn_in.is_some() {
         ATTN_IN_SURFACE_BYTES
     } else if manifest.mixer_out.is_some() {

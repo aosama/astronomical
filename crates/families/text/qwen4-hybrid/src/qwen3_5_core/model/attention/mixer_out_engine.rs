@@ -32,8 +32,27 @@ pub struct AnePrefillEngineTelemetry {
 /// Live session telemetry for `Mixer OUT` offload on the Apple Neural Engine.
 pub type MixerOutOffloadTelemetry = AnePrefillEngineTelemetry;
 
+/// Already-dispatched background ANE job (from Cross-Span Lookahead or a
+/// unified pre-MoE single-barrier dispatch) ready to join into the GPU graph.
+pub struct InFlightAneOverlapJob {
+    pub pending: Box<dyn PendingAneOverlapOutput>,
+    pub offloaded_tokens: i32,
+    pub token_count: i32,
+    pub is_fail_closed: bool,
+}
+
+impl std::fmt::Debug for InFlightAneOverlapJob {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "InFlightAneOverlapJob(offloaded={}, total={}, fail_closed={})",
+            self.offloaded_tokens, self.token_count, self.is_fail_closed
+        )
+    }
+}
+
 /// In-flight background ANE overlap job joined back into the GPU graph
-/// (`Shared Expert` or GDN `in_proj_z`, issue #3662).
+/// (`Shared Expert`, `Attention-IN`, or GDN `in_proj_z`, issue #3662).
 pub trait PendingAneOverlapOutput {
     /// Blocks until ANE finishes and returns lazy token-major
     /// `[1, tile_count * tile_token_count, output_channels]` in `result_dtype`.
@@ -42,11 +61,39 @@ pub trait PendingAneOverlapOutput {
         runtime: &MlxRuntime,
         result_dtype: MlxDtype,
     ) -> Result<MlxArray, String>;
+
+    /// Blocks until ANE finishes and returns `residual + ane_output` in
+    /// `result_dtype`, fusing the addition into the channel-major -> token-major
+    /// Metal transpose kernel whenever geometry matches.
+    fn join_output_adding_residual(
+        self: Box<Self>,
+        runtime: &MlxRuntime,
+        residual: &MlxArray,
+        result_dtype: MlxDtype,
+    ) -> Result<MlxArray, String> {
+        let ane_output = self.join_output(runtime, result_dtype)?;
+        runtime
+            .add(residual, &ane_output)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Prepared channel-major fp16 tiles (and optional `PreScaledW8A8` peaks)
-/// already flushed to Metal in `CB1` before launching concurrent GPU `CB2`.
+/// ready for Metal evaluation and asynchronous background ANE dispatch.
 pub trait PreparedAneOverlapTiles {
+    /// Appends the prepared GPU arrays (`channel_major_fp16` and optional
+    /// `token_peaks`) to `arrays` so callers co-scheduling multiple ANE jobs
+    /// can evaluate all of them in a single Metal `evaluate_arrays` barrier.
+    fn append_evaluation_arrays<'a>(&'a self, arrays: &mut Vec<&'a MlxArray>);
+
+    /// Dispatches already-evaluated tiles onto the background ANE worker thread
+    /// without issuing another `evaluate_arrays` barrier, attributing
+    /// `cb1_wait_microseconds` to telemetry.
+    fn dispatch_evaluated_tiles(
+        self: Box<Self>,
+        cb1_wait_microseconds: u64,
+    ) -> Result<Box<dyn PendingAneOverlapOutput>, String>;
+
     /// Waits only on `CB1` and dispatches tiles onto the background ANE worker
     /// thread while concurrent GPU work (`CB2`) runs.
     fn dispatch_after_gpu_enqueue(

@@ -33,10 +33,15 @@ impl Default for PrefillSliceSelection {
 
 impl PrefillSliceSelection {
     pub(crate) const fn dual_engine() -> Self {
+        // `attn_in.mlpackage` (40L heterogeneous `[qkv;b;a;z]` + `[q;k;v]`)
+        // paired with `shared_expert.mlpackage` (40L FP16) fills the 80-slot
+        // Dual-Engine Pipelined Overlap budget while already containing all 40
+        // output gates (`in_proj_z` / `q_gate`), saving ~340 MB vs bundling a
+        // separate `in_proj_z.mlpackage`.
         Self {
             mixer_out: false,
             shared_expert: true,
-            attn_gate: true,
+            attn_gate: false,
             attn_in: true,
         }
     }

@@ -54,6 +54,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             full_weights,
             Some(indexer),
             None,
+            None,
         )?;
         let inputs = self.rotated_attention_inputs_with_optional_combined(
             block_input,

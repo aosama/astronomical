@@ -62,6 +62,8 @@ use memory::memory_governance_helpers;
 use memory::model_memory_shape;
 pub use prefill::held_prompt_expert_layer;
 #[cfg(feature = "direct-mlx")]
+use prefill::layer_major_ane_lookahead;
+#[cfg(feature = "direct-mlx")]
 pub use prefill::layer_major_prefill;
 #[cfg(feature = "direct-mlx")]
 use prefill::layer_major_prefill_run;

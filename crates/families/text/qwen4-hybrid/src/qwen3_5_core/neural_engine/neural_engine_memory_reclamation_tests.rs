@@ -209,3 +209,56 @@ fn should_account_sidecar_plus_ping_pong_surfaces_and_run_tier1_and_tier2_reclam
         sidecar_bytes + 20 * MIB
     );
 }
+
+#[test]
+fn should_account_full_attention_in_surfaces_when_paired_with_shared_expert() {
+    let se_counters = StubAneSliceCounters::new(40);
+    let attn_in_counters = StubAneSliceCounters::new(40);
+    let sidecar_bytes = 1_800 * MIB;
+    let manifest: QwenAnePrefillManifest = serde_json::from_value(serde_json::json!({
+        "format_version": 1,
+        "source_revision": "rev-v15",
+        "layer_count": 40,
+        "shared_expert": {
+            "package_file": "shared_expert.mlpackage",
+            "hidden_channels": 2048,
+            "intermediate_channels": 512,
+            "tile_token_count": 512,
+            "weight_encoding": "fp16",
+            "contraction_part_width": 2048,
+            "minimum_apple_silicon_generation": 1
+        },
+        "attn_in": {
+            "package_file": "attn_in.mlpackage",
+            "input_channels": 2048,
+            "layer_output_channels": vec![12_352; 40],
+            "tile_token_count": 512,
+            "weight_encoding": "pre_scaled_w8_a8",
+            "contraction_part_width": 2048,
+            "minimum_apple_silicon_generation": 2
+        },
+        "content_sha256": "manifest-v15-sha"
+    }))
+    .expect("v1.5 sidecar manifest JSON must parse");
+    let sidecar = ValidatedQwenAnePrefillSidecar {
+        manifest,
+        manifest_sha256: "v15-sha".to_owned(),
+        sidecar_payload_bytes: sidecar_bytes,
+        model_directory: std::path::PathBuf::from("/nonexistent-v15-model"),
+    };
+    let acc = Qwen3_5OptionalAccelerators {
+        ane_prefill_sidecar: Some(sidecar),
+        shared_expert_overlap_engine: Some(Box::new(StubAneSlice(se_counters))),
+        attention_in_engine: Some(Box::new(StubAneSlice(attn_in_counters))),
+        ..Qwen3_5OptionalAccelerators::default()
+    };
+    // 8 MiB Shared Expert + 52 MiB Attention-IN = 60 MiB ping-pong surfaces.
+    assert_eq!(
+        sidecar_planned_program_bytes(acc.ane_prefill_sidecar.as_ref().expect("sidecar")),
+        sidecar_bytes + 60 * MIB
+    );
+    assert_eq!(
+        active_ane_prefill_wired_bytes_for(&acc),
+        sidecar_bytes + 60 * MIB
+    );
+}

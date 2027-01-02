@@ -210,19 +210,21 @@ impl LaneMixingKernels {
         let Ok(tile_width) = i32::try_from(ane_spec.tile_token_count) else {
             return Ok(None);
         };
+        let minimum_rows = (tile_width / 2).max(32);
         if normalized.shape() != raw_weights.shape()
             || lane_count * hidden_width != lanes_width
             || hidden_width <= 0
             || hidden_width % 32 != 0
             || tile_width <= 0
             || tile_width % 32 != 0
-            || row_count < tile_width
+            || row_count < minimum_rows
         {
             return Ok(None);
         }
-        let tile_count = (row_count / tile_width) as usize;
-        let tile_count_i32 = tile_count as i32;
-        let token_blocks = (row_count + 31) / 32;
+        let tile_count_i32 = (row_count + tile_width - 1) / tile_width;
+        let tile_count = tile_count_i32 as usize;
+        let padded_tokens = tile_count_i32 * tile_width;
+        let token_blocks = padded_tokens / 32;
         let (grid, peaks_shape, compute_unit_scale_int) = if ane_spec.compute_unit_scale {
             (
                 [WIDE_THREADS_A_GROUP, token_blocks, 1],

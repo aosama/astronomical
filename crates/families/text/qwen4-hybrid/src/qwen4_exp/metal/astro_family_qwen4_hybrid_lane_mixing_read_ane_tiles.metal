@@ -50,8 +50,6 @@
     const uint token_block = threadgroup_position_in_grid.y;
 
     const uint total_rows = (uint)raw_weights_shape[1];
-    const uint tile_count = total_rows / uint(TILE_WIDTH);
-    const uint offloaded_tokens = tile_count * uint(TILE_WIDTH);
 
     constexpr uint BLOCKS_PER_TILE = uint(TILE_WIDTH) / 32u;
     const uint tile_index = token_block / BLOCKS_PER_TILE;
@@ -82,13 +80,10 @@
                 }
                 const T out_val = lane_sum * inverse_lanes;
                 block_input[(size_t)global_token * (size_t)uint(H) + (size_t)channel] = out_val;
-                if (global_token_base < offloaded_tokens) {
-                    transpose_tile[token_in_block][lane] = float16_t(out_val);
-                }
+                transpose_tile[token_in_block][lane] = float16_t(out_val);
+            } else {
+                transpose_tile[token_in_block][lane] = float16_t(0.0f);
             }
-        }
-        if (global_token_base >= offloaded_tokens) {
-            return;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -104,7 +99,8 @@
     }
 
     // Pass 1 (COMPUTE_UNIT_SCALE != 0): compute bit-exact `block_input` and
-    // per-token FP16 peak in one coalesced pass per token row.
+    // per-token FP16 peak in one coalesced pass per token row, zero-padding any
+    // partial tail tile so 1x1 conv ANE projections cover 100% of tokens.
     threadgroup float inverse_peaks[32];
     for (uint step = 0u; step < 4u; ++step) {
         const uint token_in_block = step * 8u + simd_group;
@@ -131,31 +127,30 @@
                 local_peak = max(local_peak, abs(float(float16_t(out_val))));
             }
         }
-        if (global_token_base < offloaded_tokens) {
-            const float token_peak = max(simd_max(local_peak), 1.0f / 1024.0f);
-            if (lane == 0u) {
-                token_peaks[(size_t)global_token] = token_peak;
-                inverse_peaks[token_in_block] = 1.0f / token_peak;
-            }
+        const float token_peak = max(simd_max(local_peak), 1.0f / 1024.0f);
+        if (lane == 0u) {
+            token_peaks[(size_t)global_token] = token_peak;
+            inverse_peaks[token_in_block] = 1.0f / token_peak;
         }
-    }
-    if (global_token_base >= offloaded_tokens) {
-        return;
     }
     threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
     // Pass 2: stream L2-hot `block_input` in 32-channel blocks, rescale into
-    // `[-1, 1]` FP16, transpose through `transpose_tile[32][33]`, and emit
-    // 100% coalesced 64-byte channel-major rows.
+    // `[-1, 1]` FP16 (zeroing padded tail slots), transpose through
+    // `transpose_tile[32][33]`, and emit 100% coalesced 64-byte channel-major rows.
     for (uint channel_base = 0u; channel_base < uint(H); channel_base += 32u) {
         for (uint step = 0u; step < 4u; ++step) {
             const uint token_in_block = step * 8u + simd_group;
-            const size_t input_offset =
-                (size_t)(global_token_base + token_in_block) * (size_t)uint(H)
-                + (size_t)(channel_base + lane);
-            const float value_f32 = float(float16_t(block_input[input_offset]));
-            transpose_tile[token_in_block][lane] =
-                float16_t(value_f32 * inverse_peaks[token_in_block]);
+            const uint global_token = global_token_base + token_in_block;
+            if (global_token < total_rows) {
+                const size_t input_offset =
+                    (size_t)global_token * (size_t)uint(H) + (size_t)(channel_base + lane);
+                const float value_f32 = float(float16_t(block_input[input_offset]));
+                transpose_tile[token_in_block][lane] =
+                    float16_t(value_f32 * inverse_peaks[token_in_block]);
+            } else {
+                transpose_tile[token_in_block][lane] = float16_t(0.0f);
+            }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
