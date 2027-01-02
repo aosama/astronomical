@@ -207,7 +207,10 @@ impl OwnedVisionTowerWeights {
         VisionTowerWeights {
             patch_embed: self.patch_embed.as_borrowed(),
             class_token_fp16: self.class_token_fp16.as_deref(),
-            pre_norm: self.pre_norm.as_ref().map(OwnedVisionLayerNorm::as_borrowed),
+            pre_norm: self
+                .pre_norm
+                .as_ref()
+                .map(OwnedVisionLayerNorm::as_borrowed),
             blocks: borrowed_blocks,
             merger_norm: self
                 .merger_norm

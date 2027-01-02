@@ -147,7 +147,11 @@ pub(crate) fn assert_arrays_within_tolerance(
         assert!(a.is_finite(), "{label}: non-finite output");
         max_diff = max_diff.max((e - a).abs());
     }
-    let tolerance = if dtype == MlxDtype::BFloat16 { 0.03 } else { 0.005 };
+    let tolerance = if dtype == MlxDtype::BFloat16 {
+        0.03
+    } else {
+        0.005
+    };
     assert!(
         max_diff <= tolerance,
         "{label}: max_abs_diff={max_diff:.6} exceeded tolerance {tolerance}"

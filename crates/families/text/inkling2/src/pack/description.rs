@@ -361,7 +361,8 @@ fn read_affine_packing_overrides(
     let Some(quantization_object) = quantization_section.and_then(Value::as_object) else {
         return overrides;
     };
-    let top_mode_is_nvfp4 = quantization_object.get("mode").and_then(Value::as_str) == Some("nvfp4");
+    let top_mode_is_nvfp4 =
+        quantization_object.get("mode").and_then(Value::as_str) == Some("nvfp4");
     for (tensor_prefix, entry_value) in quantization_object {
         let Some(entry_object) = entry_value.as_object() else {
             continue;

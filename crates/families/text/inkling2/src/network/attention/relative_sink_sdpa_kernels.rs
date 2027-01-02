@@ -139,7 +139,10 @@ pub(crate) fn prove_nax_prefill_kernel(runtime: &MlxRuntime) -> Option<MlxMetalK
         .ok()?
         .to_vec_f32()
         .ok()?;
-    values.iter().all(|value| value.is_finite()).then_some(kernel)
+    values
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(kernel)
 }
 
 #[cfg(target_os = "macos")]
@@ -150,7 +153,8 @@ fn with_declared_kernels<R>(
     DECLARED_KERNELS.with(|cell| {
         let kernels = cell.get_or_init(|| {
             let prefill_simt =
-                declare_metal_kernel(&ASTRO_FAMILY_INKLING2_RELATIVE_SINK_SDPA_PREFILL, &[]).ok()?;
+                declare_metal_kernel(&ASTRO_FAMILY_INKLING2_RELATIVE_SINK_SDPA_PREFILL, &[])
+                    .ok()?;
             let decode =
                 declare_metal_kernel(&ASTRO_FAMILY_INKLING2_RELATIVE_SINK_SDPA_DECODE, &[]).ok()?;
             let prefill_nax = prove_nax_prefill_kernel(runtime);
@@ -235,7 +239,13 @@ pub(super) fn try_attend_relative_sink_sdpa(
         return Ok(None);
     };
     with_declared_kernels(runtime, |kernels| {
-        launch_relative_sink_sdpa(runtime, kernels, attention_queries, attention_view, &geometry)
+        launch_relative_sink_sdpa(
+            runtime,
+            kernels,
+            attention_queries,
+            attention_view,
+            &geometry,
+        )
     })
 }
 
@@ -251,7 +261,12 @@ fn launch_relative_sink_sdpa(
     let visible_window_value = attention_queries.visible_window_tokens.unwrap_or(0);
     let visible_window = runtime.array_from_i32(&[visible_window_value], &[])?;
     let output_spec = [MlxMetalKernelOutput::new(
-        vec![1, geometry.query_count, geometry.query_heads, geometry.head_dim],
+        vec![
+            1,
+            geometry.query_count,
+            geometry.query_heads,
+            geometry.head_dim,
+        ],
         geometry.dtype,
     )];
 

@@ -15,7 +15,6 @@ use super::engine::{HybridEngineRequest, HybridTextInferenceExecution};
 use super::loaded_model::HybridLoadedModel;
 use super::prompt_reading::MAX_MULTI_STRETCH_PROMPT_TAP_ROWS;
 use crate::astro_ssd_prompt_cache_capture::TextAstroSsdPromptCacheCapture;
-use crate::speculative::speculative_decode_driver;
 use crate::decoder_state::RequestDecoderStateStack;
 use crate::engine_errors::{fatal_engine_error, fatal_runtime_error};
 use crate::generation_loop::astro_ssd_prompt_cache_restore::TextAstroSsdPromptCacheRestoreHooks;
@@ -32,6 +31,7 @@ use crate::layers::hybrid_model::{
 };
 use crate::model::TextServingModel;
 use crate::model::text_model::TextModel;
+use crate::speculative::speculative_decode_driver;
 
 impl<B: HybridServingBackend> TextDecodeStepHooks for HybridTextInferenceExecution<B> {
     fn advance_prompt_prefill_if_pending(

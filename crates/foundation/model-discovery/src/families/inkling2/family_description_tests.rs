@@ -108,11 +108,9 @@ fn should_include_ane_vision_sidecar_bytes_and_mix_manifest_digest_into_revision
         QwenAneVisionAttentionTiling, QwenAneVisionManifest, QwenAneVisionWeightEncoding,
     };
     let pack_directory = pack_folder_with_config("with-ane-vision", true, PACK_CONFIG_WITH_TOWER);
-    let baseline = crate::families::inkling2::discover_inkling2_model(
-        &pack_directory,
-        "publisher/pack",
-    )
-    .expect("baseline discovers");
+    let baseline =
+        crate::families::inkling2::discover_inkling2_model(&pack_directory, "publisher/pack")
+            .expect("baseline discovers");
 
     // Create minimal valid sidecar files required by QwenAneVisionManifest validation.
     let package_dir = pack_directory.join("vision_tower.mlpackage");
@@ -151,11 +149,9 @@ fn should_include_ane_vision_sidecar_bytes_and_mix_manifest_digest_into_revision
     )
     .expect("write ane vision manifest");
 
-    let with_ane = crate::families::inkling2::discover_inkling2_model(
-        &pack_directory,
-        "publisher/pack",
-    )
-    .expect("ane pack discovers");
+    let with_ane =
+        crate::families::inkling2::discover_inkling2_model(&pack_directory, "publisher/pack")
+            .expect("ane pack discovers");
     let revision_helper = crate::families::inkling2::pack_revision(&pack_directory);
     std::fs::remove_dir_all(&pack_directory).expect("cleanup");
 

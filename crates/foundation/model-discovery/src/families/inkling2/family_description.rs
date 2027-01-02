@@ -83,7 +83,10 @@ pub fn discover_inkling2_model(model_directory: &Path, model_id: &str) -> Option
     })
 }
 
-fn resolve_ane_vision_sidecar(model_directory: &Path, base_revision: String) -> (String, u64, bool) {
+fn resolve_ane_vision_sidecar(
+    model_directory: &Path,
+    base_revision: String,
+) -> (String, u64, bool) {
     match QwenAneVisionManifest::read_optional_from_directory(model_directory)
         .ok()
         .flatten()

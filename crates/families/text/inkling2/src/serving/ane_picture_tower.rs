@@ -243,8 +243,10 @@ impl InklingAnePictureTower {
         }
         let portable_package = self.sidecar.portable_package_path();
         if fs::create_dir_all(&cache_root).is_ok() {
-            let staging_path =
-                cache_root.join(format!("vision_tower.staging-{}.mlmodelc", std::process::id()));
+            let staging_path = cache_root.join(format!(
+                "vision_tower.staging-{}.mlmodelc",
+                std::process::id()
+            ));
             let _ = fs::remove_dir_all(&staging_path);
             compile_model_to(&portable_package, &staging_path).map_err(|error| {
                 forward_error(&format!(

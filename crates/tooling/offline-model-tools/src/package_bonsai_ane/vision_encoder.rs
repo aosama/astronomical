@@ -194,7 +194,10 @@ where
         class_token_fp16: None,
         pre_norm: None,
         blocks,
-        merger_norm: Some(read_norm_with(&mut fetch_tensor, "vision_tower.merger.norm")?),
+        merger_norm: Some(read_norm_with(
+            &mut fetch_tensor,
+            "vision_tower.merger.norm",
+        )?),
         merger_fc1: read_affine_with(&mut fetch_tensor, "vision_tower.merger.linear_fc1")?,
         merger_fc2: read_affine_with(&mut fetch_tensor, "vision_tower.merger.linear_fc2")?,
     };

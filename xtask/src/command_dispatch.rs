@@ -92,7 +92,10 @@ const FORWARDED_HELP_SECTIONS: &[HelpSection] = &[
                 "package-qwen-ane-prefill",
                 "Package Qwen ANE prefill sidecar",
             ),
-            ("package-inkling-ane-vision", "Package Inkling-2 ANE vision encoder"),
+            (
+                "package-inkling-ane-vision",
+                "Package Inkling-2 ANE vision encoder",
+            ),
             ("package-qwen-ane-vision", "Package Qwen ANE vision encoder"),
             (
                 "replay-expert-misses",

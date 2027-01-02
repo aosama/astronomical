@@ -295,8 +295,7 @@ pub(crate) struct VisionPackageBuildRequest<'a> {
     pub(crate) args: &'a PackageAneVisionArguments,
     pub(crate) pos_embed_path: &'a Path,
     pub(crate) shape: neural_engine::documents::vision_tower::VisionTowerShape,
-    pub(crate) weights:
-        &'a neural_engine::documents::vision_tower_weights::OwnedVisionTowerWeights,
+    pub(crate) weights: &'a neural_engine::documents::vision_tower_weights::OwnedVisionTowerWeights,
     pub(crate) started: Instant,
 }
 

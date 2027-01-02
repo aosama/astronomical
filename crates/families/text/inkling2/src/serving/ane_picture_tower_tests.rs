@@ -101,8 +101,9 @@ fn should_match_gpu_vision_tower_on_ane_and_report_aba_latency() {
     let gpu_tower = VisionTower::load(&tensors, &description)
         .expect("gpu tower loads")
         .expect("pack has vision tower");
-    let mut ane_tower = InklingAnePictureTower::discover(&model_directory, gpu_tower.output_dtype())
-        .expect("pack must have validated astronomical-ane-vision.json sidecar");
+    let mut ane_tower =
+        InklingAnePictureTower::discover(&model_directory, gpu_tower.output_dtype())
+            .expect("pack must have validated astronomical-ane-vision.json sidecar");
 
     let processor = Inkling2ImageProcessor::new(PictureTiling {
         patch_edge_pixels: 20,
@@ -130,11 +131,15 @@ fn should_match_gpu_vision_tower_on_ane_and_report_aba_latency() {
         let gpu_warm = gpu_tower
             .picture_rows(&runtime, &processed)
             .expect("gpu warm");
-        runtime.evaluate_arrays(&[&gpu_warm]).expect("eval gpu warm");
+        runtime
+            .evaluate_arrays(&[&gpu_warm])
+            .expect("eval gpu warm");
         let ane_warm = ane_tower
             .encode_image(&runtime, &processed)
             .expect("ane warm");
-        runtime.evaluate_arrays(&[&ane_warm]).expect("eval ane warm");
+        runtime
+            .evaluate_arrays(&[&ane_warm])
+            .expect("eval ane warm");
 
         let gpu_vec = runtime
             .astype(&gpu_warm, MlxDtype::Float32)

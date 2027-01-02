@@ -170,7 +170,8 @@ fn choose_slot(
         predecessor_id,
         &slot_candidates,
     )?;
-    let (chosen_index, candidate_probabilities) = pick_slot_candidate(runtime, &scores, path_choice)?;
+    let (chosen_index, candidate_probabilities) =
+        pick_slot_candidate(runtime, &scores, path_choice)?;
     let chosen = runtime.take_along_axis(
         &slot_candidates,
         &runtime.reshape(&chosen_index, &[1, 1])?,

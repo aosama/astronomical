@@ -444,8 +444,7 @@ fn execute_one_draft_round_step<M: SpeculativeDecodeModel, A: TextServingArtifac
     drafting
         .emission_queue
         .extend(decided_tokens.iter().copied());
-    drafting.tokens_decided_by_last_step =
-        u32::try_from(decided_tokens.len()).unwrap_or(u32::MAX);
+    drafting.tokens_decided_by_last_step = u32::try_from(decided_tokens.len()).unwrap_or(u32::MAX);
     drafting.last_round_elapsed = Some(round_outcome.stages.total_elapsed());
     active_request.engine_extension.drafting = Some(drafting);
     if active_request.engine_extension.drafting_skip_reason == Some(DraftingSkipReason::PayoffStop)

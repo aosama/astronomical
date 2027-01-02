@@ -170,7 +170,8 @@ fn should_accept_nvfp4_top_mode_with_per_tensor_affine_overrides_and_refuse_inva
     assert_eq!(description.affine_packing_for("lm_head").group_size, 64);
 
     let mut nvfp4_without_overrides = published_config();
-    nvfp4_without_overrides["quantization"] = json!({ "mode": "nvfp4", "bits": 4, "group_size": 16 });
+    nvfp4_without_overrides["quantization"] =
+        json!({ "mode": "nvfp4", "bits": 4, "group_size": 16 });
     assert_eq!(
         refusals_of(&nvfp4_without_overrides),
         vec![PackRefusal::Unsupported {

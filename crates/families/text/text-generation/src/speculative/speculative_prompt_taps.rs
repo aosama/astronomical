@@ -117,8 +117,7 @@ pub fn prepare_prompt_stretch_tap_capture<M: SpeculativeDecodeModel>(
     ensure_reply_drafting_session(loaded, active_request);
     let keep_from_token_offset =
         usize::try_from(minimum_kept_position.saturating_sub(stretch_start_pos)).unwrap_or(0);
-    let tap_layer_ids =
-        resolve_capture_tap_layer_ids(false, &draft_runtime.drafter_configuration);
+    let tap_layer_ids = resolve_capture_tap_layer_ids(false, &draft_runtime.drafter_configuration);
     Some((tap_layer_ids, keep_from_token_offset))
 }
 
@@ -150,7 +149,12 @@ pub fn append_prompt_stretch_taps<M: SpeculativeDecodeModel>(
     let runtime = TextServingModel::runtime(loaded);
     let append_outcome = drafting
         .session
-        .append_tap_rows(runtime, Some(horizon), captured_layer_taps, first_tap_position)
+        .append_tap_rows(
+            runtime,
+            Some(horizon),
+            captured_layer_taps,
+            first_tap_position,
+        )
         .and_then(|()| drafting.session.evaluate_pending_tap_rows(runtime));
     if let Err(tap_error) = append_outcome {
         tracing::warn!(%tap_error, "failed to append prompt taps to DFlash2 session");

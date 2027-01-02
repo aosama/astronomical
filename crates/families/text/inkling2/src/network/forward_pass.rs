@@ -73,8 +73,8 @@ impl ForwardPass<'_> {
         stream: &BlockStream,
         core_entry: Option<&BlockStream>,
     ) -> Result<(MessageBank, BlockStream), MlxRuntimeError> {
-        let entry = core_entry
-            .ok_or_else(|| forward_error("a pass restarted before the core began"))?;
+        let entry =
+            core_entry.ok_or_else(|| forward_error("a pass restarted before the core began"))?;
         let next_bank = LoopMessages::bank(
             self.context.runtime,
             stream,

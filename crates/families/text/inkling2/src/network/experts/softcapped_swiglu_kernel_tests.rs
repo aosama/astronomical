@@ -36,8 +36,7 @@ fn should_match_composed_softcapped_swiglu_across_dtypes_and_extreme_values() {
                 dtype,
             )
             .expect("cast");
-        let expected =
-            softcapped_swiglu_composed(&runtime, &input, &routing).expect("composed");
+        let expected = softcapped_swiglu_composed(&runtime, &input, &routing).expect("composed");
         let actual = try_softcapped_swiglu(&runtime, &input, &routing)
             .expect("fused")
             .expect("kernel active");

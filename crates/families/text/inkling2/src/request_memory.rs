@@ -48,7 +48,10 @@ pub struct Inkling2VerifyCommit {
 }
 
 impl Inkling2VerifyCommit {
-    pub(crate) fn append_evaluation_arrays<'state>(&'state self, arrays: &mut Vec<&'state MlxArray>) {
+    pub(crate) fn append_evaluation_arrays<'state>(
+        &'state self,
+        arrays: &mut Vec<&'state MlxArray>,
+    ) {
         for slot in &self.slots {
             slot.append_arrays(arrays);
         }

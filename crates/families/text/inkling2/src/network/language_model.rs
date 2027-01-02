@@ -254,9 +254,9 @@ impl LanguageModel {
             tap_layer_ids,
         };
         let (final_stream, mut captured_taps) = forward_pass.run(embeddings)?;
-        let final_rows =
-            self.output_head
-                .final_rows(runtime, &final_stream, &self.description)?;
+        let final_rows = self
+            .output_head
+            .final_rows(runtime, &final_stream, &self.description)?;
         let final_norm_visit_id = i32::try_from(self.layer_visit_count())
             .map_err(|_| forward_error("layer visit count exceeds MLX int32 range"))?;
         for (tap_slot, &requested_visit) in tap_layer_ids.iter().enumerate() {

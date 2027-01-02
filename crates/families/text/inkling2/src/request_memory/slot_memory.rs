@@ -144,10 +144,12 @@ impl SlotMemory {
     }
 
     /// Stops recording and returns the slot's verify commit handle.
-    pub(crate) fn take_linear_verify_commit(&mut self) -> Result<SlotVerifyCommit, MlxRuntimeError> {
-        self.verify_recorder
-            .take()
-            .ok_or_else(|| forward_error("a linear verify commit was taken without starting verify"))
+    pub(crate) fn take_linear_verify_commit(
+        &mut self,
+    ) -> Result<SlotVerifyCommit, MlxRuntimeError> {
+        self.verify_recorder.take().ok_or_else(|| {
+            forward_error("a linear verify commit was taken without starting verify")
+        })
     }
 
     /// Discards any in-flight verify recorder after an error so subsequent
@@ -197,8 +199,8 @@ impl SlotMemory {
                 growing.truncate_to_offset(target_position)?;
             }
             SlotKeysAndValues::SlidingWindow(rotating) => {
-                let (chronological_keys, chronological_values) =
-                    sliding_chronological_kv.ok_or_else(|| {
+                let (chronological_keys, chronological_values) = sliding_chronological_kv
+                    .ok_or_else(|| {
                         forward_error("sliding slot missing chronological KV for linear rewind")
                     })?;
                 let stop = chronological_keys.shape()[2] - discarded;
@@ -330,7 +332,8 @@ impl SlotMemory {
                 )?;
                 // A single reply token is written in place, so the slab is in
                 // ring order. A prompt chunk comes back oldest first.
-                let rotated_write_slot = (new_token_count == 1).then(|| rotating.ring_write_index());
+                let rotated_write_slot =
+                    (new_token_count == 1).then(|| rotating.ring_write_index());
                 Ok((keys, values, rotated_write_slot))
             }
         }

@@ -407,7 +407,8 @@ fn index_inkling_vision_tensors(
         let (header, data_base_offset) =
             read_safetensors_header(&source_directory.join(&shard_file_name))?;
         for name in tensor_names {
-            let entry = parse_safetensors_entry(&header, &shard_file_name, &name, data_base_offset)?;
+            let entry =
+                parse_safetensors_entry(&header, &shard_file_name, &name, data_base_offset)?;
             entries.insert(name, entry);
         }
     }

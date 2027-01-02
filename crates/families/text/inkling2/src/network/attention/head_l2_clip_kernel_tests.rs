@@ -84,7 +84,11 @@ fn should_match_composed_head_l2_clip_for_queries_keys_and_relative_states() {
         .expect("q kernel active");
         assert_arrays_within_tolerance(
             &runtime,
-            if sharpen.is_some() { "q_log_scaled" } else { "q_plain" },
+            if sharpen.is_some() {
+                "q_log_scaled"
+            } else {
+                "q_plain"
+            },
             &expected,
             &actual,
             MlxDtype::BFloat16,

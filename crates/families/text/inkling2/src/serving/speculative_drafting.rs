@@ -218,11 +218,10 @@ impl DraftRoundModel for Inkling2LoadedModel {
                 description: "Inkling 2 linear verify commit expects a contiguous prefix",
             });
         }
-        let kept_count = i32::try_from(kept_rows.len()).map_err(|_| {
-            TextExecutionError::InvalidInput {
+        let kept_count =
+            i32::try_from(kept_rows.len()).map_err(|_| TextExecutionError::InvalidInput {
                 description: "kept row count exceeds MLX int32 range",
-            }
-        })?;
+            })?;
         let memory = Inkling2RequestMemory::of_request(request_decoder_state)?;
         memory.commit_linear_verify(TextServingModel::runtime(self), commit, kept_count)?;
         Ok(())
