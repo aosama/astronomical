@@ -96,7 +96,6 @@ pub(super) async fn load_engine(
         experimental_neural_engine_prefill_enabled: false,
         neural_engine_prefill_mode: None,
         multi_token_prediction_draft_tokens: None,
-        kv_cache_format: None,
     };
     let cache_config = cache_directory.map(|directory| {
         chunking.ssd_prompt_cache_block_tokens = Some(BLOCK_AND_CHUNK_TOKENS);

@@ -68,6 +68,5 @@ pub fn worker_chunking_configuration(
             .experimental_neural_engine_prefill_enabled(),
         neural_engine_prefill_mode: Some(chunking.neural_engine_prefill_mode().to_owned()),
         multi_token_prediction_draft_tokens: chunking.multi_token_prediction_draft_tokens(),
-        kv_cache_format: Some(chunking.kv_cache_format().to_owned()),
     }
 }

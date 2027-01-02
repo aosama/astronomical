@@ -269,15 +269,10 @@ impl Qwen3_5Model {
             &[1, key_value_head_count, past_token_count, head_dimension],
             MlxDtype::BFloat16,
         )?;
-        // Quantized `astro_decoder_state_cache` slabs expect packed `UInt8`
-        // trailing widths matching the active KV format, so raw BF16 zeros
-        // must be encoded before seeding `AppendOnlyAttention`.
-        let (stored_keys, stored_values) =
-            self.encode_kv_tensors_for_storage(&zero_keys, &zero_values)?;
         if let Some(AstroDecoderStateCacheState::AppendOnlyAttention { attention }) =
             request_decoder_state.layer_mut(layer_index)
         {
-            let _ = attention.update_and_fetch(&self.runtime, &stored_keys, &stored_values, 0)?;
+            let _ = attention.update_and_fetch(&self.runtime, &zero_keys, &zero_values, 0)?;
         }
         Ok(())
     }

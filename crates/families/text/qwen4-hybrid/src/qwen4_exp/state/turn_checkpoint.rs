@@ -114,7 +114,6 @@ mod tests {
     use std::sync::Arc;
 
     use engine_core::async_storage_io::PosixPreadPool;
-    use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
     use mlx_bridge::MlxDtype;
     use runtime_integration::{MlxMemoryLimits, MlxRuntime};
     use serial_test::file_serial;
@@ -189,7 +188,6 @@ mod tests {
                 tokens_per_block: 4,
                 head_dim: 64,
                 dtype: MlxDtype::BFloat16,
-                kv_format: AstroDecoderStateCacheKvFormat::Unquantized,
             },
             &store_path,
             Arc::new(PosixPreadPool::new(2)),

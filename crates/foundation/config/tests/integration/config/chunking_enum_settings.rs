@@ -64,16 +64,39 @@ fn assert_chunking_enum_setting_defaults_merges_and_validates(
 }
 
 #[test]
-fn should_default_merge_and_validate_kv_cache_format_in_chunking_config() {
-    assert_chunking_enum_setting_defaults_merges_and_validates(
-        "kv_cache_format",
-        "auto",
-        "int8",
-        "k8v5",
-        "fp3",
-        "chunking.kv_cache_format",
-        config::ChunkingConfig::kv_cache_format,
-    );
+fn should_accept_and_ignore_retired_kv_cache_format_in_chunking_config() {
+    for legacy_value in [
+        r#""auto""#,
+        r#""unquantized""#,
+        r#""int8""#,
+        r#""k8v5""#,
+        r#""kv4""#,
+        "null",
+    ] {
+        let home = tempfile::tempdir().expect("temp home");
+        write_config(
+            home.path(),
+            &format!(
+                r#"{{
+                  "$schema": "./astronomical-config.schema.json",
+                  "schema_version": 1,
+                  "runtime": {{ "model_directories": [] }},
+                  "chunking": {{ "kv_cache_format": {legacy_value} }},
+                  "models": {{
+                    "override-model": {{ "chunking": {{ "kv_cache_format": {legacy_value} }} }}
+                  }}
+                }}"#
+            ),
+        );
+        let loaded = AstronomicalConfig::load_from_home_directory(home.path())
+            .expect("retired kv_cache_format should parse cleanly");
+        assert!(loaded.chunking().is_ok());
+        assert!(
+            loaded
+                .resolved_model_config("override-model", 262_144)
+                .is_ok()
+        );
+    }
 }
 
 #[test]

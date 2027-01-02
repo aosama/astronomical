@@ -177,10 +177,6 @@ pub struct Qwen3_5OptionalAccelerators {
     /// proven against the sequential kernel on this GPU at model load.
     pub gated_delta_chunkwise_nax_kernels:
         Option<crate::qwen3_5_core::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels>,
-    /// Pre-declared quantized `astro_decoder_state_cache` codec, FWHT-D, and
-    /// width-invariant attention kernels (`INT8`, `K8V5`, `KV4`, issue #3176).
-    pub quantized_kv_attention_kernels:
-        Option<crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels>,
     /// Optional host callback for moving slower-than-GPU ANE program sets to
     /// the Trash without coupling `qwen4-hybrid` to `config`.
     pub program_set_reclaimer: Option<std::sync::Arc<dyn NeuralEngineProgramSetReclaimer>>,

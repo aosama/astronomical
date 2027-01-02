@@ -1,5 +1,5 @@
 //! Flash-Next (`qwen4_exp`) sparse-attention indexer, block selection,
-//! prefill/decode/paged/quantized Metal kernels, and tree verification.
+//! prefill/decode/paged Metal kernels, and tree verification.
 
 #[cfg(feature = "direct-mlx")]
 pub mod qsa_branch_and_bound_telemetry;
@@ -23,10 +23,6 @@ pub mod sparse_attention_prefill_bnb;
 pub mod sparse_attention_prefill_kernels;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_proof;
-#[cfg(feature = "direct-mlx")]
-pub mod sparse_attention_quantized_kernels;
-#[cfg(feature = "direct-mlx")]
-pub mod sparse_attention_quantized_probe;
 #[cfg(feature = "direct-mlx")]
 pub(super) mod sparse_attention_sub_blocks;
 #[cfg(feature = "direct-mlx")]

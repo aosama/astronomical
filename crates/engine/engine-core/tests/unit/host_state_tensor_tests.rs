@@ -182,10 +182,9 @@ fn should_round_trip_uint8_host_safetensors_through_mlx_loader() {
         copy_state_tensors_to_host(&runtime, &state_tensors).expect("copy u8 to host");
 
     let staging_directory = tempfile::tempdir().expect("staging directory");
-    let file_path = staging_directory.path().join("quantized_block.safetensors");
+    let file_path = staging_directory.path().join("uint8_block.safetensors");
     let output_file = File::create(&file_path).expect("create safetensors");
-    write_host_safetensors(output_file, &host_tensors, &[("kv_cache_format", "k8v5")])
-        .expect("write safetensors");
+    write_host_safetensors(output_file, &host_tensors, &[]).expect("write safetensors");
 
     let input_file = File::open(&file_path).expect("reopen safetensors");
     let loaded_safetensors = runtime

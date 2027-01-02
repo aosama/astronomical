@@ -216,8 +216,6 @@ impl FullAttentionKeyValueState {
             allocation_checkpoint.keys.as_ref(),
             allocation_checkpoint.values.as_ref(),
         ) && !key_value_shapes_are_compatible(
-            checkpoint_keys,
-            checkpoint_values,
             &checkpoint_keys.shape(),
             &checkpoint_values.shape(),
         ) {
@@ -308,29 +306,11 @@ impl FullAttentionKeyValueState {
     }
 }
 
-fn key_value_shapes_are_compatible(
-    keys: &MlxArray,
-    values: &MlxArray,
-    key_shape: &[i32],
-    value_shape: &[i32],
-) -> bool {
-    if key_shape.len() != 4 || value_shape.len() != 4 {
-        return false;
-    }
-    if key_shape[..3] != value_shape[..3]
-        || key_shape[STATE_DIMENSION_TOKEN_AXIS] <= 0
-        || key_shape[3] <= 0
-        || value_shape[3] <= 0
-    {
-        return false;
-    }
-    // Packed quantized slabs (for example asymmetric K8V5) store UInt8 payloads
-    // whose key and value byte strides differ while batch/heads/tokens match.
-    if keys.dtype() == mlx_bridge::MlxDtype::UInt8 && values.dtype() == mlx_bridge::MlxDtype::UInt8
-    {
-        return true;
-    }
-    key_shape[3] == value_shape[3]
+fn key_value_shapes_are_compatible(key_shape: &[i32], value_shape: &[i32]) -> bool {
+    key_shape.len() == 4
+        && key_shape == value_shape
+        && key_shape[STATE_DIMENSION_TOKEN_AXIS] > 0
+        && key_shape[3] > 0
 }
 
 fn validate_restored_key_value_slabs(
@@ -339,12 +319,7 @@ fn validate_restored_key_value_slabs(
 ) -> Result<Vec<i32>, MlxRuntimeError> {
     let restored_key_shape = restored_keys.shape();
     let restored_value_shape = restored_values.shape();
-    if !key_value_shapes_are_compatible(
-        restored_keys,
-        restored_values,
-        &restored_key_shape,
-        &restored_value_shape,
-    ) {
+    if !key_value_shapes_are_compatible(&restored_key_shape, &restored_value_shape) {
         return Err(full_attention_error(
             "restored K and V slabs must have compatible rank-four nonempty shapes",
         ));
@@ -360,7 +335,7 @@ fn validate_key_value_update(
 ) -> Result<Vec<i32>, MlxRuntimeError> {
     let key_shape = new_keys.shape();
     let value_shape = new_values.shape();
-    if !key_value_shapes_are_compatible(new_keys, new_values, &key_shape, &value_shape) {
+    if !key_value_shapes_are_compatible(&key_shape, &value_shape) {
         return Err(full_attention_error(
             "new K and V tensors must have compatible rank-four nonempty shapes",
         ));
@@ -380,15 +355,10 @@ fn validate_key_value_update(
     {
         let existing_key_shape = existing_keys.shape();
         let existing_value_shape = existing_values.shape();
-        if !key_value_shapes_are_compatible(
-            existing_keys,
-            existing_values,
-            &existing_key_shape,
-            &existing_value_shape,
-        ) || existing_key_shape[0] != key_shape[0]
+        if !key_value_shapes_are_compatible(&existing_key_shape, &existing_value_shape)
+            || existing_key_shape[0] != key_shape[0]
             || existing_key_shape[1] != key_shape[1]
             || existing_key_shape[3] != key_shape[3]
-            || existing_value_shape[3] != value_shape[3]
             || existing_key_shape[STATE_DIMENSION_TOKEN_AXIS] < previous_token_count
         {
             return Err(full_attention_error(

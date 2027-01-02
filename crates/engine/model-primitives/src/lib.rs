@@ -86,9 +86,6 @@ pub mod metal_kernel_declaration;
 #[cfg(feature = "direct-mlx")]
 pub(crate) mod metal_kernels;
 
-#[cfg(feature = "direct-mlx")]
-pub mod quantized_kv_attention;
-
 pub mod row_batched_matmul;
 
 #[cfg(feature = "direct-mlx")]

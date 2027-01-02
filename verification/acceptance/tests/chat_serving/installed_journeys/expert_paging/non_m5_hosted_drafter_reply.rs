@@ -2,8 +2,7 @@
 //! (issue #2649).
 //!
 //! Forces all M5 matrix-unit kernel families (`row_batched_matmul`,
-//! `quantized_kv_attention`, `sorted_expert_matmul`,
-//! `sorted_expert_tiled_matmul*`) unsupported while keeping the standard Metal
+//! `sorted_expert_matmul`, `sorted_expert_tiled_matmul*`) unsupported while keeping the standard Metal
 //! 3 kernels (`gated_delta_sequence`, `gdn_decode_prework`, `gdn_tree_prework`,
 //! etc.) supported — exercising the exact M1–M4 code path through the full
 //! serving engine: MLX-layout target projections, 4-bit MLX-layout drafter
@@ -60,7 +59,7 @@ async fn should_report_kernels_unavailable_when_metal3_tree_kernels_are_unsuppor
 fn forced_non_m5_worker_kernel_capabilities() -> WorkerKernelCapabilities {
     use model_serving::kernel_capability::{
         GATED_DELTA_BOUNDARY_CHECKPOINT, GATED_DELTA_SEQUENCE, GDN_DECODE_PREWORK,
-        GDN_TREE_PREWORK, QUANTIZED_KV_ATTENTION, ROW_BATCHED_MATMUL, SORTED_EXPERT_MATMUL,
+        GDN_TREE_PREWORK, ROW_BATCHED_MATMUL, SORTED_EXPERT_MATMUL,
         SORTED_EXPERT_SHARED_COMBINATION, SORTED_EXPERT_TILED_MATMUL,
         SORTED_EXPERT_TILED_MATMUL_2BIT, SORTED_EXPERT_TILED_MATMUL_5BIT,
         SORTED_EXPERT_TILED_MATMUL_6BIT, SORTED_EXPERT_TILED_MATMUL_8BIT,
@@ -84,7 +83,6 @@ fn forced_non_m5_worker_kernel_capabilities() -> WorkerKernelCapabilities {
     .chain(
         [
             ROW_BATCHED_MATMUL,
-            QUANTIZED_KV_ATTENTION,
             SORTED_EXPERT_MATMUL,
             SORTED_EXPERT_TILED_MATMUL,
             SORTED_EXPERT_TILED_MATMUL_2BIT,

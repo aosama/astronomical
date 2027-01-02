@@ -42,7 +42,7 @@ fn should_preserve_other_model_settings_when_clearing_prefill_mode_override() {
                 "limits": { "maximum_context_tokens": 400000 },
                 "chunking": {
                     "neural_engine_prefill_mode": "off",
-                    "kv_cache_format": "int8"
+                    "prefill_graph_submission_layer_interval": 2
                 }
             }
         }
@@ -56,8 +56,8 @@ fn should_preserve_other_model_settings_when_clearing_prefill_mode_override() {
         400000
     );
     assert_eq!(
-        updated["models"]["qwen4-hybrid"]["chunking"]["kv_cache_format"],
-        "int8"
+        updated["models"]["qwen4-hybrid"]["chunking"]["prefill_graph_submission_layer_interval"],
+        2
     );
     assert!(
         updated["models"]["qwen4-hybrid"]["chunking"]

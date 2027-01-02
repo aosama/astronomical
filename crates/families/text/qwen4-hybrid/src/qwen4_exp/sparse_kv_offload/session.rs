@@ -110,23 +110,11 @@ impl OffloadedSparseKvSession {
         store_path: impl AsRef<Path>,
         reader: Arc<PosixPreadPool>,
     ) -> Result<Self, TextExecutionError> {
-        let key_width = config.key_slab_width()?;
-        let value_width = config.value_slab_width()?;
-        let slab_layout = if key_width == value_width {
-            SparseKvSlabLayout::SeparateKeyValue {
-                kv_heads: config.kv_heads,
-                tokens_per_block: config.tokens_per_block,
-                head_dim: key_width,
-                dtype: config.dtype,
-            }
-        } else {
-            SparseKvSlabLayout::AsymmetricKeyValue {
-                kv_heads: config.kv_heads,
-                tokens_per_block: config.tokens_per_block,
-                key_width,
-                value_width,
-                dtype: config.dtype,
-            }
+        let slab_layout = SparseKvSlabLayout::SeparateKeyValue {
+            kv_heads: config.kv_heads,
+            tokens_per_block: config.tokens_per_block,
+            head_dim: config.head_dim,
+            dtype: config.dtype,
         };
         let block_payload_bytes = slab_layout
             .block_payload_bytes()
@@ -146,8 +134,7 @@ impl OffloadedSparseKvSession {
             config.head_dim as u32,
             element_bytes,
         )
-        .map_err(store_err_to_exec)?
-        .with_kv_format_id(config.kv_format.metal_format_id() as u32);
+        .map_err(store_err_to_exec)?;
         let mut pool_index =
             SparseKvPoolIndex::new(config.pool_slot_count).map_err(pool_err_to_exec)?;
         let request_generation = pool_index.allocate_request_generation();

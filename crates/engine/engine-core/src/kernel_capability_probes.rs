@@ -9,8 +9,6 @@
 pub mod gated_delta_probes;
 #[path = "kernel_capability/gdn_tree_prework_probe.rs"]
 pub mod gdn_tree_prework_probe;
-#[path = "kernel_capability/quantized_kv_attention_probe.rs"]
-pub mod quantized_kv_attention_probe;
 #[path = "kernel_capability/row_batched_matmul_probe.rs"]
 pub mod row_batched_matmul_probe;
 #[path = "kernel_capability/sorted_expert_matmul_probe.rs"]
@@ -27,7 +25,6 @@ pub use gated_delta_probes::{
     GatedDeltaBoundaryCheckpointProbe, GatedDeltaSequenceProbe, GdnDecodePreworkProbe,
 };
 pub use gdn_tree_prework_probe::{GDN_TREE_PREWORK, GdnTreePreworkProbe};
-pub use quantized_kv_attention_probe::QUANTIZED_KV_ATTENTION;
 pub use row_batched_matmul_probe::ROW_BATCHED_MATMUL;
 pub use sorted_expert_matmul_probe::SORTED_EXPERT_MATMUL;
 pub use sorted_expert_shared_combination_probe::SORTED_EXPERT_SHARED_COMBINATION;

@@ -65,12 +65,10 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             Some(&tree.positions),
         )?;
         let context_offset = key_value_state.offset_tokens();
-        let (stored_keys, stored_values) =
-            self.encode_kv_tensors_for_storage(&inputs.rotated_keys, &inputs.transposed_values)?;
         let (active_keys, active_values) = key_value_state.update_and_fetch(
             &self.runtime,
-            &stored_keys,
-            &stored_values,
+            &inputs.rotated_keys,
+            &inputs.transposed_values,
             context_offset,
         )?;
         let (attended, raw_indexer_keys) = self.attend_tree_sparse_or_dense(
@@ -96,8 +94,8 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         Ok((
             projected,
             TreeSparseAttentionRows {
-                rotated_keys: stored_keys,
-                transposed_values: stored_values,
+                rotated_keys: inputs.rotated_keys,
+                transposed_values: inputs.transposed_values,
                 raw_indexer_keys,
                 layer_index,
             },
@@ -296,16 +294,10 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         }
         let mask =
             self.build_sparse_tree_mask(&kept_blocks, geometry, kept_block_count, compress_ratio)?;
-        let (unpacked_keys, unpacked_values) = self.decode_kv_tensors_if_quantized(
-            active_keys,
-            active_values,
-            rotated_queries.dtype(),
-            rotated_queries.shape()[3],
-        )?;
         Ok(runtime.masked_scaled_dot_product_attention(
             rotated_queries,
-            &unpacked_keys,
-            &unpacked_values,
+            active_keys,
+            active_values,
             attention_scale,
             &mask,
         )?)

@@ -53,8 +53,17 @@ pub(crate) struct ChunkingConfigFile {
     pub(crate) experimental_neural_engine_prefill_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) neural_engine_prefill_mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) kv_cache_format: Option<String>,
+    // Accepted and ignored, globally and per model: Astronomical keeps
+    // `astro_decoder_state_cache` strictly lossless 16-bit (issue #3806).
+    // The field stays on the parse surface only because this struct denies
+    // unknown fields so existing configs carrying the retired key keep
+    // parsing cleanly; merged() and resolve() discard the value.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_nullable_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) kv_cache_format: Option<Option<String>>,
 }
 
 /// Presence map for advanced chunking fields after global/model inheritance.
@@ -71,7 +80,6 @@ pub struct ConfiguredChunkingFields {
     pub experimental_in_memory_prefix_adoption_enabled: bool,
     pub experimental_neural_engine_prefill_enabled: bool,
     pub neural_engine_prefill_mode: bool,
-    pub kv_cache_format: bool,
 }
 
 fn deserialize_present_nullable_u32<'de, Deserializer>(
@@ -113,6 +121,15 @@ where
     Option::<usize>::deserialize(deserializer).map(Some)
 }
 
+fn deserialize_present_nullable_string<'de, Deserializer>(
+    deserializer: Deserializer,
+) -> Result<Option<Option<String>>, Deserializer::Error>
+where
+    Deserializer: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 impl ChunkingConfigFile {
     pub(crate) fn configured_fields(&self) -> ConfiguredChunkingFields {
         ConfiguredChunkingFields {
@@ -141,7 +158,6 @@ impl ChunkingConfigFile {
                 .experimental_neural_engine_prefill_enabled
                 .is_some(),
             neural_engine_prefill_mode: self.neural_engine_prefill_mode.is_some(),
-            kv_cache_format: self.kv_cache_format.is_some(),
         }
     }
 
@@ -188,10 +204,7 @@ impl ChunkingConfigFile {
                 .neural_engine_prefill_mode
                 .clone()
                 .or_else(|| global.neural_engine_prefill_mode.clone()),
-            kv_cache_format: model
-                .kv_cache_format
-                .clone()
-                .or_else(|| global.kv_cache_format.clone()),
+            kv_cache_format: None,
         }
     }
 }
@@ -283,7 +296,6 @@ pub struct ChunkingConfig {
     experimental_in_memory_prefix_adoption_enabled: bool,
     experimental_neural_engine_prefill_enabled: bool,
     neural_engine_prefill_mode: String,
-    kv_cache_format: String,
 }
 
 impl ChunkingConfig {
@@ -301,6 +313,7 @@ impl ChunkingConfig {
         // not a configuration flip.
         let _ignored_speculative_decoding_block_length_tokens =
             configured.speculative_decoding_block_length_tokens;
+        let _ignored_kv_cache_format = &configured.kv_cache_format;
         let resolved = Self {
             prompt_processing_chunk_size_tokens: configured
                 .prompt_processing_chunk_size_tokens
@@ -335,10 +348,6 @@ impl ChunkingConfig {
             neural_engine_prefill_mode: normalize_neural_engine_prefill_mode(
                 configured.neural_engine_prefill_mode.as_deref(),
             ),
-            kv_cache_format: configured
-                .kv_cache_format
-                .clone()
-                .unwrap_or_else(|| DEFAULT_KV_CACHE_FORMAT.to_owned()),
         };
         resolved.validate()?;
         Ok(resolved)
@@ -356,8 +365,7 @@ impl ChunkingConfig {
                 description: "must fit the signed 32-bit MLX dimension range",
             });
         }
-        validate_neural_engine_prefill_mode(&self.neural_engine_prefill_mode)?;
-        validate_kv_cache_format(&self.kv_cache_format)
+        validate_neural_engine_prefill_mode(&self.neural_engine_prefill_mode)
     }
 
     /// Counts that must always hold a positive number.
@@ -486,17 +494,9 @@ impl ChunkingConfig {
     pub fn neural_engine_prefill_mode(&self) -> &str {
         &self.neural_engine_prefill_mode
     }
-
-    /// Configured `astro_decoder_state_cache` KV precision mode (`"auto"`,
-    /// `"unquantized"`, `"int8"`, `"k8v5"`, or `"kv4"`).
-    #[must_use]
-    pub fn kv_cache_format(&self) -> &str {
-        &self.kv_cache_format
-    }
 }
 
 pub const DEFAULT_NEURAL_ENGINE_PREFILL_MODE: &str = "on";
-pub const DEFAULT_KV_CACHE_FORMAT: &str = "auto";
 
 /// Normalizes missing or retired multi-mode values (`"thermal_offload"`,
 /// `"concurrent_overlap"`) in persisted `config.json` files to `"on"` so
@@ -520,26 +520,12 @@ fn validate_neural_engine_prefill_mode(mode_name: &str) -> Result<(), Astronomic
     Ok(())
 }
 
-fn validate_kv_cache_format(format_name: &str) -> Result<(), AstronomicalConfigError> {
-    if !matches!(
-        format_name,
-        "auto" | "unquantized" | "int8" | "k8v5" | "kv4"
-    ) {
-        return Err(AstronomicalConfigError::InvalidChunkingValue {
-            field_name: "chunking.kv_cache_format",
-            description: "must be one of \"auto\", \"unquantized\", \"int8\", \"k8v5\", or \"kv4\"",
-        });
-    }
-    Ok(())
-}
-
 impl Default for ChunkingConfig {
     fn default() -> Self {
         Self {
             experimental_in_memory_prefix_adoption_enabled: true,
             experimental_neural_engine_prefill_enabled: false,
             neural_engine_prefill_mode: DEFAULT_NEURAL_ENGINE_PREFILL_MODE.to_owned(),
-            kv_cache_format: DEFAULT_KV_CACHE_FORMAT.to_owned(),
             prompt_processing_chunk_size_tokens: None,
             fixed_ssd_streaming_prompt_processing_chunk_size_tokens:
                 DEFAULT_FIXED_SSD_STREAMING_PROMPT_PROCESSING_CHUNK_SIZE_TOKENS,

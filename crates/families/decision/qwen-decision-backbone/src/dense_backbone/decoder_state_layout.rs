@@ -5,7 +5,6 @@ use engine_core::astro_decoder_state_cache::{
     AstroDecoderStateCacheLayerLayout, AstroDecoderStateCacheLayout,
     AstroDecoderStateCacheTensorDtype, AstroDecoderStateCacheTensorLayout,
 };
-use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
 use mlx_bridge::MlxDtype;
 use qwen_format::configuration::Qwen3_5Config;
 use text_generation::decoder_state::tensor_roles::{
@@ -68,9 +67,8 @@ pub(super) fn build_decoder_state_layout(
         };
         layer_layouts.push(layer_layout);
     }
-    AstroDecoderStateCacheLayout::new_with_contract_metadata(
+    AstroDecoderStateCacheLayout::new_with_rope_scaling_signature(
         layer_layouts,
-        AstroDecoderStateCacheKvFormat::Unquantized,
         config.target_rope_scaling().contract_signature(),
     )
     .map_err(|error| {

@@ -458,32 +458,6 @@ impl Qwen3_5ModelBase {
         ))
     }
 
-    fn try_quantized_tree_attention(
-        &self,
-        rotated_queries: &MlxArray,
-        kv_state: &FullAttentionKeyValueState,
-        context_offset: i32,
-        tree: &TreeRowInputs,
-        scale: f32,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
-        match self.active_quantized_kv_slabs(kv_state)? {
-            Some((kv_format, quant_kernels, key_slab, value_slab)) => {
-                Ok(Some(quant_kernels.attend_tree(
-                    &self.runtime,
-                    &crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionInputs::new(
-                        rotated_queries,
-                        (key_slab, value_slab),
-                        context_offset,
-                        scale,
-                        kv_format,
-                    ),
-                    &tree.row_chains,
-                )?))
-            }
-            None => Ok(None),
-        }
-    }
-
     /// A tree's attention over the context and each row's ancestors: the
     /// row-exact matrix-unit kernel where it fits, which reads the history
     /// once for all rows (4 rows at 65,536 keys cost 15 ms over 10 layers
@@ -498,15 +472,6 @@ impl Qwen3_5ModelBase {
         tree: &TreeRowInputs,
         scale: f32,
     ) -> Result<MlxArray, TextExecutionError> {
-        if let Some(quantized) = self.try_quantized_tree_attention(
-            rotated_queries,
-            kv_state,
-            context_offset,
-            tree,
-            scale,
-        )? {
-            return Ok(quantized);
-        }
         if let Some(row_exact) = self.try_row_exact_tree_attention(
             rotated_queries,
             (active_keys, active_values),

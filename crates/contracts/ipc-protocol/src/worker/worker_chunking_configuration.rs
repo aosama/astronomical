@@ -51,10 +51,6 @@ pub struct WorkerChunkingConfiguration {
     /// dense pack, whose head was measured slower than plain decoding).
     #[serde(default)]
     pub multi_token_prediction_draft_tokens: Option<u32>,
-    /// Configured `astro_decoder_state_cache` KV precision mode (`"auto"`,
-    /// `"unquantized"`, `"int8"`, `"k8v5"`, or `"kv4"`). `None` selects `"auto"`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kv_cache_format: Option<String>,
 }
 
 /// Returns the command-buffer submission interval for one forward.
@@ -105,11 +101,5 @@ impl WorkerChunkingConfiguration {
     #[must_use]
     pub fn is_neural_engine_prefill_enabled(&self) -> bool {
         self.resolved_neural_engine_prefill_mode() != "off"
-    }
-
-    /// Returns the configured KV precision label, defaulting to `"auto"`.
-    #[must_use]
-    pub fn resolved_kv_cache_format_name(&self) -> &str {
-        self.kv_cache_format.as_deref().unwrap_or("auto")
     }
 }

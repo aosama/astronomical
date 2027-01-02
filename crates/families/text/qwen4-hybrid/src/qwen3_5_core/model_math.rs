@@ -6,7 +6,7 @@
 //! the MoE routing and expert-output combination math, the GDN (gated delta
 //! net) sequence kernels, and the shard-to-typed-weights binding. Submodules
 //! are grouped by math domain (`attention`, `draft_heads`, `gated_delta`,
-//! `moe`, `norms_and_rope`, `projections`, `quantized_kv`, `weight_storage`,
+//! `moe`, `norms_and_rope`, `projections`, `weight_storage`,
 //! and `weights`), with each launcher's `metal/` directory co-located beside
 //! it, and every module keeps its `direct-mlx` feature gate unchanged.
 
@@ -55,8 +55,6 @@ pub use gated_delta::gated_delta_tree_commit_policy;
 pub use gated_delta::gdn_decode_prework_kernel;
 #[cfg(feature = "direct-mlx")]
 pub use gated_delta::gdn_tree_prework_kernel;
-#[cfg(feature = "direct-mlx")]
-pub use model_primitives::quantized_kv_attention::quantized_kv_kernels as quantized_kv_attention;
 #[cfg(feature = "direct-mlx")]
 pub use model_primitives::row_exact_attention::{
     row_exact_one_row_attention, row_exact_tree_attention,

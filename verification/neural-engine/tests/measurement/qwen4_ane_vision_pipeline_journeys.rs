@@ -97,8 +97,7 @@ fn load_hybrid_execution(
         "experimental_in_memory_prefix_adoption_enabled": false,
         "experimental_neural_engine_prefill_enabled": false,
         "neural_engine_prefill_mode": "on",
-        "multi_token_prediction_draft_tokens": 0,
-        "kv_cache_format": "auto"
+        "multi_token_prediction_draft_tokens": 0
     }))?;
     let validated_settings = TextExecutionCoreSettings {
         validated_artifact,

@@ -81,7 +81,6 @@ pub fn sample_runtime_model_policy() -> RuntimeModelPolicy {
                     experimental_neural_engine_prefill_enabled: false,
                     neural_engine_prefill_mode: None,
                     multi_token_prediction_draft_tokens: None,
-                    kv_cache_format: None,
                 },
             },
         ),

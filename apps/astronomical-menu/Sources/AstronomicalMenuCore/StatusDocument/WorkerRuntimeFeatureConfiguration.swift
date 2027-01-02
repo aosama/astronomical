@@ -226,7 +226,6 @@ struct WorkerChunkingConfiguration: Codable, Equatable {
   // multi-token-prediction head. nil is the engine's own count; a worker
   // built before the setting existed sends no key at all.
   let multiTokenPredictionDraftTokens: UInt32?
-  let kvCacheFormat: String?
 
   enum CodingKeys: String, CodingKey, CaseIterable {
     case promptProcessingChunkSizeTokens = "prompt_processing_chunk_size_tokens"
@@ -241,7 +240,6 @@ struct WorkerChunkingConfiguration: Codable, Equatable {
     case experimentalNeuralEnginePrefillEnabled = "experimental_neural_engine_prefill_enabled"
     case neuralEnginePrefillMode = "neural_engine_prefill_mode"
     case multiTokenPredictionDraftTokens = "multi_token_prediction_draft_tokens"
-    case kvCacheFormat = "kv_cache_format"
   }
 
   init(from decoder: Decoder) throws {
@@ -272,6 +270,5 @@ struct WorkerChunkingConfiguration: Codable, Equatable {
       String.self, forKey: .neuralEnginePrefillMode)
     multiTokenPredictionDraftTokens = try container.decodeIfPresent(
       UInt32.self, forKey: .multiTokenPredictionDraftTokens)
-    kvCacheFormat = try container.decodeIfPresent(String.self, forKey: .kvCacheFormat)
   }
 }
