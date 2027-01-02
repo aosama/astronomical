@@ -39,6 +39,8 @@ mod greedy_answer;
 #[cfg(feature = "direct-mlx")]
 mod hybrid_family_profiler_support;
 #[cfg(feature = "direct-mlx")]
+mod inkling2_decode_profiler_audit;
+#[cfg(feature = "direct-mlx")]
 mod inkling2_engine_serving;
 #[cfg(feature = "direct-mlx")]
 mod inkling2_installed_pack;

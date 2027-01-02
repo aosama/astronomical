@@ -93,6 +93,14 @@ pub struct CandidateSelectorWeights {
     pub bilinear_lattice_kernels: Option<DFlashBilinearLatticeKernels>,
 }
 
+/// Causal token injector weights used by `SemiARBlockCausalDFlash2` (e.g. Temet)
+/// to blend previously drafted tokens with the mask embedding on chained passes.
+pub struct SemiArTokenInjectorWeights {
+    pub token_projection: DrafterLinear,
+    pub token_gate: MlxArray,
+    pub mask_gate: MlxArray,
+}
+
 pub struct DFlashDrafterWeights {
     /// `fc`: the concatenated target taps down to the drafter's width.
     pub tap_fusion: DrafterLinear,
@@ -101,6 +109,8 @@ pub struct DFlashDrafterWeights {
     pub final_normalization: MlxArray,
     /// DFlash2 only.
     pub candidate_selector: Option<CandidateSelectorWeights>,
+    /// `SemiARBlockCausalDFlash2` multi-block token injector (`tok_injector.*`).
+    pub token_injector: Option<SemiArTokenInjectorWeights>,
     /// Fused grouped dynamic causal convolution kernel shared by every DFlash2
     /// layer and stage (issue #2656); `None` for plain DFlash drafters or
     /// non-Metal runtimes where the composed fallback runs instead.
@@ -124,21 +134,85 @@ pub fn bind_drafter_weights(
         runtime,
         checkpoint,
     };
-    let hidden = configuration.hidden_size;
+    let (tap_fusion, tap_fusion_normalization, final_normalization) =
+        bind_root_tensors(&binder, configuration)?;
     let layers = bind_drafter_layers(&binder, configuration)?;
-    let grouped_dynamic_convolution_kernel = declare_convolution_kernel(&layers)?;
-    let drafter_ring_gqa_kernels = declare_ring_gqa_kernels(runtime, configuration)?;
-    let compiled_swiglu = MlxCompiledSwiGlu::new().map_err(MlxRuntimeError::from)?;
+    let (candidate_selector, token_injector) = bind_optional_modules(&binder, configuration)?;
+    let (grouped_dynamic_convolution_kernel, drafter_ring_gqa_kernels, compiled_swiglu) =
+        declare_drafter_kernels(runtime, configuration, &layers)?;
     Ok(DFlashDrafterWeights {
-        tap_fusion: binder.linear("fc.weight", &[hidden, configuration.tap_width()])?,
-        tap_fusion_normalization: binder.tensor("hidden_norm.weight", &[hidden])?,
+        tap_fusion,
+        tap_fusion_normalization,
         layers,
-        final_normalization: binder.tensor("norm.weight", &[hidden])?,
-        candidate_selector: bind_optional_candidate_selector(&binder, configuration)?,
+        final_normalization,
+        candidate_selector,
+        token_injector,
         grouped_dynamic_convolution_kernel,
         drafter_ring_gqa_kernels,
         compiled_swiglu,
     })
+}
+
+fn bind_root_tensors(
+    binder: &TensorBinder<'_>,
+    configuration: &DFlashDrafterConfiguration,
+) -> Result<(DrafterLinear, MlxArray, MlxArray), DFlashDrafterWeightsError> {
+    let hidden = configuration.hidden_size;
+    Ok((
+        binder.linear("fc.weight", &[hidden, configuration.tap_width()])?,
+        binder.tensor("hidden_norm.weight", &[hidden])?,
+        binder.tensor("norm.weight", &[hidden])?,
+    ))
+}
+
+fn bind_optional_modules(
+    binder: &TensorBinder<'_>,
+    configuration: &DFlashDrafterConfiguration,
+) -> Result<
+    (
+        Option<CandidateSelectorWeights>,
+        Option<SemiArTokenInjectorWeights>,
+    ),
+    DFlashDrafterWeightsError,
+> {
+    Ok((
+        bind_optional_candidate_selector(binder, configuration)?,
+        bind_optional_token_injector(binder, configuration)?,
+    ))
+}
+
+fn declare_drafter_kernels(
+    runtime: &MlxRuntime,
+    configuration: &DFlashDrafterConfiguration,
+    layers: &[DrafterLayerWeights],
+) -> Result<
+    (
+        Option<GroupedDynamicConvolutionKernel>,
+        Option<DrafterRingGqaKernels>,
+        MlxCompiledSwiGlu,
+    ),
+    DFlashDrafterWeightsError,
+> {
+    Ok((
+        declare_convolution_kernel(layers)?,
+        declare_ring_gqa_kernels(runtime, configuration)?,
+        MlxCompiledSwiGlu::new().map_err(MlxRuntimeError::from)?,
+    ))
+}
+
+fn bind_optional_token_injector(
+    binder: &TensorBinder<'_>,
+    configuration: &DFlashDrafterConfiguration,
+) -> Result<Option<SemiArTokenInjectorWeights>, DFlashDrafterWeightsError> {
+    if configuration.max_semi_ar_blocks() <= 1 {
+        return Ok(None);
+    }
+    let hidden = configuration.hidden_size;
+    Ok(Some(SemiArTokenInjectorWeights {
+        token_projection: binder.linear("tok_injector.tok_proj.weight", &[hidden, hidden])?,
+        token_gate: binder.tensor("tok_injector.tok_gate", &[hidden])?,
+        mask_gate: binder.tensor("tok_injector.mask_gate", &[hidden])?,
+    }))
 }
 
 fn bind_drafter_layers(
@@ -545,6 +619,11 @@ impl DFlashDrafterWeights {
         if let Some(candidate_selector) = self.candidate_selector.as_mut() {
             candidate_selector.prepare_for_serving(runtime, use_register_order)?;
         }
+        if let Some(token_injector) = self.token_injector.as_mut() {
+            token_injector
+                .token_projection
+                .quantize_in_place(runtime, use_register_order)?;
+        }
         for layer in &mut self.layers {
             layer.prepare_for_serving(runtime, use_register_order)?;
         }
@@ -596,6 +675,10 @@ impl DFlashDrafterWeights {
                 .successor_codebook
                 .append_array_references(&mut stored_tensors);
         }
+        if let Some(token_injector) = self.token_injector.as_ref() {
+            stored_tensors.push(&token_injector.token_gate);
+            stored_tensors.push(&token_injector.mask_gate);
+        }
         for layer in &self.layers {
             stored_tensors.extend([
                 &layer.input_normalization,
@@ -609,74 +692,5 @@ impl DFlashDrafterWeights {
             }
         }
         stored_tensors
-    }
-}
-
-impl DrafterLayerWeights {
-    fn quantize_linears(
-        &mut self,
-        runtime: &MlxRuntime,
-        use_register_order: bool,
-    ) -> Result<(), MlxRuntimeError> {
-        for linear in [
-            &mut self.query_projection,
-            &mut self.key_projection,
-            &mut self.value_projection,
-            &mut self.output_projection,
-            &mut self.gate_projection,
-            &mut self.up_projection,
-            &mut self.down_projection,
-        ] {
-            linear.quantize_in_place(runtime, use_register_order)?;
-        }
-        if let Some(convolutions) = self.convolutions.as_mut() {
-            convolutions.quantize_kernel_projections(runtime, use_register_order)?;
-        }
-        Ok(())
-    }
-    fn prepare_for_serving(
-        &mut self,
-        runtime: &MlxRuntime,
-        use_register_order: bool,
-    ) -> Result<(), MlxRuntimeError> {
-        if self.key_value_projection.is_none() {
-            self.key_value_projection = DrafterLinear::fuse_siblings(
-                runtime,
-                &mut self.key_projection,
-                &mut self.value_projection,
-                use_register_order,
-            )?;
-        }
-        if self.gate_up_projection.is_none() {
-            self.gate_up_projection = DrafterLinear::fuse_siblings(
-                runtime,
-                &mut self.gate_projection,
-                &mut self.up_projection,
-                use_register_order,
-            )?;
-        }
-        for linear in [
-            &mut self.query_projection,
-            &mut self.output_projection,
-            &mut self.down_projection,
-        ] {
-            linear.quantize_in_place(runtime, use_register_order)?;
-        }
-        if self.key_value_projection.is_none() {
-            self.key_projection
-                .quantize_in_place(runtime, use_register_order)?;
-            self.value_projection
-                .quantize_in_place(runtime, use_register_order)?;
-        }
-        if self.gate_up_projection.is_none() {
-            self.gate_projection
-                .quantize_in_place(runtime, use_register_order)?;
-            self.up_projection
-                .quantize_in_place(runtime, use_register_order)?;
-        }
-        if let Some(convolutions) = self.convolutions.as_mut() {
-            convolutions.quantize_kernel_projections(runtime, use_register_order)?;
-        }
-        Ok(())
     }
 }

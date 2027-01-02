@@ -100,6 +100,10 @@ impl OutputHead {
         let raw_logits = self.raw_scored_logits(runtime, final_rows, description)?;
         softcap(runtime, &raw_logits, description.final_logit_softcap)
     }
+
+    pub(crate) fn vocabulary_projection(&self) -> &AffineProjection {
+        &self.vocabulary_projection
+    }
 }
 
 impl WeightArrays for OutputHead {

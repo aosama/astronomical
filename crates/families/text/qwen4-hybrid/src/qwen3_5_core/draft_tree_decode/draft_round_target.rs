@@ -5,16 +5,11 @@
 //! `DraftRoundTarget` trait stays here so `qwen-backbone` and external
 //! callers keep their exact contract unchanged.
 
-use engine_core::speculative_decoding::dflash_drafter::{
-    DFlashDraftTarget, DynamicContextShortlist, SlotCandidates,
-};
+use engine_core::speculative_decoding::dflash_drafter::{DFlashDraftTarget, SlotCandidates};
 use engine_core::speculative_decoding::drafter_discovery::DrafterPairing;
-use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
-use text_generation::speculative::draft_round_target::{
-    DraftRoundModel, DraftShortlistDeviceState,
-};
+use text_generation::speculative::draft_round_target::{DraftRoundModel, ShortlistScoreRequest};
 pub use text_generation::speculative::draft_round_target::{
     DraftTreePreparation, DrafterRoomDecision, EvaluatedTargetTokenChoices, GpuRepetitionPenalty,
     RoundTree, VerifiedRoundTree,
@@ -156,18 +151,9 @@ impl<Target: DraftRoundTarget> DraftRoundModel for QwenDraftRoundModel<'_, Targe
 
     fn score_shortlist_candidates(
         &self,
-        dynamic_shortlist: Option<&DynamicContextShortlist>,
-        device_memo_slot: &mut Option<Box<dyn DraftShortlistDeviceState>>,
-        hidden_rows: &MlxArray,
-        candidate_count: i32,
+        request: ShortlistScoreRequest<'_>,
     ) -> Result<Option<SlotCandidates>, TextExecutionError> {
-        score_qwen_shortlist_candidates_if_serving(
-            self.target().draft_tree_model_base(),
-            dynamic_shortlist,
-            device_memo_slot,
-            hidden_rows,
-            candidate_count,
-        )
+        score_qwen_shortlist_candidates_if_serving(self.target().draft_tree_model_base(), request)
     }
 
     fn verify_tree_pass(

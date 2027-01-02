@@ -26,8 +26,9 @@
 //!   overrides the neural drafter only when copy token rate exceeds the neural
 //!   rate by `CONTEXT_COPY_SAFETY_MARGIN` (`1.03x`).
 
-/// Maximum verification width tracked by the factored latency table.
-pub const MAXIMUM_POLICY_VERIFY_ROWS: usize = 16;
+/// Maximum verification width tracked by the factored latency table (covers
+/// dense 16-row trees and 3-block Semi-AR DFlash2 linear chains up to 24 rows).
+pub const MAXIMUM_POLICY_VERIFY_ROWS: usize = 24;
 
 /// Number of equal-width empirical reliability bins covering `[0.0, 1.0]`.
 pub const RELIABILITY_BIN_COUNT: usize = 16;

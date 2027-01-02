@@ -35,6 +35,8 @@ fn attended(runtime: &MlxRuntime, score_block_bytes: u64) -> Vec<f32> {
     let attention_view = AttentionView {
         keys: random(runtime, &[1, KEY_HEADS, key_count, HEAD_DIMENSION], 1),
         values: random(runtime, &[1, KEY_HEADS, key_count, HEAD_DIMENSION], 2),
+        keys_slab: None,
+        values_slab: None,
         query_positions: runtime
             .arange_f32(f64::from(EARLIER_KEYS), f64::from(key_count), 1.0)
             .expect("positions"),

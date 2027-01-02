@@ -30,6 +30,12 @@ pub(crate) trait ExpertStore {
     /// The expert arrays held in memory for `layer` right now.
     fn held_arrays(&self, layer: usize) -> Vec<&MlxArray>;
 
+    /// Evaluated 1-expert offset-0 views sharing the backing expert buffers
+    /// (evaluated alongside weights at load time, not counted in payload bytes).
+    fn held_view_arrays(&self, _layer: usize) -> Vec<&MlxArray> {
+        Vec::new()
+    }
+
     /// The bytes of every expert of the pack, held in memory or not.
     fn complete_payload_bytes(&self) -> u64;
 

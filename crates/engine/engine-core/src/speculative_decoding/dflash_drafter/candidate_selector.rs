@@ -66,6 +66,7 @@ pub fn select_path(
             post_edge_logit_softcap: configuration
                 .post_edge_logit_softcap()
                 .map(|cap| cap as f32),
+            bypass_edge_correction: slot == 0 && configuration.bypass_slot0_selector,
         };
         let slot_choice = choose_slot(
             &slot_view,
@@ -191,16 +192,18 @@ fn score_slot_candidates(
     slot_candidates: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
     let runtime = slot_view.runtime;
-    let edge_scores = slot_view.edge_scores(
-        weights,
-        predecessor_id,
-        &selector_inputs.projected_hidden,
-        slot_candidates,
-    )?;
-    let raw_scores = runtime.add(
-        &slot_view.candidate_logits(&selector_inputs.candidate_logits)?,
-        &edge_scores,
-    )?;
+    let unary_logits = slot_view.candidate_logits(&selector_inputs.candidate_logits)?;
+    let raw_scores = if slot_view.bypass_edge_correction {
+        unary_logits
+    } else {
+        let edge_scores = slot_view.edge_scores(
+            weights,
+            predecessor_id,
+            &selector_inputs.projected_hidden,
+            slot_candidates,
+        )?;
+        runtime.add(&unary_logits, &edge_scores)?
+    };
     match slot_view.post_edge_logit_softcap {
         Some(cap) => apply_logit_softcap(runtime, &raw_scores, cap),
         None => Ok(raw_scores),
@@ -242,6 +245,7 @@ struct SlotView<'view> {
     candidate_count: i32,
     rank: i32,
     post_edge_logit_softcap: Option<f32>,
+    bypass_edge_correction: bool,
 }
 
 impl SlotView<'_> {

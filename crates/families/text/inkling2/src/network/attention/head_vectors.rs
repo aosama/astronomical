@@ -54,6 +54,24 @@ pub(super) fn unit_value_heads(
     shape: &AttentionShape,
     rms_norm_epsilon: f32,
 ) -> Result<MlxArray, MlxRuntimeError> {
+    if let Some(fused) = super::head_l2_clip_kernel::try_head_unit_rms_transpose(
+        runtime,
+        values,
+        shape.key_value_head_count,
+        shape.head_dimension,
+        rms_norm_epsilon,
+    )? {
+        return Ok(fused);
+    }
+    unit_value_heads_composed(runtime, values, shape, rms_norm_epsilon)
+}
+
+pub(super) fn unit_value_heads_composed(
+    runtime: &MlxRuntime,
+    values: &MlxArray,
+    shape: &AttentionShape,
+    rms_norm_epsilon: f32,
+) -> Result<MlxArray, MlxRuntimeError> {
     let per_head = split_heads(runtime, values, shape.key_value_head_count)?;
     let normed =
         runtime.rms_norm_without_weight(&widened(runtime, &per_head)?, rms_norm_epsilon)?;

@@ -40,22 +40,120 @@ impl FixedConvolution {
         let channel_count = rows.shape()[2];
         let kernel_tokens = self.kernel.shape()[1];
         let causal_window = slot.update_convolution(window, runtime, rows, token_count)?;
-        // The convolution itself runs in the kernel's compact type; only the
-        // residual sum is wide.
-        let convolved = runtime.conv1d(
-            &narrowed(runtime, &causal_window, self.kernel.dtype())?,
+        if let Some(fused) = try_fixed_conv_residual(
+            runtime,
+            &causal_window,
             &self.kernel,
-            1,
-            0,
-            1,
+            rows.dtype(),
+            token_count,
             channel_count,
-        )?;
-        let with_residual =
-            runtime.add(&widened(runtime, &convolved)?, &widened(runtime, rows)?)?;
-        let variance_scale = wide_scalar(runtime, (kernel_tokens as f32 + 1.0).sqrt())?;
-        let rescaled = runtime.divide(&with_residual, &variance_scale)?;
-        narrowed(runtime, &rescaled, rows.dtype())
+            kernel_tokens,
+        )? {
+            return Ok(fused);
+        }
+        apply_fixed_conv_composed(
+            runtime,
+            &causal_window,
+            &self.kernel,
+            rows,
+            channel_count,
+            kernel_tokens,
+        )
     }
+}
+
+fn apply_fixed_conv_composed(
+    runtime: &MlxRuntime,
+    causal_window: &MlxArray,
+    kernel: &MlxArray,
+    rows: &MlxArray,
+    channel_count: i32,
+    kernel_tokens: i32,
+) -> Result<MlxArray, MlxRuntimeError> {
+    // The convolution itself runs in the kernel's compact type; only the
+    // residual sum is wide.
+    let convolved = runtime.conv1d(
+        &narrowed(runtime, causal_window, kernel.dtype())?,
+        kernel,
+        1,
+        0,
+        1,
+        channel_count,
+    )?;
+    let with_residual = runtime.add(&widened(runtime, &convolved)?, &widened(runtime, rows)?)?;
+    let variance_scale = wide_scalar(runtime, (kernel_tokens as f32 + 1.0).sqrt())?;
+    let rescaled = runtime.divide(&with_residual, &variance_scale)?;
+    narrowed(runtime, &rescaled, rows.dtype())
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static FIXED_CONV_RESIDUAL_KERNEL: std::cell::OnceCell<Option<mlx_bridge::MlxMetalKernel>> =
+        const { std::cell::OnceCell::new() };
+}
+
+#[cfg(target_os = "macos")]
+fn try_fixed_conv_residual(
+    runtime: &MlxRuntime,
+    causal_window: &MlxArray,
+    kernel: &MlxArray,
+    output_dtype: mlx_bridge::MlxDtype,
+    token_count: i32,
+    channel_count: i32,
+    kernel_tokens: i32,
+) -> Result<Option<MlxArray>, MlxRuntimeError> {
+    use mlx_bridge::{MlxDtype, MlxMetalKernelOutput};
+    use model_primitives::metal_kernel_template::dtype as dtype_template_argument;
+
+    let dtype = kernel.dtype();
+    let is_supported = matches!(
+        dtype,
+        MlxDtype::BFloat16 | MlxDtype::Float16 | MlxDtype::Float32
+    ) && causal_window.dtype() == dtype
+        && output_dtype == dtype
+        && token_count > 0
+        && channel_count > 0
+        && kernel_tokens > 0
+        && causal_window.shape() == [1, token_count + kernel_tokens - 1, channel_count]
+        && kernel.shape() == [channel_count, kernel_tokens, 1];
+    if !is_supported {
+        return Ok(None);
+    }
+    crate::metal_kernels::with_cached_metal_kernel(
+        &FIXED_CONV_RESIDUAL_KERNEL,
+        &crate::metal_kernels::ASTRO_FAMILY_INKLING2_FIXED_CONV_RESIDUAL,
+        |metal_kernel| {
+            let inv_scale =
+                runtime.array_from_f32(&[1.0_f32 / (kernel_tokens as f32 + 1.0).sqrt()], &[])?;
+            const THREADS_X: i32 = 256;
+            let grid_x = ((channel_count + THREADS_X - 1) / THREADS_X) * THREADS_X;
+            let outputs = runtime.apply_metal_kernel(
+                metal_kernel,
+                &[causal_window, kernel, &inv_scale],
+                &[MlxMetalKernelOutput::new(
+                    vec![1, token_count, channel_count],
+                    dtype,
+                )],
+                [grid_x, token_count, 1],
+                [THREADS_X, 1, 1],
+                &[dtype_template_argument("T", dtype)],
+            )?;
+            Ok(outputs.into_iter().next())
+        },
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn try_fixed_conv_residual(
+    _runtime: &MlxRuntime,
+    _causal_window: &MlxArray,
+    _kernel: &MlxArray,
+    _output_dtype: mlx_bridge::MlxDtype,
+    _token_count: i32,
+    _channel_count: i32,
+    _kernel_tokens: i32,
+) -> Result<Option<MlxArray>, MlxRuntimeError> {
+    Ok(None)
 }
 
 impl WeightArrays for FixedConvolution {
@@ -208,6 +306,86 @@ impl WeightArrays for KeyValueConvolution {
                 arrays.push(&convolution.fixed_kernel);
                 convolution.tap_projection.append_weight_arrays(arrays);
             }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) mod short_convolution_tests {
+    use mlx_bridge::MlxDtype;
+    use serial_test::file_serial;
+
+    use super::{apply_fixed_conv_composed, try_fixed_conv_residual};
+    use crate::network::attention::relative_sink_sdpa_kernels::relative_sink_sdpa_kernels_tests::{
+        assert_arrays_within_tolerance, test_mlx_runtime,
+    };
+
+    #[test]
+    #[file_serial]
+    fn should_match_composed_fixed_convolution_residual_across_dtypes() {
+        let runtime = test_mlx_runtime();
+        for dtype in [MlxDtype::BFloat16, MlxDtype::Float16] {
+            let tokens = 8_i32;
+            let k_conv = 4_i32;
+            let channels = 1024_i32;
+            let win_len = tokens + k_conv - 1;
+            let win_vals: Vec<f32> = (0..(win_len * channels))
+                .map(|i| (((i * 19) % 97) as f32 - 48.0) * 0.05)
+                .collect();
+            let k_vals: Vec<f32> = (0..(channels * k_conv))
+                .map(|i| (((i * 13) % 71) as f32 - 35.0) * 0.03)
+                .collect();
+            let causal_window = runtime
+                .astype(
+                    &runtime
+                        .array_from_f32(&win_vals, &[1, win_len, channels])
+                        .expect("win"),
+                    dtype,
+                )
+                .expect("cast win");
+            let kernel = runtime
+                .astype(
+                    &runtime
+                        .array_from_f32(&k_vals, &[channels, k_conv, 1])
+                        .expect("k"),
+                    dtype,
+                )
+                .expect("cast k");
+            let rows = runtime
+                .slice(
+                    &causal_window,
+                    &[0, k_conv - 1, 0],
+                    &[1, win_len, channels],
+                    &[1, 1, 1],
+                )
+                .expect("rows");
+            let expected = apply_fixed_conv_composed(
+                &runtime,
+                &causal_window,
+                &kernel,
+                &rows,
+                channels,
+                k_conv,
+            )
+            .expect("composed");
+            let actual = try_fixed_conv_residual(
+                &runtime,
+                &causal_window,
+                &kernel,
+                dtype,
+                tokens,
+                channels,
+                k_conv,
+            )
+            .expect("fused")
+            .expect("kernel active");
+            assert_arrays_within_tolerance(
+                &runtime,
+                "fixed_conv_residual",
+                &expected,
+                &actual,
+                dtype,
+            );
         }
     }
 }

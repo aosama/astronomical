@@ -111,13 +111,7 @@ pub(super) fn attend_block_to_context(
         runtime,
         configuration,
     };
-    let queries = head_shaper.rotated_heads(
-        &layer.query_projection,
-        &layer.query_head_normalization,
-        block_rows,
-        configuration.attention_head_count,
-        block_position,
-    )?;
+    let queries = head_shaper.project_queries(layer, block_rows, block_position)?;
     let scale = (configuration.head_dimension as f32).powf(-0.5);
     if let Some(ring_kernels) = ring_gqa_kernels
         && can_use_ring_gqa_on_layer(
@@ -196,50 +190,37 @@ fn attend_via_ring_gqa(
     (context_position, block_is_causal, scale): (i32, bool, f32),
 ) -> Result<MlxArray, MlxRuntimeError> {
     let context_count = new_context_rows.shape()[1];
-    let (block_keys, block_values, block_row_offset, ring) =
-        if let Some(kv_proj) = layer.key_value_projection.as_ref() {
-            let (combined_k, combined_v) = project_fused_combined_key_value_heads(
-                head_shaper,
-                kv_proj,
-                &layer.key_head_normalization,
-                new_context_rows,
-                block_rows,
-                context_position,
-            )?;
-            let ring = context_state.append_context_to_ring(
-                head_shaper.runtime,
-                &combined_k,
-                &combined_v,
-                context_count,
-            )?;
-            (combined_k, combined_v, context_count, ring)
-        } else {
-            let kv_heads = head_shaper.configuration.key_value_head_count;
-            let block_position = context_position + context_count;
-            let blk_k = head_shaper.rotated_heads(
-                &layer.key_projection,
-                &layer.key_head_normalization,
-                block_rows,
-                kv_heads,
-                block_position,
-            )?;
-            let blk_v = head_shaper.value_heads(&layer.value_projection, block_rows)?;
-            let ctx_k = head_shaper.rotated_heads(
-                &layer.key_projection,
-                &layer.key_head_normalization,
-                new_context_rows,
-                kv_heads,
-                context_position,
-            )?;
-            let ctx_v = head_shaper.value_heads(&layer.value_projection, new_context_rows)?;
-            let ring = context_state.append_context_to_ring(
-                head_shaper.runtime,
-                &ctx_k,
-                &ctx_v,
-                context_count,
-            )?;
-            (blk_k, blk_v, 0, ring)
-        };
+    let (block_keys, block_values, block_row_offset, ring) = if let Some(kv_proj) =
+        layer.key_value_projection.as_ref()
+    {
+        let (combined_k, combined_v) = project_fused_combined_key_value_heads(
+            head_shaper,
+            kv_proj,
+            &layer.key_head_normalization,
+            new_context_rows,
+            block_rows,
+            context_position,
+        )?;
+        let ring = context_state.append_context_to_ring(
+            head_shaper.runtime,
+            &combined_k,
+            &combined_v,
+            context_count,
+        )?;
+        (combined_k, combined_v, context_count, ring)
+    } else {
+        let block_position = context_position + context_count;
+        let (blk_k, blk_v) = head_shaper.project_unfused_kv(layer, block_rows, block_position)?;
+        let (ctx_k, ctx_v) =
+            head_shaper.project_unfused_kv(layer, new_context_rows, context_position)?;
+        let ring = context_state.append_context_to_ring(
+            head_shaper.runtime,
+            &ctx_k,
+            &ctx_v,
+            context_count,
+        )?;
+        (blk_k, blk_v, 0, ring)
+    };
     let inputs = DrafterRingGqaInputs {
         block_queries: queries,
         ring_keys: &ring.key_ring,
@@ -272,7 +253,7 @@ fn slice_retained_context_rows(
     )?)
 }
 
-fn project_attended_heads(
+pub(super) fn project_attended_heads(
     runtime: &MlxRuntime,
     layer: &DrafterLayerWeights,
     configuration: &DFlashDrafterConfiguration,
@@ -319,23 +300,10 @@ fn update_attended_key_value_rows(
         );
     }
     let block_position = context_position + new_context_rows.shape()[1];
-    let kv_heads = head_shaper.configuration.key_value_head_count;
-    let block_keys = head_shaper.rotated_heads(
-        &layer.key_projection,
-        &layer.key_head_normalization,
-        block_rows,
-        kv_heads,
-        block_position,
-    )?;
-    let block_values = head_shaper.value_heads(&layer.value_projection, block_rows)?;
-    let context_keys = head_shaper.rotated_heads(
-        &layer.key_projection,
-        &layer.key_head_normalization,
-        new_context_rows,
-        kv_heads,
-        context_position,
-    )?;
-    let context_values = head_shaper.value_heads(&layer.value_projection, new_context_rows)?;
+    let (block_keys, block_values) =
+        head_shaper.project_unfused_kv(layer, block_rows, block_position)?;
+    let (context_keys, context_values) =
+        head_shaper.project_unfused_kv(layer, new_context_rows, context_position)?;
     context_state.attended_rows(
         head_shaper.runtime,
         (&context_keys, &context_values),
@@ -355,21 +323,39 @@ fn project_fused_combined_key_value_heads(
     let configuration = head_shaper.configuration;
     let context_count = new_context_rows.shape()[1];
     let total_count = context_count + block_rows.shape()[1];
-    let key_value_width = configuration.key_value_head_count * configuration.head_dimension;
     let combined_rows = if context_count > 0 {
         runtime.concatenate_axis(&[new_context_rows, block_rows], 1)?
     } else {
         block_rows.retain()?
     };
     let projected_kv = key_value_projection.forward(runtime, &combined_rows)?;
-    let raw_keys = runtime.slice(
+    split_fused_kv_projections(
+        runtime,
+        configuration,
+        key_head_normalization,
         &projected_kv,
+        total_count,
+        context_position,
+    )
+}
+
+pub(super) fn split_fused_kv_projections(
+    runtime: &MlxRuntime,
+    configuration: &DFlashDrafterConfiguration,
+    key_head_normalization: &MlxArray,
+    projected_kv: &MlxArray,
+    total_count: i32,
+    first_position: i32,
+) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
+    let key_value_width = configuration.key_value_head_count * configuration.head_dimension;
+    let raw_keys = runtime.slice(
+        projected_kv,
         &[0, 0, 0],
         &[1, total_count, key_value_width],
         &[1, 1, 1],
     )?;
     let raw_values = runtime.slice(
-        &projected_kv,
+        projected_kv,
         &[0, 0, key_value_width],
         &[1, total_count, 2 * key_value_width],
         &[1, 1, 1],
@@ -380,7 +366,7 @@ fn project_fused_combined_key_value_heads(
         key_head_normalization,
         &raw_keys,
         total_count,
-        context_position,
+        first_position,
     )?;
     let head_values = shape_value_heads(runtime, configuration, &raw_values, total_count)?;
     Ok((rotated_keys, head_values))
@@ -413,7 +399,7 @@ fn attend_with_minimal_mask(
     Ok(runtime.masked_scaled_dot_product_attention(queries, keys, values, scale, &mask)?)
 }
 
-fn normalize_and_rotate_keys(
+pub(super) fn normalize_and_rotate_keys(
     runtime: &MlxRuntime,
     configuration: &DFlashDrafterConfiguration,
     key_head_normalization: &MlxArray,
@@ -443,7 +429,7 @@ fn normalize_and_rotate_keys(
     )?)
 }
 
-fn shape_value_heads(
+pub(super) fn shape_value_heads(
     runtime: &MlxRuntime,
     configuration: &DFlashDrafterConfiguration,
     raw_values: &MlxArray,
@@ -577,14 +563,14 @@ fn block_visibility_mask(
 }
 
 /// Projects rows to attention heads: `[1, rows, H]` → `[1, heads, rows, head_dim]`.
-struct HeadShaper<'shaping> {
-    runtime: &'shaping MlxRuntime,
-    configuration: &'shaping DFlashDrafterConfiguration,
+pub(super) struct HeadShaper<'shaping> {
+    pub(super) runtime: &'shaping MlxRuntime,
+    pub(super) configuration: &'shaping DFlashDrafterConfiguration,
 }
 
 impl HeadShaper<'_> {
     /// Projection, per-head RMS norm, then RoPE from `first_position` on.
-    fn rotated_heads(
+    pub(super) fn rotated_heads(
         &self,
         projection: &DrafterLinear,
         head_normalization: &MlxArray,
@@ -611,7 +597,61 @@ impl HeadShaper<'_> {
         )?)
     }
 
-    fn value_heads(
+    pub(super) fn project_queries(
+        &self,
+        layer: &DrafterLayerWeights,
+        rows: &MlxArray,
+        first_position: i32,
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        self.rotated_heads(
+            &layer.query_projection,
+            &layer.query_head_normalization,
+            rows,
+            self.configuration.attention_head_count,
+            first_position,
+        )
+    }
+
+    pub(super) fn project_layer_kv(
+        &self,
+        layer: &DrafterLayerWeights,
+        rows: &MlxArray,
+        first_position: i32,
+    ) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
+        if let Some(kv_proj) = layer.key_value_projection.as_ref() {
+            let projected = kv_proj.forward(self.runtime, rows)?;
+            return split_fused_kv_projections(
+                self.runtime,
+                self.configuration,
+                &layer.key_head_normalization,
+                &projected,
+                rows.shape()[1],
+                first_position,
+            );
+        }
+        self.project_unfused_kv(layer, rows, first_position)
+    }
+
+    pub(super) fn project_unfused_kv(
+        &self,
+        layer: &DrafterLayerWeights,
+        rows: &MlxArray,
+        first_position: i32,
+    ) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
+        let kv_heads = self.configuration.key_value_head_count;
+        Ok((
+            self.rotated_heads(
+                &layer.key_projection,
+                &layer.key_head_normalization,
+                rows,
+                kv_heads,
+                first_position,
+            )?,
+            self.value_heads(&layer.value_projection, rows)?,
+        ))
+    }
+
+    pub(super) fn value_heads(
         &self,
         projection: &DrafterLinear,
         rows: &MlxArray,

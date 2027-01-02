@@ -487,3 +487,78 @@ fn should_reject_inconsistent_block_sizes_convolutions_algorithms_and_out_of_ran
         ));
     }
 }
+
+#[test]
+fn should_parse_semi_ar_block_causal_temet_configuration_and_bypass_slot0_flag() {
+    let temet_doc = json!({
+        "architecture": "SemiARBlockCausalDFlash2",
+        "architectures": ["SemiARBlockCausalDFlash2"],
+        "hidden_size": 2304,
+        "intermediate_size": 6912,
+        "num_hidden_layers": 5,
+        "num_attention_heads": 32,
+        "num_key_value_heads": 8,
+        "head_dim": 128,
+        "sliding_window": 2048,
+        "rms_norm_eps": 1e-6,
+        "rope_theta": 10000.0,
+        "vocab_size": 201024,
+        "final_logit_softcapping": 30.0,
+        "dflash_config": {
+            "target_layer_ids": [5, 23, 41, 48],
+            "block_size": 8,
+            "mask_token_id": 200056,
+            "selector_rank": 256,
+            "selector_top_k": 16,
+            "conv_kernel_size": 2,
+            "conv_group_size": 16
+        },
+        "temet_v8_config": {
+            "bypass_slot0_selector": true
+        }
+    });
+    let configuration = DFlashDrafterConfiguration::from_config_document(&temet_doc)
+        .expect("Temet SemiARBlockCausalDFlash2 config parses");
+    assert_eq!(configuration.generation, DrafterGeneration::DFlash2);
+    assert!(configuration.is_semi_ar_block_causal);
+    assert!(configuration.bypass_slot0_selector);
+    assert_eq!(
+        configuration.layer_attention,
+        vec![DrafterLayerAttention::SlidingWindow; 5]
+    );
+    assert!(!configuration.layer_block_is_causal(0));
+    assert_eq!(
+        configuration.selector_softcap_mode,
+        SelectorSoftcapMode::AfterCorrection
+    );
+    assert_eq!(configuration.pre_edge_logit_softcap(), None);
+    assert_eq!(configuration.post_edge_logit_softcap(), Some(30.0));
+    assert_eq!(configuration.target_layer_count, None);
+
+    // Boundary: explicit before_correction overrides the Semi-AR default,
+    // and missing temet_v8_config leaves bypass_slot0_selector false.
+    let mut explicit_before = temet_doc.clone();
+    explicit_before["dflash_config"]["selector_softcap_mode"] = json!("before_correction");
+    explicit_before
+        .as_object_mut()
+        .unwrap()
+        .remove("temet_v8_config");
+    let before = DFlashDrafterConfiguration::from_config_document(&explicit_before)
+        .expect("explicit before_correction parses");
+    assert!(!before.bypass_slot0_selector);
+    assert_eq!(before.pre_edge_logit_softcap(), Some(30.0));
+    assert_eq!(before.post_edge_logit_softcap(), None);
+
+    // Negative: missing sliding_window without layer_types must fail closed.
+    let mut missing_window = temet_doc;
+    missing_window
+        .as_object_mut()
+        .unwrap()
+        .remove("sliding_window");
+    assert_eq!(
+        DFlashDrafterConfiguration::from_config_document(&missing_window),
+        Err(DFlashDrafterConfigurationError::Field {
+            field: "layer_types"
+        })
+    );
+}

@@ -7,6 +7,7 @@ use model_primitives::PerformanceAttribution;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::key_positions::{consecutive_positions, key_positions};
+use super::ring_slab_ops::{slice_contiguous_sequence_range, write_ring_prefix};
 
 mod slot_persistence;
 use crate::network::forward_error;
@@ -26,10 +27,34 @@ pub(crate) enum ConvolutionWindow {
 pub(crate) struct AttentionView {
     pub(crate) keys: MlxArray,
     pub(crate) values: MlxArray,
+    /// Optional row-contiguous backing slabs `[1, kv_heads, capacity, head_dim]`
+    /// (`capacity >= key_positions.shape()[0]`) so fused Metal SDPA reads active
+    /// keys without triggering hidden MLX `g2_copy` dispatches on sliced views.
+    pub(crate) keys_slab: Option<MlxArray>,
+    pub(crate) values_slab: Option<MlxArray>,
     /// `[query_count]`, float32.
     pub(crate) query_positions: MlxArray,
     /// `[key_count]`, float32.
     pub(crate) key_positions: MlxArray,
+}
+
+impl AttentionView {
+    pub(crate) fn contiguous_keys(&self) -> &MlxArray {
+        self.keys_slab.as_ref().unwrap_or(&self.keys)
+    }
+
+    pub(crate) fn contiguous_values(&self) -> &MlxArray {
+        self.values_slab.as_ref().unwrap_or(&self.values)
+    }
+}
+
+/// Updated KV views returned by [`SlotMemory::update_keys_and_values`].
+struct UpdatedSlotKv {
+    keys: MlxArray,
+    values: MlxArray,
+    keys_slab: Option<MlxArray>,
+    values_slab: Option<MlxArray>,
+    rotated_write_slot: Option<i32>,
 }
 
 /// A slot's keys and values: every token's for whole-context attention,
@@ -72,6 +97,15 @@ impl SlotShape {
     }
 }
 
+/// Deferred ring-buffer update captured during a full-window sliding verify
+/// pass so `commit_linear_verify` writes only the accepted prefix `[0..kept]`
+/// in place instead of reordering and copying the entire 1,024-token window.
+struct SlidingRingAppend {
+    new_keys: MlxArray,
+    new_values: MlxArray,
+    pre_ring_write_index: i32,
+}
+
 /// Transient rewind buffers recorded during a linear-chain speculative verify
 /// pass of `verified_token_count` rows so `commit_linear_verify` can roll
 /// sliding KV and all four short-convolution windows back to any kept prefix
@@ -80,6 +114,7 @@ pub(crate) struct SlotVerifyCommit {
     pre_position: i32,
     verified_token_count: i32,
     sliding_chronological_kv: Option<(MlxArray, MlxArray)>,
+    sliding_ring_append: Option<SlidingRingAppend>,
     convolution_windows: [Option<MlxArray>; 4],
 }
 
@@ -88,6 +123,10 @@ impl SlotVerifyCommit {
         if let Some((keys, values)) = &self.sliding_chronological_kv {
             arrays.push(keys);
             arrays.push(values);
+        }
+        if let Some(ring_append) = &self.sliding_ring_append {
+            arrays.push(&ring_append.new_keys);
+            arrays.push(&ring_append.new_values);
         }
         for window in self.convolution_windows.iter().flatten() {
             arrays.push(window);
@@ -139,6 +178,7 @@ impl SlotMemory {
             pre_position: self.next_position(),
             verified_token_count: 0,
             sliding_chronological_kv: None,
+            sliding_ring_append: None,
             convolution_windows: [None, None, None, None],
         });
     }
@@ -172,10 +212,26 @@ impl SlotMemory {
                 "kept linear verify token count is out of bounds",
             ));
         }
+        let target_position = commit.pre_position + kept_token_count;
+        if let Some(ring_append) = commit.sliding_ring_append {
+            self.commit_sliding_ring_append(
+                runtime,
+                ring_append,
+                target_position,
+                kept_token_count,
+            )?;
+            if kept_token_count < commit.verified_token_count {
+                self.rewind_convolution_windows(
+                    runtime,
+                    commit.convolution_windows,
+                    kept_token_count,
+                )?;
+            }
+            return Ok(true);
+        }
         if kept_token_count == commit.verified_token_count {
             return Ok(false);
         }
-        let target_position = commit.pre_position + kept_token_count;
         let discarded = commit.verified_token_count - kept_token_count;
         self.rewind_keys_and_values(
             runtime,
@@ -185,6 +241,41 @@ impl SlotMemory {
         )?;
         self.rewind_convolution_windows(runtime, commit.convolution_windows, kept_token_count)?;
         Ok(true)
+    }
+
+    fn commit_sliding_ring_append(
+        &mut self,
+        runtime: &MlxRuntime,
+        ring_append: SlidingRingAppend,
+        target_position: i32,
+        kept_token_count: i32,
+    ) -> Result<(), MlxRuntimeError> {
+        let SlotKeysAndValues::SlidingWindow(rotating) = &mut self.keys_and_values else {
+            return Err(forward_error(
+                "sliding ring append commit requires a sliding-window slot",
+            ));
+        };
+        let (Some(stored_keys), Some(stored_values)) = (rotating.keys(), rotating.values()) else {
+            return Err(forward_error(
+                "sliding slot missing ring slabs for deferred verify commit",
+            ));
+        };
+        let (updated_keys, updated_values, next_write_index) = write_ring_prefix(
+            runtime,
+            stored_keys,
+            stored_values,
+            &ring_append.new_keys,
+            &ring_append.new_values,
+            ring_append.pre_ring_write_index,
+            rotating.window_size(),
+            kept_token_count,
+        )?;
+        rotating.restore_from_blocks(
+            updated_keys,
+            updated_values,
+            target_position,
+            next_write_index,
+        )
     }
 
     fn rewind_keys_and_values(
@@ -289,7 +380,18 @@ impl SlotMemory {
     ) -> Result<AttentionView, MlxRuntimeError> {
         let first_new_position = self.next_position();
         let new_token_count = new_keys.shape()[2];
-        let (keys, values, rotated_write_slot) = self.update_keys_and_values(
+        let end_position = first_new_position + new_token_count;
+        if let Some(ring_view) = self.try_append_full_sliding_ring_batch(
+            runtime,
+            new_keys,
+            new_values,
+            first_new_position,
+            new_token_count,
+            end_position,
+        )? {
+            return Ok(ring_view);
+        }
+        let updated = self.update_keys_and_values(
             runtime,
             new_keys,
             new_values,
@@ -297,15 +399,100 @@ impl SlotMemory {
             new_token_count,
             performance_attribution,
         )?;
-        let end_position = first_new_position + new_token_count;
-        let key_count = keys.shape()[2];
-        self.record_verify_kv(new_token_count, &keys, &values)?;
+        let key_count = updated.keys.shape()[2];
+        self.record_verify_kv(new_token_count, &updated.keys, &updated.values)?;
         Ok(AttentionView {
             query_positions: consecutive_positions(runtime, first_new_position, end_position)?,
-            key_positions: key_positions(runtime, end_position, key_count, rotated_write_slot)?,
-            keys,
-            values,
+            key_positions: key_positions(
+                runtime,
+                end_position,
+                key_count,
+                updated.rotated_write_slot,
+            )?,
+            keys: updated.keys,
+            values: updated.values,
+            keys_slab: updated.keys_slab,
+            values_slab: updated.values_slab,
         })
+    }
+
+    /// Zero-reorder, row-contiguous multi-token update for a full sliding-window
+    /// ring buffer (`T = 2..=window_size`).
+    ///
+    /// Concatenates `[stored_ring, new_tokens]` directly (`[1, H, W + T, D]`,
+    /// row-contiguous) and pairs it with `[ring_positions, new_positions]` so
+    /// fused SDPA runs with zero `temporal_order` copies and zero hidden
+    /// `g2_copy` dispatches. During speculative verify, the ring slab is left
+    /// untouched until `commit_linear_verify(kept)` writes only `0..kept` rows.
+    fn try_append_full_sliding_ring_batch(
+        &mut self,
+        runtime: &MlxRuntime,
+        new_keys: &MlxArray,
+        new_values: &MlxArray,
+        first_new_position: i32,
+        new_token_count: i32,
+        end_position: i32,
+    ) -> Result<Option<AttentionView>, MlxRuntimeError> {
+        let SlotKeysAndValues::SlidingWindow(rotating) = &mut self.keys_and_values else {
+            return Ok(None);
+        };
+        let window_size = rotating.window_size();
+        if new_token_count <= 1
+            || new_token_count > window_size
+            || rotating.absolute_position() < window_size
+        {
+            return Ok(None);
+        }
+        let (Some(stored_keys), Some(stored_values)) = (rotating.keys(), rotating.values()) else {
+            return Ok(None);
+        };
+        let pre_ring_write_index = rotating.ring_write_index();
+        let attention_keys = runtime.concatenate_axis(&[stored_keys, new_keys], 2)?;
+        let attention_values = runtime.concatenate_axis(&[stored_values, new_values], 2)?;
+        let ring_positions = key_positions(
+            runtime,
+            first_new_position,
+            window_size,
+            Some(pre_ring_write_index),
+        )?;
+        let query_positions = consecutive_positions(runtime, first_new_position, end_position)?;
+        let all_key_positions =
+            runtime.concatenate_axis(&[&ring_positions, &query_positions], 0)?;
+
+        if let Some(recorder) = self.verify_recorder.as_mut() {
+            recorder.verified_token_count = new_token_count;
+            recorder.sliding_ring_append = Some(SlidingRingAppend {
+                new_keys: new_keys.retain()?,
+                new_values: new_values.retain()?,
+                pre_ring_write_index,
+            });
+        } else {
+            let (updated_keys, updated_values, next_write_index) = write_ring_prefix(
+                runtime,
+                stored_keys,
+                stored_values,
+                new_keys,
+                new_values,
+                pre_ring_write_index,
+                window_size,
+                new_token_count,
+            )?;
+            rotating.restore_from_blocks(
+                updated_keys,
+                updated_values,
+                end_position,
+                next_write_index,
+            )?;
+        }
+
+        Ok(Some(AttentionView {
+            keys: attention_keys,
+            values: attention_values,
+            keys_slab: None,
+            values_slab: None,
+            query_positions,
+            key_positions: all_key_positions,
+        }))
     }
 
     fn update_keys_and_values(
@@ -316,12 +503,20 @@ impl SlotMemory {
         first_new_position: i32,
         new_token_count: i32,
         performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<(MlxArray, MlxArray, Option<i32>), MlxRuntimeError> {
+    ) -> Result<UpdatedSlotKv, MlxRuntimeError> {
         match &mut self.keys_and_values {
             SlotKeysAndValues::WholeContext(growing) => {
                 let (keys, values) =
                     growing.update_and_fetch(runtime, new_keys, new_values, first_new_position)?;
-                Ok((keys, values, None))
+                let keys_slab = growing.keys_state().map(MlxArray::retain).transpose()?;
+                let values_slab = growing.values_state().map(MlxArray::retain).transpose()?;
+                Ok(UpdatedSlotKv {
+                    keys,
+                    values,
+                    keys_slab,
+                    values_slab,
+                    rotated_write_slot: None,
+                })
             }
             SlotKeysAndValues::SlidingWindow(rotating) => {
                 let (keys, values) = rotating.update_and_fetch(
@@ -334,7 +529,13 @@ impl SlotMemory {
                 // ring order. A prompt chunk comes back oldest first.
                 let rotated_write_slot =
                     (new_token_count == 1).then(|| rotating.ring_write_index());
-                Ok((keys, values, rotated_write_slot))
+                Ok(UpdatedSlotKv {
+                    keys,
+                    values,
+                    keys_slab: None,
+                    values_slab: None,
+                    rotated_write_slot,
+                })
             }
         }
     }
@@ -406,20 +607,4 @@ impl SlotMemory {
         }
         Ok(copy)
     }
-}
-
-fn slice_contiguous_sequence_range(
-    runtime: &MlxRuntime,
-    tensor: &MlxArray,
-    start: i32,
-    stop: i32,
-) -> Result<MlxArray, MlxRuntimeError> {
-    let shape = tensor.shape();
-    let sliced = runtime.slice(
-        tensor,
-        &[0, 0, start, 0],
-        &[shape[0], shape[1], stop, shape[3]],
-        &[1, 1, 1, 1],
-    )?;
-    Ok(runtime.build_contiguous_row_major_copy(&sliced)?)
 }

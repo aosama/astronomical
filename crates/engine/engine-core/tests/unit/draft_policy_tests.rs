@@ -39,9 +39,9 @@ fn should_select_verify_rows_with_headroom_caps_calibration_and_sanitization() {
     );
     assert_eq!(
         resident.headroom_capped_copy_rows(u64::MAX, 12 * 1024 * 1024),
-        16
+        24
     );
-    assert_eq!(resident.headroom_capped_copy_rows(u64::MAX, 0), 16);
+    assert_eq!(resident.headroom_capped_copy_rows(u64::MAX, 0), 24);
     assert_eq!(
         resident.headroom_capped_copy_rows(5 * 12 * 1024 * 1024, 12 * 1024 * 1024),
         6

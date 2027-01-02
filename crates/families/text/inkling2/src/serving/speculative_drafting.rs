@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 
-use engine_core::speculative_decoding::dflash_drafter::DFlashDraftTarget;
+use engine_core::speculative_decoding::dflash_drafter::{DFlashDraftTarget, SlotCandidates};
 use engine_core::speculative_decoding::draft_policy::DraftPolicy;
 use engine_core::speculative_decoding::drafter_discovery::DrafterPairing;
 use ipc_protocol::DraftingSkipReason;
@@ -27,9 +27,10 @@ use text_generation::execution_error::TextExecutionError;
 use text_generation::model::TextServingModel;
 use text_generation::serving_shell::draft_cost_ledger::HybridDraftRoundCostLedger;
 use text_generation::speculative::draft_round_target::{
-    DraftRoundModel, DraftTreePreparation, DrafterRoomDecision, RoundTree, VerifiedRoundTree,
+    DraftRoundModel, DraftTreePreparation, DrafterRoomDecision, RoundTree, ShortlistScoreRequest,
+    VerifiedRoundTree,
 };
-use text_generation::speculative::draft_session::is_contiguous_row_prefix;
+use text_generation::speculative::draft_session::{DraftSession, is_contiguous_row_prefix};
 use text_generation::speculative::draft_tree_size::{
     DraftTreeTargetShape, query_heads_per_key_value_head,
 };
@@ -45,8 +46,10 @@ use super::loaded_model::Inkling2LoadedModel;
 use crate::network::GraphEvaluation;
 use crate::request_memory::{Inkling2RequestMemory, Inkling2VerifyCommit};
 
-/// Discrete linear-chain verify-row widths for `DraftPolicy` on sparse MoE.
+/// Discrete linear-chain verify-row widths for standard 1-block DFlash2 on sparse MoE.
 const INKLING2_CANDIDATE_VERIFY_WIDTHS: &[usize] = &[1, 2, 4, 6, 8];
+/// Discrete linear-chain verify-row widths for 3-block Semi-AR DFlash2 (Temet).
+const INKLING2_SEMI_AR_CANDIDATE_VERIFY_WIDTHS: &[usize] = &[1, 2, 4, 6, 8, 12, 16, 20, 24];
 /// Maximum prompt-tail tap rows buffered across multi-chunk prompt prefill.
 pub(super) const MAX_PROMPT_TAP_HORIZON_ROWS: i32 = 4_096;
 
@@ -136,6 +139,20 @@ impl DraftRoundModel for Inkling2LoadedModel {
         true
     }
 
+    fn score_shortlist_candidates(
+        &self,
+        request: ShortlistScoreRequest<'_>,
+    ) -> Result<Option<SlotCandidates>, TextExecutionError> {
+        let Some(draft_vocabulary) = self.draft_vocabulary() else {
+            return Ok(None);
+        };
+        draft_vocabulary.score_candidates(
+            TextServingModel::runtime(self),
+            self.language_model().vocabulary_projection(),
+            request,
+        )
+    }
+
     fn prepare_draft_tree_kernels(
         &mut self,
         performance_attribution: &mut PerformanceAttribution,
@@ -153,7 +170,34 @@ impl DraftRoundModel for Inkling2LoadedModel {
     }
 
     fn reclaim_memory_for_drafter(&mut self, drafter_load_bytes: u64) -> DrafterRoomDecision {
-        self.make_room_for_drafter(drafter_load_bytes)
+        let limit_bytes = TextServingModel::runtime(self)
+            .memory_limits()
+            .active_memory_limit_bytes() as u64;
+        let needed_with_drafter = self
+            .memory_budget()
+            .floor_bytes()
+            .saturating_add(drafter_load_bytes);
+        if self.is_streamed_moe()
+            && self
+                .hold_experts_beside(needed_with_drafter, limit_bytes)
+                .is_ok()
+        {
+            let _ =
+                TextServingModel::runtime(self).synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+        }
+        let Ok(snapshot) = TextServingModel::runtime(self).memory_snapshot() else {
+            return DrafterRoomDecision::Unsupported;
+        };
+        let active_bytes = u64::try_from(snapshot.active_memory_bytes()).unwrap_or(0);
+        let free_bytes = limit_bytes.saturating_sub(active_bytes);
+        if free_bytes >= drafter_load_bytes {
+            DrafterRoomDecision::RoomSecured
+        } else {
+            DrafterRoomDecision::InsufficientRoom {
+                free_bytes,
+                required_bytes: drafter_load_bytes,
+            }
+        }
     }
 
     fn verify_tree_pass(
@@ -264,10 +308,23 @@ impl SpeculativeDecodeModel for Inkling2LoadedModel {
     }
 
     fn candidate_verify_widths(&self) -> &'static [usize] {
-        INKLING2_CANDIDATE_VERIFY_WIDTHS
+        if self
+            .draft_runtime()
+            .is_some_and(|runtime| runtime.drafter_configuration.max_semi_ar_blocks() > 1)
+        {
+            INKLING2_SEMI_AR_CANDIDATE_VERIFY_WIDTHS
+        } else {
+            INKLING2_CANDIDATE_VERIFY_WIDTHS
+        }
     }
 
     fn draft_round_target(&self) -> &Self::RoundTarget {
         self
+    }
+
+    fn configure_draft_session(&self, session: &mut DraftSession, input_token_ids: &[u32]) {
+        if let Some(draft_vocabulary) = self.draft_vocabulary() {
+            session.configure_dynamic_shortlist(draft_vocabulary.static_lookup(), input_token_ids);
+        }
     }
 }

@@ -11,7 +11,7 @@
 //! even the Metal 3 tree recurrence kernels are unavailable is no runtime
 //! installed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use engine_core::speculative_decoding::dflash_drafter::{
     DFlashDrafterConfiguration, DFlashDrafterWeights, DFlashDrafterWeightsError, DraftTreeOptions,
@@ -55,6 +55,7 @@ fn drafter_location(target_model_directory: &Path, drafter_directory: &Path) -> 
 
 /// The loaded drafter a session drafts with.
 pub struct SpeculativeDraftRuntime {
+    pub drafter_directory: PathBuf,
     pub drafter_configuration: DFlashDrafterConfiguration,
     pub drafter_weights: DFlashDrafterWeights,
     /// The tree size and search settings, chosen for this target's kind.
@@ -137,10 +138,19 @@ impl SpeculativeDraftRuntime {
         let tree_shape = model.target_tree_shape(drafter_block_size);
         let mut tree_options = draft_tree_options_for_target(tree_shape);
         tree_options.post_edge_logit_softcap = drafter_configuration.post_edge_logit_softcap();
+        tree_options.bypass_slot0_selector = drafter_configuration.bypass_slot0_selector;
+        if drafter_configuration.max_semi_ar_blocks() > 1 {
+            let semi_ar_budget = drafter_configuration
+                .max_semi_ar_blocks()
+                .saturating_mul(drafter_configuration.block_size as usize)
+                .saturating_sub(1);
+            tree_options.node_budget = semi_ar_budget.max(tree_options.node_budget);
+        }
         if let Some(override_budget) = node_budget_override {
             tree_options.node_budget = override_budget.max(1);
         }
         if tree_options.is_linear_chain()
+            || drafter_configuration.max_semi_ar_blocks() > 1
             || tree_options.node_budget <= super::draft_tree_size::MIXTURE_OF_EXPERTS_NODE_BUDGET
         {
             drafter_weights
@@ -159,6 +169,7 @@ impl SpeculativeDraftRuntime {
             "decode path: DFlash draft trees"
         );
         Ok(DraftRuntimeLoadOutcome::Loaded(Box::new(Self {
+            drafter_directory,
             drafter_configuration,
             drafter_weights,
             tree_options,

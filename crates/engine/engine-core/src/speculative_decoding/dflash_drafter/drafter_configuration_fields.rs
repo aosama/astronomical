@@ -4,13 +4,151 @@
 use serde_json::Value;
 
 use super::drafter_configuration::{
-    DFlashDrafterConfigurationError, DrafterGeneration, DrafterLayerAttention, SelectorSoftcapMode,
+    DFlashDrafterConfigurationError, DrafterGeneration, DrafterLayerAttention,
+    MultiLaneTapIndexing, SelectorSoftcapMode,
 };
+
+/// Which schema a drafter `config.json` uses: z-lab's flat document with
+/// `dflash_config`, or vLLM Speculators' `speculators_config` with transformer
+/// dimensions nested under `transformer_layer_config`.
+pub(super) enum ConfigLayout<'doc> {
+    ZLab {
+        document: &'doc Value,
+        dflash: &'doc Value,
+    },
+    Speculators {
+        document: &'doc Value,
+        transformer: &'doc Value,
+    },
+}
+
+impl<'doc> ConfigLayout<'doc> {
+    pub(super) fn model_container(&self) -> &'doc Value {
+        match self {
+            Self::ZLab { document, .. } => document,
+            Self::Speculators { transformer, .. } => transformer,
+        }
+    }
+
+    pub(super) fn drafting_container(&self) -> &'doc Value {
+        match self {
+            Self::ZLab { dflash, .. } => dflash,
+            Self::Speculators { document, .. } => document,
+        }
+    }
+
+    pub(super) fn tap_layer_field(&self) -> &'static str {
+        match self {
+            Self::ZLab { .. } => "target_layer_ids",
+            Self::Speculators { .. } => "aux_hidden_state_layer_ids",
+        }
+    }
+
+    pub(super) fn multi_lane_tap_indexing(&self) -> MultiLaneTapIndexing {
+        match self {
+            Self::ZLab { .. } => MultiLaneTapIndexing::PostLayer,
+            Self::Speculators { .. } => MultiLaneTapIndexing::PreLayer,
+        }
+    }
+}
+
+pub(super) fn resolve_config_layout(
+    document: &Value,
+    generation: DrafterGeneration,
+) -> Result<ConfigLayout<'_>, DFlashDrafterConfigurationError> {
+    if let Some(dflash) = document.get("dflash_config") {
+        return Ok(ConfigLayout::ZLab { document, dflash });
+    }
+    if document.get("speculators_config").is_none() {
+        return Err(DFlashDrafterConfigurationError::Field {
+            field: "dflash_config",
+        });
+    }
+    validate_speculators_algorithm(document, generation)?;
+    let transformer = document
+        .get("transformer_layer_config")
+        .filter(|value| value.is_object())
+        .ok_or(DFlashDrafterConfigurationError::Field {
+            field: "transformer_layer_config",
+        })?;
+    Ok(ConfigLayout::Speculators {
+        document,
+        transformer,
+    })
+}
+
+fn validate_speculators_algorithm(
+    document: &Value,
+    generation: DrafterGeneration,
+) -> Result<(), DFlashDrafterConfigurationError> {
+    let algorithm =
+        speculators_algorithm(document).ok_or(DFlashDrafterConfigurationError::Field {
+            field: "speculators_config.algorithm",
+        })?;
+    let expected_algorithm = match generation {
+        DrafterGeneration::DFlash => SPECULATORS_DFLASH_ALGORITHM,
+        DrafterGeneration::DFlash2 => SPECULATORS_DFLASH2_ALGORITHM,
+    };
+    if !matches!(
+        algorithm,
+        SPECULATORS_DFLASH_ALGORITHM | SPECULATORS_DFLASH2_ALGORITHM
+    ) {
+        return Err(DFlashDrafterConfigurationError::Unsupported {
+            field: "speculators_config.algorithm",
+        });
+    }
+    if algorithm != expected_algorithm {
+        return Err(DFlashDrafterConfigurationError::Inconsistent {
+            description: format!(
+                "speculators_config.algorithm `{algorithm}` conflicts with `{expected_algorithm}` architecture"
+            ),
+        });
+    }
+    Ok(())
+}
 
 const DFLASH_ARCHITECTURE: &str = "DFlashDraftModel";
 const DFLASH2_ARCHITECTURE: &str = "DFlash2DraftModel";
+const SEMIAR_DFLASH2_ARCHITECTURE: &str = "SemiARBlockCausalDFlash2";
 pub(super) const SPECULATORS_DFLASH_ALGORITHM: &str = "dflash";
 pub(super) const SPECULATORS_DFLASH2_ALGORITHM: &str = "dflash2";
+
+pub(super) fn is_semi_ar_block_causal(document: &Value) -> bool {
+    if document.get("architecture").and_then(Value::as_str) == Some(SEMIAR_DFLASH2_ARCHITECTURE) {
+        return true;
+    }
+    document
+        .get("architectures")
+        .and_then(Value::as_array)
+        .is_some_and(|architectures| {
+            architectures
+                .iter()
+                .any(|entry| entry.as_str() == Some(SEMIAR_DFLASH2_ARCHITECTURE))
+        })
+}
+
+pub(super) fn bypass_slot0_selector(document: &Value) -> bool {
+    document
+        .get("temet_v8_config")
+        .and_then(|section| section.get("bypass_slot0_selector"))
+        .or_else(|| document.get("bypass_slot0_selector"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub(super) fn semi_ar_block_count(document: &Value, is_semi_ar: bool) -> usize {
+    if !is_semi_ar {
+        return 1;
+    }
+    let declared = document
+        .get("dflash_config")
+        .and_then(|section| section.get("train_num_blocks"))
+        .or_else(|| document.get("train_num_blocks"))
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(3);
+    declared.clamp(1, 3)
+}
 
 /// True when `document` declares a DFlash or DFlash2 configuration in either
 /// z-lab's `dflash_config` layout or vLLM Speculators' `speculators_config`
@@ -37,6 +175,9 @@ pub(super) fn speculators_algorithm(document: &Value) -> Option<&str> {
 pub(super) fn read_generation(
     document: &Value,
 ) -> Result<DrafterGeneration, DFlashDrafterConfigurationError> {
+    if is_semi_ar_block_causal(document) {
+        return Ok(DrafterGeneration::DFlash2);
+    }
     let mut declares_dflash = false;
     let architectures = document.get("architectures").and_then(Value::as_array);
     for architecture in architectures.into_iter().flatten() {
@@ -166,14 +307,21 @@ pub(super) fn rope_theta(document: &Value) -> Result<f32, DFlashDrafterConfigura
 
 pub(super) fn layer_attention(
     document: &Value,
+    layer_count: i32,
+    is_semi_ar: bool,
 ) -> Result<Vec<DrafterLayerAttention>, DFlashDrafterConfigurationError> {
     let field = DFlashDrafterConfigurationError::Field {
         field: "layer_types",
     };
-    let layer_types = document
-        .get("layer_types")
-        .and_then(Value::as_array)
-        .ok_or(field.clone())?;
+    let Some(layer_types) = document.get("layer_types").and_then(Value::as_array) else {
+        if is_semi_ar && layer_count > 0 && document.get("sliding_window").is_some() {
+            return Ok(vec![
+                DrafterLayerAttention::SlidingWindow;
+                layer_count as usize
+            ]);
+        }
+        return Err(field);
+    };
     let mut attention_kinds = Vec::with_capacity(layer_types.len());
     for layer_type in layer_types {
         attention_kinds.push(match layer_type.as_str() {

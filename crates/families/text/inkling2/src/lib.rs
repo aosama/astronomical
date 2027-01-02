@@ -35,7 +35,7 @@ pub use chat::{
 };
 #[cfg(feature = "direct-mlx")]
 pub use serving::{
-    Inkling2ChatStart, Inkling2ChatStartup, Inkling2StartupError, Inkling2TextEngine,
-    start_inkling2_chat,
+    Inkling2ChatStart, Inkling2ChatStartup, Inkling2DecodeProfilerHarness, Inkling2StartupError,
+    Inkling2TextEngine, start_inkling2_chat,
 };
 pub use vision::PictureTiling;

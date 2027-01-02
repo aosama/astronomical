@@ -18,6 +18,8 @@
 
 #[cfg(target_os = "macos")]
 mod ane_picture_tower;
+mod decode_profiler_seam;
+mod draft_shortlist;
 mod engine;
 mod loaded_model;
 mod memory_budget;
@@ -31,6 +33,7 @@ mod speculative_drafting;
 mod startup;
 mod unused_loop_hooks;
 
+pub use decode_profiler_seam::Inkling2DecodeProfilerHarness;
 pub use engine::Inkling2TextEngine;
 pub use startup::{
     Inkling2ChatStart, Inkling2ChatStartup, Inkling2StartupError, start_inkling2_chat,

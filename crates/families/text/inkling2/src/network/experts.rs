@@ -11,6 +11,7 @@ mod expert_mixture;
 mod expert_pack_sources;
 mod expert_page;
 mod expert_store;
+mod grouped_fp_moe_kernels;
 mod in_memory_experts;
 mod packed_experts;
 mod router;

@@ -43,6 +43,20 @@ impl ExpertPage {
         self.down.append_arrays(&mut arrays);
         arrays
     }
+
+    pub(super) fn view_arrays(&self) -> Vec<&MlxArray> {
+        let mut arrays = Vec::new();
+        self.gate_and_up.append_one_expert_views(&mut arrays);
+        self.down.append_one_expert_views(&mut arrays);
+        arrays
+    }
+
+    pub(super) fn retained_with_views(&self) -> Result<Self, MlxRuntimeError> {
+        Ok(Self {
+            gate_and_up: self.gate_and_up.retained()?,
+            down: self.down.retained()?,
+        })
+    }
 }
 
 impl ExpertWeightPage for ExpertPage {

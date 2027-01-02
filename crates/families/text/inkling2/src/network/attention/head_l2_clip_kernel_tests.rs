@@ -5,9 +5,11 @@
 use mlx_bridge::MlxDtype;
 use serial_test::file_serial;
 
-use crate::network::attention::head_l2_clip_kernel::try_head_l2_clip;
+use crate::network::attention::head_l2_clip_kernel::{
+    try_head_l2_clip, try_head_unit_rms_transpose,
+};
 use crate::network::attention::head_vectors::{
-    clipped_key_heads_composed, query_heads_l2_composed,
+    clipped_key_heads_composed, query_heads_l2_composed, unit_value_heads_composed,
 };
 use crate::network::attention::relative_sink_sdpa_kernels::relative_sink_sdpa_kernels_tests::{
     assert_arrays_within_tolerance, test_mlx_runtime,
@@ -122,4 +124,17 @@ fn should_match_composed_head_l2_clip_for_queries_keys_and_relative_states() {
     .expect("fused k")
     .expect("k kernel active");
     assert_arrays_within_tolerance(&runtime, "keys", &expected_k, &actual_k, MlxDtype::BFloat16);
+
+    // Values (unit RMS norm without weight, contiguous transposed `[1, 8, T, 128]`)
+    let expected_v = unit_value_heads_composed(&runtime, &k_in, &shape, 1e-6).expect("composed v");
+    let actual_v = try_head_unit_rms_transpose(&runtime, &k_in, 8, 128, 1e-6)
+        .expect("fused v")
+        .expect("v kernel active");
+    assert_arrays_within_tolerance(
+        &runtime,
+        "values_unit_rms",
+        &expected_v,
+        &actual_v,
+        MlxDtype::BFloat16,
+    );
 }

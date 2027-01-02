@@ -134,3 +134,29 @@ fn should_select_compact_or_expanded_shortlist_limits_by_spare_headroom() {
         (COMPACT_CODE_TOKEN_LIMIT, 100)
     );
 }
+
+#[test]
+fn should_parse_drafter_hot_vocab_json_and_reject_invalid_or_out_of_range_ids() {
+    let valid_payload = br#"{"vocab_size": 4, "token_ids": [13, 11, 13, 220, 25]}"#;
+    assert_eq!(
+        super::parse_hot_vocab_token_ids_json(valid_payload, 1_000),
+        Some(vec![13, 11, 220, 25])
+    );
+    // Negative: out-of-range id, empty list, oversized (>=85%), or malformed JSON.
+    assert_eq!(
+        super::parse_hot_vocab_token_ids_json(valid_payload, 200),
+        None
+    );
+    assert_eq!(
+        super::parse_hot_vocab_token_ids_json(br#"{"token_ids": []}"#, 1_000),
+        None
+    );
+    assert_eq!(
+        super::parse_hot_vocab_token_ids_json(br#"{"token_ids": [0, 1, 2, 3, 4]}"#, 5),
+        None
+    );
+    assert_eq!(
+        super::parse_hot_vocab_token_ids_json(b"invalid", 1_000),
+        None
+    );
+}

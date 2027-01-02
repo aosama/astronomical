@@ -23,11 +23,11 @@ use text_generation::model::TextServingModel;
 use text_generation::model::memory_breakdown::TextModelMemoryOwnership;
 use text_generation::model::text_model::TextModel;
 use text_generation::serving_shell::draft_cost_ledger::HybridDraftRoundCostLedger;
-use text_generation::speculative::draft_round_target::DrafterRoomDecision;
 use text_generation::speculative::engine_draft_runtime::SpeculativeDraftRuntime;
 use text_generation::speculative::speculative_decode_driver::SpeculativeDecodeModel;
 use text_generation::{RequestDecoderStateStack, TextInferenceRequest};
 
+use super::draft_shortlist::Inkling2DraftVocabulary;
 use super::engine::Inkling2EngineRequest;
 use super::memory_budget::{
     ExpertHolding, PictureMemoryCost, RequestMemoryCost, ResidentMemoryBudget,
@@ -62,6 +62,8 @@ pub struct Inkling2LoadedModel {
     persistence_layout: AstroDecoderStateCacheLayout,
     /// Hosted DFlash2 speculative drafter, when one pairs and fits under the limit.
     draft_runtime: Option<SpeculativeDraftRuntime>,
+    /// Compact two-tier static + dynamic shortlist output head for DFlash2 drafting.
+    draft_vocabulary: Option<Inkling2DraftVocabulary>,
     draft_model_status: DraftModelStatus,
     draft_load_skip_reason: Option<DraftingSkipReason>,
     draft_cost_ledger: HybridDraftRoundCostLedger,
@@ -119,6 +121,7 @@ impl Inkling2LoadedModel {
             model,
             picture_tower,
             draft_runtime: None,
+            draft_vocabulary: None,
             draft_model_status: DraftModelStatus::None,
             draft_load_skip_reason: None,
             draft_cost_ledger: HybridDraftRoundCostLedger::new(),
@@ -132,6 +135,17 @@ impl Inkling2LoadedModel {
 
     pub(super) fn draft_runtime(&self) -> Option<&SpeculativeDraftRuntime> {
         self.draft_runtime.as_ref()
+    }
+
+    pub(super) fn draft_vocabulary(&self) -> Option<&Inkling2DraftVocabulary> {
+        self.draft_vocabulary.as_ref()
+    }
+
+    pub(super) fn install_draft_vocabulary(
+        &mut self,
+        draft_vocabulary: Option<Inkling2DraftVocabulary>,
+    ) {
+        self.draft_vocabulary = draft_vocabulary;
     }
 
     pub(super) fn draft_model_status(&self) -> &DraftModelStatus {
@@ -183,38 +197,6 @@ impl Inkling2LoadedModel {
             && self.expert_memory_mode() != ExpertMemoryMode::Resident
     }
 
-    /// Reclaims streamed-expert cache headroom if needed so a paired DFlash2
-    /// drafter can load cleanly under the active memory limit.
-    pub(super) fn make_room_for_drafter(&mut self, required_bytes: u64) -> DrafterRoomDecision {
-        let limit_bytes = self.runtime.memory_limits().active_memory_limit_bytes() as u64;
-        let needed_with_drafter = self
-            .memory_budget
-            .floor_bytes()
-            .saturating_add(required_bytes);
-        if self.is_streamed_moe()
-            && self
-                .hold_experts_beside(needed_with_drafter, limit_bytes)
-                .is_ok()
-        {
-            let _ = self
-                .runtime
-                .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
-        }
-        let Ok(snapshot) = self.runtime.memory_snapshot() else {
-            return DrafterRoomDecision::Unsupported;
-        };
-        let active_bytes = u64::try_from(snapshot.active_memory_bytes()).unwrap_or(0);
-        let free_bytes = limit_bytes.saturating_sub(active_bytes);
-        if free_bytes >= required_bytes {
-            DrafterRoomDecision::RoomSecured
-        } else {
-            DrafterRoomDecision::InsufficientRoom {
-                free_bytes,
-                required_bytes,
-            }
-        }
-    }
-
     pub(super) fn embed_tokens_for_verify(
         &self,
         token_ids: &[u32],
@@ -233,7 +215,7 @@ impl Inkling2LoadedModel {
 
     /// When experts stream from the SSD, gives the `astro_expert_cache`
     /// what `limit_bytes` leaves beside `needed_bytes`.
-    fn hold_experts_beside(
+    pub(super) fn hold_experts_beside(
         &self,
         needed_bytes: u64,
         limit_bytes: u64,

@@ -1,6 +1,5 @@
 //! Every expert of every layer, kept in memory.
 
-use engine_core::expert_paging::ExpertSlotPage;
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -42,7 +41,7 @@ impl ExpertStore for InMemoryExperts {
             .get(layer)
             .ok_or_else(|| forward_error("a layer has no experts in the store"))?;
         Ok(LocatedExperts {
-            page: layer_experts.retained_page()?,
+            page: layer_experts.retained_with_views()?,
             // Every expert sits at its own index.
             table_rows: expert_indices.retain()?,
         })
@@ -51,6 +50,13 @@ impl ExpertStore for InMemoryExperts {
     fn held_arrays(&self, layer: usize) -> Vec<&MlxArray> {
         match self.layers.get(layer) {
             Some(layer_experts) => layer_experts.arrays(),
+            None => Vec::new(),
+        }
+    }
+
+    fn held_view_arrays(&self, layer: usize) -> Vec<&MlxArray> {
+        match self.layers.get(layer) {
+            Some(layer_experts) => layer_experts.view_arrays(),
             None => Vec::new(),
         }
     }
