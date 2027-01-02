@@ -120,7 +120,8 @@ impl Layer {
         let attended = self.post_attention_convolution.apply(
             runtime,
             &attended,
-            slot.convolution_window(ConvolutionWindow::PostAttention),
+            slot,
+            ConvolutionWindow::PostAttention,
         )?;
         let (residual, completed_blocks) =
             self.block_residual(runtime, stream, &attended, &normed_partial)?;
@@ -144,7 +145,8 @@ impl Layer {
         let mixture = self.post_expert_convolution.apply(
             runtime,
             &mixture,
-            slot.convolution_window(ConvolutionWindow::PostExpert),
+            slot,
+            ConvolutionWindow::PostExpert,
         )?;
         let partial_block = runtime.add(&residual, &widened(runtime, &mixture)?)?;
         Ok(BlockStream {

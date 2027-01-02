@@ -22,6 +22,7 @@ use super::vision_tower_attention::{
 use super::vision_tower_projection::{
     VisionProjectionRole, VisionTowerBuildOptions, append_vision_affine_projection,
 };
+use super::vision_tower_validation::{validate_patch_bucket, validate_tower_weights};
 use crate::graph_interface::{GraphFeature, GraphInterface, GraphInterfaceError};
 
 pub const VISION_PATCH_INPUTS_NAME: &str = "patch_inputs";
@@ -41,7 +42,23 @@ pub fn vision_function_name_for_patches(patch_count: usize) -> String {
     format!("patches_{patch_count}")
 }
 
-/// Architecture dimensions of a Qwen3.5 Vision Transformer tower.
+/// Which Vision Transformer family's conventions govern sequence framing,
+/// activations, position interpolation, and 2D rotary embeddings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VisionTowerVariant {
+    /// Qwen3.5 / Qwen4 ViT: no class token, no pre-norm, `merger.norm` present,
+    /// tanh-approximation GELU in blocks, `align_corners = true` position
+    /// interpolation, 0-based `(row, col)` 2D RoPE.
+    #[default]
+    Qwen3_5,
+    /// Inkling-2 ViT (`inkling2_vision`): leading baked `[CLS]` token padded to
+    /// `patch_count + 64` for 64-element ANE alignment, `pre_layernorm` before
+    /// block 0, no `merger.norm`, exact GELU in blocks, `align_corners = false`
+    /// position interpolation, 1-based `(col + 1, row + 1)` 2D RoPE (`[CLS]` at 0).
+    Inkling2,
+}
+
+/// Architecture dimensions of a Vision Transformer tower.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VisionTowerShape {
     pub patch_input_channels: usize,
@@ -51,10 +68,17 @@ pub struct VisionTowerShape {
     pub spatial_merge_size: usize,
     pub output_channels: usize,
     pub layer_norm_epsilon: f32,
+    pub variant: VisionTowerVariant,
 }
 
+/// Trailing masked pad count (`1` `[CLS]` + `63` zero-pad = `64`) added to
+/// Inkling-2 vision buckets so every ANE spatial sequence length stays a clean
+/// multiple of 64.
+pub const INKLING2_VISION_SEQUENCE_PADDING: usize = 64;
+
 impl VisionTowerShape {
-    /// Builds a validated vision tower shape from explicit channel and block dimensions.
+    /// Builds a validated Qwen3.5/Qwen4 vision tower shape from explicit channel
+    /// and block dimensions.
     #[must_use]
     pub const fn new(
         patch_input_channels: usize,
@@ -65,6 +89,31 @@ impl VisionTowerShape {
         output_channels: usize,
         layer_norm_epsilon: f32,
     ) -> Self {
+        Self::with_variant(
+            patch_input_channels,
+            hidden_channels,
+            head_count,
+            intermediate_channels,
+            spatial_merge_size,
+            output_channels,
+            layer_norm_epsilon,
+            VisionTowerVariant::Qwen3_5,
+        )
+    }
+
+    /// Builds a validated vision tower shape for an explicit [`VisionTowerVariant`].
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub const fn with_variant(
+        patch_input_channels: usize,
+        hidden_channels: usize,
+        head_count: usize,
+        intermediate_channels: usize,
+        spatial_merge_size: usize,
+        output_channels: usize,
+        layer_norm_epsilon: f32,
+        variant: VisionTowerVariant,
+    ) -> Self {
         Self {
             patch_input_channels,
             hidden_channels,
@@ -73,6 +122,16 @@ impl VisionTowerShape {
             spatial_merge_size,
             output_channels,
             layer_norm_epsilon,
+            variant,
+        }
+    }
+
+    /// Sequence length processed by the transformer blocks for a `patch_count` bucket.
+    #[must_use]
+    pub const fn sequence_length_for_patches(&self, patch_count: usize) -> usize {
+        match self.variant {
+            VisionTowerVariant::Qwen3_5 => patch_count,
+            VisionTowerVariant::Inkling2 => patch_count + INKLING2_VISION_SEQUENCE_PADDING,
         }
     }
 
@@ -147,13 +206,20 @@ pub struct VisionBlockWeights<'a> {
     pub mlp_fc2: VisionAffineWeights<'a>,
 }
 
-/// Complete weight set for compiling a Qwen3.5 vision tower into Core ML MIL.
+/// Complete weight set for compiling a Vision Transformer tower into Core ML MIL.
 pub struct VisionTowerWeights<'a> {
     /// Patch projection weight pre-transposed to `[hidden_channels, C, T, H, W]`
     /// so flattened `C,T,H,W` patch vectors project directly via 1×1 convolution.
     pub patch_embed: VisionAffineWeights<'a>,
+    /// Baked `[CLS]` embedding (`class_embedding + cls_position_embedding`,
+    /// `[hidden_channels]`), required for [`VisionTowerVariant::Inkling2`].
+    pub class_token_fp16: Option<&'a [u16]>,
+    /// Optional LayerNorm applied before block 0 (`pre_layernorm` in Inkling-2).
+    pub pre_norm: Option<VisionLayerNormWeights<'a>>,
     pub blocks: Vec<VisionBlockWeights<'a>>,
-    pub merger_norm: VisionLayerNormWeights<'a>,
+    /// Optional LayerNorm applied before the 2×2 spatial merger (present in
+    /// Qwen3.5/Qwen4, absent in Inkling-2).
+    pub merger_norm: Option<VisionLayerNormWeights<'a>>,
     pub merger_fc1: VisionAffineWeights<'a>,
     pub merger_fc2: VisionAffineWeights<'a>,
 }
@@ -206,6 +272,7 @@ fn vision_bucket_input_features(
     shape: VisionTowerShape,
     patch_count: usize,
 ) -> Result<Vec<GraphFeature>, VisionTowerError> {
+    let sequence_length = shape.sequence_length_for_patches(patch_count);
     Ok(vec![
         GraphFeature::new(
             VISION_PATCH_INPUTS_NAME,
@@ -220,14 +287,14 @@ fn vision_bucket_input_features(
         GraphFeature::new(
             VISION_ROTARY_COSINES_NAME,
             shape.head_dimension(),
-            patch_count,
+            sequence_length,
         )?,
         GraphFeature::new(
             VISION_ROTARY_SINES_NAME,
             shape.head_dimension(),
-            patch_count,
+            sequence_length,
         )?,
-        GraphFeature::new(VISION_ATTENTION_MASK_NAME, patch_count, 1)?,
+        GraphFeature::new(VISION_ATTENTION_MASK_NAME, sequence_length, 1)?,
     ])
 }
 
@@ -314,28 +381,24 @@ fn build_vision_bucket_graph(
     let rotary_sines = graph.input(input_features.next().expect("rotary_sines"));
     let attention_mask_input = graph.input(input_features.next().expect("attention_mask"));
 
+    let sequence_length = shape.sequence_length_for_patches(patch_count);
     let rotary_cosines_4d = graph.reshape(
         &rotary_cosines,
-        &[1, 1, shape.head_dimension(), patch_count],
+        &[1, 1, shape.head_dimension(), sequence_length],
     )?;
-    let rotary_sines_4d =
-        graph.reshape(&rotary_sines, &[1, 1, shape.head_dimension(), patch_count])?;
-    let attention_mask_4d = graph.reshape(&attention_mask_input, &[1, 1, 1, patch_count])?;
+    let rotary_sines_4d = graph.reshape(
+        &rotary_sines,
+        &[1, 1, shape.head_dimension(), sequence_length],
+    )?;
+    let attention_mask_4d = graph.reshape(&attention_mask_input, &[1, 1, 1, sequence_length])?;
 
-    let projected_patches = append_vision_affine_projection(
+    let mut hidden_states = append_vision_stem(
         &mut graph,
         &patch_inputs,
-        weights.patch_embed,
-        shape.hidden_channels,
-        shape.patch_input_channels,
-        options.projection_encoding,
-        VisionProjectionRole::PatchEmbed,
-        options.contraction_part_width,
-    )?;
-    let mut hidden_states = graph.binary(
-        BinaryOperation::Add,
-        &projected_patches,
         &position_embeddings,
+        shape,
+        weights,
+        options,
     )?;
 
     for block_weights in &weights.blocks {
@@ -344,7 +407,7 @@ fn build_vision_bucket_graph(
             &hidden_states,
             shape,
             *block_weights,
-            patch_count,
+            sequence_length,
             &rotary_cosines_4d,
             &rotary_sines_4d,
             &attention_mask_4d,
@@ -362,6 +425,52 @@ fn build_vision_bucket_graph(
     )?;
     graph.output(VISION_EMBEDDINGS_OUTPUT_NAME, &merged_embeddings)?;
     Ok(graph)
+}
+
+fn append_vision_stem(
+    graph: &mut MilGraph,
+    patch_inputs: &GraphValue,
+    position_embeddings: &GraphValue,
+    shape: VisionTowerShape,
+    weights: &VisionTowerWeights<'_>,
+    options: VisionTowerBuildOptions,
+) -> Result<GraphValue, VisionTowerError> {
+    let projected_patches = append_vision_affine_projection(
+        graph,
+        patch_inputs,
+        weights.patch_embed,
+        shape.hidden_channels,
+        shape.patch_input_channels,
+        options.projection_encoding,
+        VisionProjectionRole::PatchEmbed,
+        options.contraction_part_width,
+    )?;
+    let mut hidden_states = graph.binary(
+        BinaryOperation::Add,
+        &projected_patches,
+        position_embeddings,
+    )?;
+    if let Some(class_token_fp16) = weights.class_token_fp16 {
+        let class_token =
+            graph.fp16_weight_blob(&[1, shape.hidden_channels, 1, 1], class_token_fp16)?;
+        let with_class = graph.concat(&[&class_token, &hidden_states], 3)?;
+        let trailing_pad_count = INKLING2_VISION_SEQUENCE_PADDING - 1;
+        let zero_pad = graph.fp16_weight_blob(
+            &[1, shape.hidden_channels, 1, trailing_pad_count],
+            &vec![0_u16; shape.hidden_channels * trailing_pad_count],
+        )?;
+        hidden_states = graph.concat(&[&with_class, &zero_pad], 3)?;
+    }
+    if let Some(pre_norm) = weights.pre_norm {
+        hidden_states = affine_layer_norm(
+            graph,
+            &hidden_states,
+            pre_norm,
+            shape.hidden_channels,
+            shape.layer_norm_epsilon,
+        )?;
+    }
+    Ok(hidden_states)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -414,7 +523,11 @@ fn append_vision_block(
         VisionProjectionRole::Mlp,
         options.contraction_part_width,
     )?;
-    let mlp_activated = graph.gelu(&mlp_hidden, GeluMode::TanhApproximation)?;
+    let block_gelu_mode = match shape.variant {
+        VisionTowerVariant::Qwen3_5 => GeluMode::TanhApproximation,
+        VisionTowerVariant::Inkling2 => GeluMode::Exact,
+    };
+    let mlp_activated = graph.gelu(&mlp_hidden, block_gelu_mode)?;
     let mlp_output = append_vision_affine_projection(
         graph,
         &mlp_activated,
@@ -510,13 +623,20 @@ fn append_patch_merger(
     patch_count: usize,
     options: VisionTowerBuildOptions,
 ) -> Result<GraphValue, VisionTowerError> {
-    let normalized = affine_layer_norm(
-        graph,
-        hidden_states,
-        weights.merger_norm,
-        shape.hidden_channels,
-        shape.layer_norm_epsilon,
-    )?;
+    let patch_states = match shape.variant {
+        VisionTowerVariant::Qwen3_5 => hidden_states.clone(),
+        VisionTowerVariant::Inkling2 => graph.slice_axis(hidden_states, 3, 1, patch_count)?,
+    };
+    let normalized = match weights.merger_norm {
+        Some(merger_norm) => affine_layer_norm(
+            graph,
+            &patch_states,
+            merger_norm,
+            shape.hidden_channels,
+            shape.layer_norm_epsilon,
+        )?,
+        None => patch_states,
+    };
     let merge_area = shape.spatial_merge_area();
     let merged_token_count = patch_count / merge_area;
     let merger_input_channels = shape.merger_input_channels();
@@ -569,123 +689,6 @@ fn affine_layer_norm(
     let shift = graph.fp16_weight_blob(&[1, channel_count, 1, 1], norm.bias_fp16)?;
     let scaled = graph.binary(BinaryOperation::Multiply, &normalized, &gain)?;
     Ok(graph.binary(BinaryOperation::Add, &scaled, &shift)?)
-}
-
-fn validate_patch_bucket(
-    shape: VisionTowerShape,
-    patch_count: usize,
-) -> Result<(), VisionTowerError> {
-    let merge_area = shape.spatial_merge_area();
-    if patch_count == 0 || !patch_count.is_multiple_of(merge_area) {
-        return Err(VisionTowerError::InvalidPatchBucket {
-            patch_count,
-            merge_area,
-        });
-    }
-    Ok(())
-}
-
-fn validate_tower_weights(
-    shape: VisionTowerShape,
-    weights: &VisionTowerWeights<'_>,
-) -> Result<(), VisionTowerError> {
-    if weights.blocks.is_empty() {
-        return Err(VisionTowerError::EmptyBlockStack);
-    }
-    check_affine(
-        "patch_embed",
-        weights.patch_embed,
-        shape.hidden_channels,
-        shape.patch_input_channels,
-    )?;
-    for block in &weights.blocks {
-        check_norm("block.norm1", block.norm1, shape.hidden_channels)?;
-        check_affine(
-            "block.attn.qkv",
-            block.qkv,
-            shape.hidden_channels * 3,
-            shape.hidden_channels,
-        )?;
-        check_affine(
-            "block.attn.proj",
-            block.attn_proj,
-            shape.hidden_channels,
-            shape.hidden_channels,
-        )?;
-        check_norm("block.norm2", block.norm2, shape.hidden_channels)?;
-        check_affine(
-            "block.mlp.linear_fc1",
-            block.mlp_fc1,
-            shape.intermediate_channels,
-            shape.hidden_channels,
-        )?;
-        check_affine(
-            "block.mlp.linear_fc2",
-            block.mlp_fc2,
-            shape.hidden_channels,
-            shape.intermediate_channels,
-        )?;
-    }
-    let merger_in = shape.merger_input_channels();
-    check_norm("merger.norm", weights.merger_norm, shape.hidden_channels)?;
-    check_affine(
-        "merger.linear_fc1",
-        weights.merger_fc1,
-        merger_in,
-        merger_in,
-    )?;
-    check_affine(
-        "merger.linear_fc2",
-        weights.merger_fc2,
-        shape.output_channels,
-        merger_in,
-    )
-}
-
-fn check_affine(
-    tensor_name: &'static str,
-    weights: VisionAffineWeights<'_>,
-    output_channels: usize,
-    input_channels: usize,
-) -> Result<(), VisionTowerError> {
-    let expected_weight = output_channels * input_channels;
-    if weights.weight_fp16.len() != expected_weight {
-        return Err(VisionTowerError::WeightLength {
-            tensor_name,
-            expected: expected_weight,
-            actual: weights.weight_fp16.len(),
-        });
-    }
-    if weights.bias_fp16.len() != output_channels {
-        return Err(VisionTowerError::WeightLength {
-            tensor_name,
-            expected: output_channels,
-            actual: weights.bias_fp16.len(),
-        });
-    }
-    Ok(())
-}
-
-fn check_norm(
-    tensor_name: &'static str,
-    norm: VisionLayerNormWeights<'_>,
-    channels: usize,
-) -> Result<(), VisionTowerError> {
-    if norm.weight_fp16.len() != channels {
-        return Err(VisionTowerError::WeightLength {
-            tensor_name,
-            expected: channels,
-            actual: norm.weight_fp16.len(),
-        });
-    }
-    if norm.bias_fp16.len() != channels {
-        return Err(VisionTowerError::WeightLength {
-            tensor_name,
-            expected: channels,
-            actual: norm.bias_fp16.len(),
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]

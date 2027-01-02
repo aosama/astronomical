@@ -28,36 +28,60 @@ pub(super) struct ForwardPass<'forward> {
     pub(super) context: ForwardContext<'forward>,
     pub(super) request_memory: &'forward mut Inkling2RequestMemory,
     pub(super) graph_evaluation: GraphEvaluation,
+    pub(super) tap_layer_ids: &'forward [i32],
 }
 
 impl ForwardPass<'_> {
     /// Walks the plan over `embeddings` and returns the stream after the
-    /// last layer.
-    pub(super) fn run(&mut self, embeddings: &MlxArray) -> Result<BlockStream, MlxRuntimeError> {
+    /// last layer together with any post-layer visit taps requested in
+    /// `tap_layer_ids` (entries matching `plan.memory_slots().len()` are
+    /// filled by the caller after `OutputHead::final_rows`).
+    pub(super) fn run(
+        &mut self,
+        embeddings: &MlxArray,
+    ) -> Result<(BlockStream, Vec<Option<MlxArray>>), MlxRuntimeError> {
         let mut stream = BlockStream::opening(embeddings)?;
         let mut core_entry: Option<BlockStream> = None;
         let mut message_bank: Option<MessageBank> = None;
+        let mut captured_taps: Vec<Option<MlxArray>> =
+            (0..self.tap_layer_ids.len()).map(|_| None).collect();
         for step in self.model.plan().steps() {
             match step {
                 PlanStep::MarkCoreEntry => core_entry = Some(stream.retained()?),
                 PlanStep::StartNextPass => {
-                    let entry = core_entry
-                        .as_ref()
-                        .ok_or_else(|| forward_error("a pass restarted before the core began"))?;
-                    message_bank = Some(LoopMessages::bank(
-                        self.context.runtime,
-                        &stream,
-                        entry,
-                        self.context.description.rms_norm_epsilon,
-                    )?);
-                    stream = entry.retained()?;
+                    let (next_bank, reset_stream) =
+                        self.advance_next_pass(&stream, core_entry.as_ref())?;
+                    message_bank = Some(next_bank);
+                    stream = reset_stream;
                 }
                 PlanStep::RunLayer(layer_run) => {
                     stream = self.run_layer(*layer_run, &stream, message_bank.as_ref())?;
+                    record_layer_taps(
+                        self.tap_layer_ids,
+                        layer_run.memory_slot,
+                        &stream.partial_block,
+                        &mut captured_taps,
+                    )?;
                 }
             }
         }
-        Ok(stream)
+        Ok((stream, captured_taps))
+    }
+
+    fn advance_next_pass(
+        &self,
+        stream: &BlockStream,
+        core_entry: Option<&BlockStream>,
+    ) -> Result<(MessageBank, BlockStream), MlxRuntimeError> {
+        let entry =
+            core_entry.ok_or_else(|| forward_error("a pass restarted before the core began"))?;
+        let next_bank = LoopMessages::bank(
+            self.context.runtime,
+            stream,
+            entry,
+            self.context.description.rms_norm_epsilon,
+        )?;
+        Ok((next_bank, entry.retained()?))
     }
 
     fn run_layer(
@@ -90,4 +114,20 @@ impl ForwardPass<'_> {
         }
         Ok(output)
     }
+}
+
+fn record_layer_taps(
+    tap_layer_ids: &[i32],
+    memory_slot: usize,
+    partial_block: &MlxArray,
+    captured_taps: &mut [Option<MlxArray>],
+) -> Result<(), MlxRuntimeError> {
+    let visit_index = i32::try_from(memory_slot)
+        .map_err(|_| forward_error("a layer visit index exceeded the MLX int32 range"))?;
+    for (tap_slot, &requested_visit) in tap_layer_ids.iter().enumerate() {
+        if requested_visit == visit_index {
+            captured_taps[tap_slot] = Some(partial_block.retain()?);
+        }
+    }
+    Ok(())
 }

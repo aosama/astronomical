@@ -63,6 +63,9 @@ pub fn select_path(
             slot,
             candidate_count: configuration.lattice_candidate_count(),
             rank: weights.predecessor_codebook.rank(),
+            post_edge_logit_softcap: configuration
+                .post_edge_logit_softcap()
+                .map(|cap| cap as f32),
         };
         let slot_choice = choose_slot(
             &slot_view,
@@ -107,12 +110,31 @@ pub(super) fn kept_candidates(
     configuration: &DFlashDrafterConfiguration,
     proposal_logits: &MlxArray,
 ) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
-    model_primitives::gpu_token_sampling::vocabulary_top_k_with_values(
-        runtime,
-        proposal_logits,
-        configuration.lattice_candidate_count(),
-    )
-    .map_err(top_k_failure)
+    let (candidate_ids, candidate_logits) =
+        model_primitives::gpu_token_sampling::vocabulary_top_k_with_values(
+            runtime,
+            proposal_logits,
+            configuration.lattice_candidate_count(),
+        )
+        .map_err(top_k_failure)?;
+    // `cap * tanh(x / cap)` is strictly monotonically increasing for `cap > 0`,
+    // so applying pre-edge softcapping after top-k preserves candidate order
+    // while avoiding a full-vocabulary `tanh` pass.
+    let candidate_logits = match configuration.pre_edge_logit_softcap() {
+        Some(cap) => apply_logit_softcap(runtime, &candidate_logits, cap)?,
+        None => candidate_logits,
+    };
+    Ok((candidate_ids, candidate_logits))
+}
+
+fn apply_logit_softcap(
+    runtime: &MlxRuntime,
+    logits: &MlxArray,
+    cap: f32,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let scaled = runtime.multiply_scalar(logits, 1.0 / cap)?;
+    let squashed = runtime.tanh(&scaled)?;
+    Ok(runtime.multiply_scalar(&squashed, cap)?)
 }
 
 fn top_k_failure(
@@ -141,32 +163,15 @@ fn choose_slot(
 ) -> Result<SlotChoice, MlxRuntimeError> {
     let runtime = slot_view.runtime;
     let slot_candidates = slot_view.candidates(&selector_inputs.candidate_ids)?;
-    let edge_scores = slot_view.edge_scores(
+    let scores = score_slot_candidates(
+        slot_view,
         weights,
+        selector_inputs,
         predecessor_id,
-        &selector_inputs.projected_hidden,
         &slot_candidates,
     )?;
-    let scores = runtime.add(
-        &slot_view.candidate_logits(&selector_inputs.candidate_logits)?,
-        &edge_scores,
-    )?;
-    let (chosen_index, candidate_probabilities) = match path_choice {
-        PathChoice::Greedy => (runtime.argmax_axis(&scores, -1)?, None),
-        PathChoice::Sampled {
-            temperature,
-            random_state,
-        } => {
-            let tempered = runtime.multiply_scalar(&scores, 1.0 / *temperature)?;
-            let probabilities = runtime.softmax_axis(&tempered, -1)?;
-            let (next_random_state, slot_key) = runtime.split_random_key(random_state)?;
-            **random_state = next_random_state;
-            (
-                runtime.categorical_sample_with_key(&tempered, -1, &slot_key)?,
-                Some(probabilities),
-            )
-        }
-    };
+    let (chosen_index, candidate_probabilities) =
+        pick_slot_candidate(runtime, &scores, path_choice)?;
     let chosen = runtime.take_along_axis(
         &slot_candidates,
         &runtime.reshape(&chosen_index, &[1, 1])?,
@@ -176,6 +181,53 @@ fn choose_slot(
         chosen_token_id: runtime.reshape(&chosen, &[1])?,
         candidate_probabilities,
     })
+}
+
+fn score_slot_candidates(
+    slot_view: &SlotView<'_>,
+    weights: &CandidateSelectorWeights,
+    selector_inputs: &SelectorInputs,
+    predecessor_id: &MlxArray,
+    slot_candidates: &MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let runtime = slot_view.runtime;
+    let edge_scores = slot_view.edge_scores(
+        weights,
+        predecessor_id,
+        &selector_inputs.projected_hidden,
+        slot_candidates,
+    )?;
+    let raw_scores = runtime.add(
+        &slot_view.candidate_logits(&selector_inputs.candidate_logits)?,
+        &edge_scores,
+    )?;
+    match slot_view.post_edge_logit_softcap {
+        Some(cap) => apply_logit_softcap(runtime, &raw_scores, cap),
+        None => Ok(raw_scores),
+    }
+}
+
+fn pick_slot_candidate(
+    runtime: &MlxRuntime,
+    scores: &MlxArray,
+    path_choice: &mut PathChoice<'_>,
+) -> Result<(MlxArray, Option<MlxArray>), MlxRuntimeError> {
+    match path_choice {
+        PathChoice::Greedy => Ok((runtime.argmax_axis(scores, -1)?, None)),
+        PathChoice::Sampled {
+            temperature,
+            random_state,
+        } => {
+            let tempered = runtime.multiply_scalar(scores, 1.0 / *temperature)?;
+            let probabilities = runtime.softmax_axis(&tempered, -1)?;
+            let (next_random_state, slot_key) = runtime.split_random_key(random_state)?;
+            **random_state = next_random_state;
+            Ok((
+                runtime.categorical_sample_with_key(&tempered, -1, &slot_key)?,
+                Some(probabilities),
+            ))
+        }
+    }
 }
 
 fn stack_slots(runtime: &MlxRuntime, per_slot: &[MlxArray]) -> Result<MlxArray, MlxRuntimeError> {
@@ -189,6 +241,7 @@ struct SlotView<'view> {
     slot: i32,
     candidate_count: i32,
     rank: i32,
+    post_edge_logit_softcap: Option<f32>,
 }
 
 impl SlotView<'_> {

@@ -98,6 +98,22 @@ pub(super) fn attend(
     attention_queries: &AttentionQueries<'_>,
     attention_view: &AttentionView,
 ) -> Result<MlxArray, MlxRuntimeError> {
+    if let Some(fused) = super::relative_sink_sdpa_kernels::try_attend_relative_sink_sdpa(
+        runtime,
+        attention_queries,
+        attention_view,
+    )? {
+        return Ok(fused);
+    }
+    attend_composed(runtime, attention_queries, attention_view)
+}
+
+/// Composed MLX fallback for non-macOS hosts and arbitrary synthetic test shapes.
+pub(super) fn attend_composed(
+    runtime: &MlxRuntime,
+    attention_queries: &AttentionQueries<'_>,
+    attention_view: &AttentionView,
+) -> Result<MlxArray, MlxRuntimeError> {
     let query_shape = attention_queries.queries.shape();
     let (query_heads, query_count) = (query_shape[1], query_shape[2]);
     let block_queries = queries_per_block(

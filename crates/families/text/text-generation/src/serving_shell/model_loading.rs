@@ -23,6 +23,7 @@ use crate::speculative::draft_model_status_report::{
     draft_load_skip_reason, draft_runtime_and_status,
 };
 use crate::speculative::engine_draft_runtime::SpeculativeDraftRuntime;
+use crate::speculative::speculative_decode_driver::SpeculativeDecodeModel;
 
 impl<B: HybridServingBackend> TextModelLoadingHooks for HybridTextInferenceExecution<B> {
     const ASTRO_SSD_PROMPT_CACHE_CONTRACT_RESOLVER: AstroSsdPromptCacheContractResolver =

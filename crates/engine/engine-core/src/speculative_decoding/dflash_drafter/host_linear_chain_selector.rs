@@ -14,7 +14,8 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 #[cfg(feature = "direct-mlx")]
 use super::draft_lattice::SlotCandidates;
 use super::draft_tree::{
-    DraftTree, DraftTreeOptions, FrontierNode, KeyedNoise, best_candidates, best_frontier_index,
+    DraftTree, DraftTreeOptions, FrontierNode, KeyedNoise, apply_optional_softcap, best_candidates,
+    best_frontier_index,
 };
 #[cfg(feature = "direct-mlx")]
 use super::drafter_weights::CandidateSelectorWeights;
@@ -191,7 +192,9 @@ fn score_linear_slot(
         let token_id = inputs.candidate_ids[row_start + candidate_index];
         let unary = f64::from(inputs.unary_scores[row_start + candidate_index]);
         let edge = f64::from(successor.dot_weighted_row(token_id, weighted_parent));
-        let mut score = unary / temperature + options.edge_weight * edge / temperature;
+        let combined = unary + options.edge_weight * edge;
+        let capped = apply_optional_softcap(combined, options.post_edge_logit_softcap);
+        let mut score = capped / temperature;
         if let Some(noise) = keyed_noise {
             score += options.noise_weight * noise.draw(candidate_position, token_id);
         }
@@ -495,12 +498,27 @@ mod tests {
         let lattice = reference_lattice_from_codebooks(&predecessor, &successor, &inputs);
 
         for children_per_node in [2_usize, 3_usize, 16_usize] {
-            let options = DraftTreeOptions {
-                children_per_node,
-                sampling_temperature: 1.0,
-                ..DraftTreeOptions::dense_branching_tree_with_budget(7)
-            };
-            assert_matches_best_first(&predecessor, &successor, &inputs, &lattice, &options);
+            for post_edge_logit_softcap in [None, Some(30.0)] {
+                let options = DraftTreeOptions {
+                    children_per_node,
+                    sampling_temperature: 1.0,
+                    post_edge_logit_softcap,
+                    ..DraftTreeOptions::dense_branching_tree_with_budget(7)
+                };
+                assert_matches_best_first(&predecessor, &successor, &inputs, &lattice, &options);
+            }
         }
+        let linear_softcapped = DraftTreeOptions {
+            sampling_temperature: 1.0,
+            post_edge_logit_softcap: Some(30.0),
+            ..DraftTreeOptions::linear_causal_chain(depth)
+        };
+        assert_matches_best_first(
+            &predecessor,
+            &successor,
+            &inputs,
+            &lattice,
+            &linear_softcapped,
+        );
     }
 }

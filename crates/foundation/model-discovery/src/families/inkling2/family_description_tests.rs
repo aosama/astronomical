@@ -100,3 +100,68 @@ fn should_advertise_pictures_only_for_a_pack_with_a_vision_tower() {
     };
     assert!(chat.supports_vision);
 }
+
+#[test]
+fn should_include_ane_vision_sidecar_bytes_and_mix_manifest_digest_into_revision() {
+    use artifact_validation::qwen_ane_manifests::{
+        QWEN_ANE_VISION_FORMAT_VERSION, QWEN_ANE_VISION_MANIFEST_FILE_NAME,
+        QwenAneVisionAttentionTiling, QwenAneVisionManifest, QwenAneVisionWeightEncoding,
+    };
+    let pack_directory = pack_folder_with_config("with-ane-vision", true, PACK_CONFIG_WITH_TOWER);
+    let baseline =
+        crate::families::inkling2::discover_inkling2_model(&pack_directory, "publisher/pack")
+            .expect("baseline discovers");
+
+    // Create minimal valid sidecar files required by QwenAneVisionManifest validation.
+    let package_dir = pack_directory.join("vision_tower.mlpackage");
+    std::fs::create_dir_all(&package_dir).expect("create package dir");
+    std::fs::write(package_dir.join("Manifest.json"), b"{}").expect("write manifest");
+    std::fs::write(pack_directory.join("vision_pos_embed.bin"), [0_u8; 64])
+        .expect("write pos embed");
+    let manifest = QwenAneVisionManifest {
+        format_version: QWEN_ANE_VISION_FORMAT_VERSION,
+        source_revision: baseline.revision.clone(),
+        vision_package_file: "vision_tower.mlpackage".to_owned(),
+        compiled_vision_tower_file: None,
+        pos_embed_file: "vision_pos_embed.bin".to_owned(),
+        depth: 23,
+        hidden_channels: 1024,
+        head_count: 16,
+        logical_intermediate_channels: 4096,
+        padded_intermediate_channels: 4096,
+        output_channels: 2048,
+        layer_norm_epsilon: 1e-5,
+        position_embedding_grid_side: 32,
+        patch_size: 20,
+        temporal_patch_size: 1,
+        spatial_merge_size: 2,
+        in_channels: 3,
+        patch_buckets: vec![256, 576, 1024, 2304, 4096],
+        weight_encoding: QwenAneVisionWeightEncoding::Fp16,
+        attention_tiling: QwenAneVisionAttentionTiling::SplitHead4dQueryTiled,
+        contraction_part_width: 2048,
+        content_sha256: "a".repeat(64),
+    };
+    let manifest_bytes = serde_json::to_vec(&manifest).expect("serialize manifest");
+    std::fs::write(
+        pack_directory.join(QWEN_ANE_VISION_MANIFEST_FILE_NAME),
+        &manifest_bytes,
+    )
+    .expect("write ane vision manifest");
+
+    let with_ane =
+        crate::families::inkling2::discover_inkling2_model(&pack_directory, "publisher/pack")
+            .expect("ane pack discovers");
+    let revision_helper = crate::families::inkling2::pack_revision(&pack_directory);
+    std::fs::remove_dir_all(&pack_directory).expect("cleanup");
+
+    assert_ne!(
+        with_ane.revision, baseline.revision,
+        "ANE vision sidecar digest must isolate revision for astro_ssd_prompt_cache"
+    );
+    assert_eq!(with_ane.revision, revision_helper);
+    assert!(
+        with_ane.model_size_bytes > baseline.model_size_bytes,
+        "ANE vision sidecar payload must be counted in model_size_bytes"
+    );
+}

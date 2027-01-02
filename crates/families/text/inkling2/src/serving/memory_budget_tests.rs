@@ -198,6 +198,37 @@ fn should_charge_a_large_pictures_tower_phase_when_it_outgrows_the_prompt() {
 }
 
 #[test]
+fn should_charge_zero_gpu_tower_bytes_when_picture_fits_on_ane() {
+    let budget = ResidentMemoryBudget {
+        picture_cost: PictureMemoryCost::of_with_ane_limit(
+            &published_description(),
+            TOWER_WEIGHT_BYTES,
+            4_096,
+        ),
+        ..published_budget()
+    };
+    // 1,024 regions == 4,096 sub-patches: fits inside the ANE max bucket.
+    let fits_ane = [picture_of_regions(1_024)];
+    let needed_for_ane = budget.floor_bytes() + 1_024 * 2_304 * 2;
+    assert_eq!(
+        budget.admit_request(1, 0, &fits_ane, needed_for_ane),
+        Ok(needed_for_ane)
+    );
+    // 1,025 regions == 4,100 sub-patches: falls back to the GPU tower.
+    let exceeds_ane = [picture_of_regions(1_025)];
+    let gpu_needed = budget.weight_bytes()
+        + TOWER_WEIGHT_BYTES
+        + TOWER_WORKING_BYTES_FIXED
+        + TOWER_WORKING_BYTES_PER_SUB_PATCH * 4_100
+        + 1_025 * 2_304 * 2;
+    assert!(gpu_needed > budget.floor_bytes() + 1_025 * 2_304 * 2);
+    assert_eq!(
+        budget.admit_request(1, 0, &exceeds_ane, gpu_needed),
+        Ok(gpu_needed)
+    );
+}
+
+#[test]
 fn should_charge_nothing_for_pictures_on_a_text_only_pack() {
     let budget = published_budget();
     let floor_bytes = budget.floor_bytes();

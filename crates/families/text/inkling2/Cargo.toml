@@ -19,9 +19,10 @@ workspace = true
 # qwen35 nor model-serving.
 [features]
 default = []
-direct-mlx = ["dep:mlx-bridge", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "dep:runtime-integration", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
+direct-mlx = ["dep:mlx-bridge", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "dep:runtime-integration", "runtime-integration/mlx", "dep:neural-engine", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
 
 [dependencies]
+artifact-validation = { path = "../../../foundation/artifact-validation" }
 chat-protocol = { path = "../../../foundation/chat-protocol" }
 # Where the astro_ssd_prompt_cache keeps this model's blocks; the vision
 # tower's reference contract also finds the installed pack through it.
@@ -36,6 +37,7 @@ model-discovery = { path = "../../../foundation/model-discovery" }
 mlx-bridge = { workspace = true, optional = true }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 memory-policy = { path = "../../../foundation/memory-policy" }
+metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarations" }
 # The variables handed to the pack's chat template are its values.
 minijinja.workspace = true
 model-primitives = { path = "../../../engine/model-primitives" }
@@ -48,6 +50,12 @@ thiserror.workspace = true
 tokenizers.workspace = true
 # A picture's rows that cannot be kept are reported, not failed on.
 tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+neural-engine = { path = "../../../hardware/neural-engine", optional = true }
+
+[build-dependencies]
+metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarations" }
 
 [dev-dependencies]
 ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }

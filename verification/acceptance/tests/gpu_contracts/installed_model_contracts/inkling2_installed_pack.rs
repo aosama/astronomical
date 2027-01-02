@@ -8,14 +8,20 @@ use config::AstronomicalConfig;
 /// The id discovery gives the published pack.
 const PACK_MODEL_ID: &str = "Inkling-2-Mini-4bit";
 
+/// Finds an installed Inkling-2 model directory by model id, falling back to
+/// `PACK_MODEL_ID` when omitted.
+pub(super) fn inkling2_model_directory_by_id(model_id: &str) -> PathBuf {
+    AstronomicalConfig::load_from_development_location()
+        .expect("the standard Astronomical configuration should load for model acceptance")
+        .find_configured_model_directory_by_id(model_id)
+        .expect("the configured model directories are readable")
+        .unwrap_or_else(|| panic!("no configured model directory holds {model_id}"))
+}
+
 /// Finds the pack under the configured model directories, by the rules
 /// the daemon registers models by.
 pub(super) fn inkling2_model_directory() -> PathBuf {
-    AstronomicalConfig::load_from_development_location()
-        .expect("the standard Astronomical configuration should load for model acceptance")
-        .find_configured_model_directory_by_id(PACK_MODEL_ID)
-        .expect("the configured model directories are readable")
-        .unwrap_or_else(|| panic!("no configured model directory holds {PACK_MODEL_ID}"))
+    inkling2_model_directory_by_id(PACK_MODEL_ID)
 }
 
 /// The token ids one entry of the reference fixture lists.

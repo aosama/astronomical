@@ -1412,6 +1412,7 @@ dependencies = [
 name = "inkling2"
 version = "0.2.188"
 dependencies = [
+ "artifact-validation",
  "astro-expert-cache",
  "chat-protocol",
  "config",
@@ -1419,10 +1420,12 @@ dependencies = [
  "image",
  "ipc-protocol",
  "memory-policy",
+ "metal-kernel-declarations",
  "minijinja",
  "mlx-bridge",
  "model-discovery",
  "model-primitives",
+ "neural-engine",
  "runtime-integration",
  "serde_json",
  "serial_test",

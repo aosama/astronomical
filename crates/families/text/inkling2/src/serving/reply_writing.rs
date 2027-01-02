@@ -10,8 +10,10 @@ use runtime_integration::MlxMemorySnapshot;
 use text_generation::engine_errors::fatal_engine_error;
 use text_generation::generation_loop::decode_step::{ActiveRequestAdvance, TextDecodeStepHooks};
 use text_generation::model::text_model::TextModel;
+use text_generation::speculative::speculative_decode_driver;
 
 use super::engine::{Inkling2EngineRequest, Inkling2InferenceExecution};
+use super::speculative_drafting::MAX_PROMPT_TAP_HORIZON_ROWS;
 
 impl TextDecodeStepHooks for Inkling2InferenceExecution {
     fn advance_prompt_prefill_if_pending(
@@ -60,19 +62,49 @@ impl TextDecodeStepHooks for Inkling2InferenceExecution {
         ))
     }
 
+    fn advance_drafted_generation_if_admitted(
+        &mut self,
+        _request_id: RequestId,
+        active_request: &mut Inkling2EngineRequest,
+        forced_transition_token_id: Option<u32>,
+    ) -> Result<Option<ActiveRequestAdvance>, InferenceEngineError> {
+        speculative_decode_driver::advance_draft_tree_if_admitted(
+            &self.core,
+            active_request,
+            forced_transition_token_id,
+        )
+    }
+
     fn decode_next_token(
         &mut self,
         active_request: &mut Inkling2EngineRequest,
         _current_generated_token: &MlxArray,
         current_generated_token_id: u32,
     ) -> Result<(MlxArray, MlxMemorySnapshot), InferenceEngineError> {
+        let tap_layer_ids =
+            speculative_decode_driver::paused_plain_token_tap_ids(&self.core, active_request)
+                .unwrap_or_default();
+        let first_tap_position = i32::try_from(active_request.next_position_tokens).unwrap_or(0);
         let model = self.core.loaded_model()?;
-        let next_logits = model.next_token_logits(active_request, &[current_generated_token_id])?;
+        let (next_logits, captured_taps) = model.next_token_logits_with_taps(
+            active_request,
+            &[current_generated_token_id],
+            &tap_layer_ids,
+        )?;
         active_request.advance_position(1)?;
         let next_generated_token = active_request.build_generated_token(model, &next_logits)?;
         model
             .async_evaluate_generation(&next_generated_token, &active_request.request_decoder_state)
             .map_err(InferenceEngineError::from)?;
-        Ok((next_generated_token, model.memory_snapshot_for_telemetry()?))
+        let memory_snapshot = model.memory_snapshot_for_telemetry()?;
+        speculative_decode_driver::hand_paused_plain_token_taps(
+            &self.core,
+            active_request,
+            current_generated_token_id,
+            &captured_taps,
+            first_tap_position,
+            MAX_PROMPT_TAP_HORIZON_ROWS,
+        );
+        Ok((next_generated_token, memory_snapshot))
     }
 }

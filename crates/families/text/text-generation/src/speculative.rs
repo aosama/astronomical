@@ -44,6 +44,10 @@ pub mod hybrid_tree_macros;
 pub mod sequential_constrained_verification;
 #[cfg(feature = "direct-mlx")]
 pub mod shortlist_candidates;
+#[cfg(feature = "direct-mlx")]
+pub mod speculative_decode_driver;
+#[cfg(feature = "direct-mlx")]
+pub mod speculative_prompt_taps;
 
 #[cfg(all(test, feature = "direct-mlx"))]
 mod draft_tree_round_tests;

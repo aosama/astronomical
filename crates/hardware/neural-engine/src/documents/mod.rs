@@ -36,6 +36,7 @@ pub mod vision_tower;
 pub mod vision_tower_attention;
 mod vision_tower_flash_attention;
 pub mod vision_tower_projection;
+mod vision_tower_validation;
 pub mod vision_tower_weights;
 pub mod vocabulary_head;
 pub mod w8a8_linear_projection;

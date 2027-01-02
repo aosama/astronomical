@@ -8,13 +8,15 @@
 use std::path::{Path, PathBuf};
 
 use super::run_error::DecoderRunError;
-use super::vision_position_table::{VisionPositionTable, write_vision_rotary_tables_fp16};
+use super::vision_position_table::{
+    VisionPositionTable, write_vision_rotary_tables_fp16_with_variant,
+};
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use crate::documents::vision_tower::{
     VISION_ATTENTION_MASK_NAME, VISION_EMBEDDINGS_OUTPUT_NAME, VISION_MASKED_ATTENTION_SCORE,
     VISION_PATCH_INPUTS_NAME, VISION_POSITION_EMBEDDINGS_NAME, VISION_ROTARY_COSINES_NAME,
-    VISION_ROTARY_SINES_NAME, VisionTowerShape, vision_function_name_for_patches,
-    vision_tower_function_interface,
+    VISION_ROTARY_SINES_NAME, VisionTowerShape, VisionTowerVariant,
+    vision_function_name_for_patches, vision_tower_function_interface,
 };
 use crate::graph_interface::GraphInterface;
 use crate::weights::half_precision::f32_to_f16_bits;
@@ -227,17 +229,21 @@ impl VisionEncoderRunner {
             shape.patch_input_channels,
             bucket_patches,
         );
+        let sequence_length = shape.sequence_length_for_patches(bucket_patches);
         let mut pos_buffer = vec![0_u16; shape.hidden_channels * bucket_patches];
-        self.position_table.interpolate_channel_major_fp16(
-            grid_height,
-            grid_width,
-            shape.spatial_merge_size,
-            bucket_patches,
-            &mut pos_buffer,
-        )?;
-        let mut cosines = vec![0_u16; shape.head_dimension() * bucket_patches];
-        let mut sines = vec![0_u16; shape.head_dimension() * bucket_patches];
-        write_vision_rotary_tables_fp16(
+        self.position_table
+            .interpolate_channel_major_fp16_with_variant(
+                shape.variant,
+                grid_height,
+                grid_width,
+                shape.spatial_merge_size,
+                bucket_patches,
+                &mut pos_buffer,
+            )?;
+        let mut cosines = vec![0_u16; shape.head_dimension() * sequence_length];
+        let mut sines = vec![0_u16; shape.head_dimension() * sequence_length];
+        write_vision_rotary_tables_fp16_with_variant(
+            shape.variant,
             grid_height,
             grid_width,
             shape.spatial_merge_size,
@@ -246,7 +252,8 @@ impl VisionEncoderRunner {
             &mut cosines,
             &mut sines,
         )?;
-        let mask_buffer = build_attention_mask_fp16(actual_patches, bucket_patches);
+        let mask_buffer =
+            build_attention_mask_fp16_with_variant(shape.variant, actual_patches, bucket_patches);
 
         let program = self.ensure_bucket_loaded(slot_index)?;
         program.write_input(VISION_PATCH_INPUTS_NAME, &patch_buffer)?;
@@ -413,10 +420,23 @@ fn pack_channel_major_patches_fp16(
     channel_major
 }
 
-fn build_attention_mask_fp16(actual_patches: usize, bucket_patches: usize) -> Vec<u16> {
+fn build_attention_mask_fp16_with_variant(
+    variant: VisionTowerVariant,
+    actual_patches: usize,
+    bucket_patches: usize,
+) -> Vec<u16> {
     let masked_bits = f32_to_f16_bits(VISION_MASKED_ATTENTION_SCORE);
-    let mut mask = vec![masked_bits; bucket_patches];
-    for slot in &mut mask[..actual_patches] {
+    let (sequence_length, valid_prefix) = match variant {
+        VisionTowerVariant::Qwen3_5 => (bucket_patches, actual_patches),
+        // Index 0 is `[CLS]`, indices `1..1+actual_patches` are real patches,
+        // and everything past `1+actual_patches` is masked out.
+        VisionTowerVariant::Inkling2 => (
+            bucket_patches + crate::documents::vision_tower::INKLING2_VISION_SEQUENCE_PADDING,
+            1 + actual_patches,
+        ),
+    };
+    let mut mask = vec![masked_bits; sequence_length];
+    for slot in &mut mask[..valid_prefix] {
         *slot = 0;
     }
     mask

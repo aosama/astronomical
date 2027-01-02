@@ -141,6 +141,11 @@ impl VisionTower {
             .apply(runtime, &wide_gelu(runtime, &lifted)?)
     }
 
+    /// The compact activation dtype emitted by this vision tower.
+    pub(crate) fn output_dtype(&self) -> mlx_bridge::MlxDtype {
+        self.embedding.tower_dtype()
+    }
+
     /// The bytes of every weight the tower reads.
     pub(crate) fn payload_bytes(&self) -> u64 {
         let mut arrays = Vec::new();

@@ -44,6 +44,20 @@ pub enum QwenAneVisionWeightEncoding {
     Fp16AttnLut4Mlp,
 }
 
+impl QwenAneVisionWeightEncoding {
+    /// Stable snake_case label reported in diagnostics and Observatory telemetry.
+    #[must_use]
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::Fp16 => "fp16",
+            Self::DynW8 => "dyn_w8",
+            Self::Fp16AttnDynW8Mlp => "fp16_attn_dyn_w8_mlp",
+            Self::Lut4 => "lut4",
+            Self::Fp16AttnLut4Mlp => "fp16_attn_lut4_mlp",
+        }
+    }
+}
+
 /// Self-attention tiling strategy baked into the multifunction vision program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -25,6 +25,7 @@ use text_generation::model::TextServingModel;
 
 use super::engine::Inkling2InferenceExecution;
 use super::picture_tower::SavedPictureRows;
+use super::speculative_drafting::Inkling2RequestExtension;
 
 /// The domain Inkling 2 names its picture blocks under, which keeps them
 /// apart from every other family's.
@@ -91,7 +92,7 @@ impl Inkling2InferenceExecution {
                 thinking_budget_state,
                 performance_attribution,
             },
-            (),
+            Inkling2RequestExtension::default(),
         ));
         self.skip_restored_picture_rows(request_id, image_pad_token_id, restored_prefill_cursor);
         generation_start_steps::build_generation_start_contract(

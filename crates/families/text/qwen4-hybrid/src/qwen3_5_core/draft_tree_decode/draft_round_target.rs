@@ -117,6 +117,7 @@ impl<Target: DraftRoundTarget> DraftRoundModel for QwenDraftRoundModel<'_, Targe
             target_vocabulary_size: target_config.vocabulary_size() as i32,
             target_residual_lane_count,
             supports_multi_lane_single_stream_taps: target.supports_multi_lane_single_stream_taps(),
+            supports_final_norm_tap: false,
         }
     }
 

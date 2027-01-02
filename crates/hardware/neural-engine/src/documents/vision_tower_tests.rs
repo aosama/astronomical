@@ -17,7 +17,39 @@ fn tiny_shape() -> VisionTowerShape {
         spatial_merge_size: 2,
         output_channels: 24,
         layer_norm_epsilon: 1.0e-6,
+        variant: super::VisionTowerVariant::Qwen3_5,
     }
+}
+
+#[test]
+fn should_build_inkling2_vision_tower_mil_with_cls_pre_norm_and_no_merger_norm() {
+    let shape = super::VisionTowerShape::with_variant(
+        128,
+        64,
+        4,
+        128,
+        2,
+        128,
+        1e-5,
+        super::VisionTowerVariant::Inkling2,
+    );
+    let owned = OwnedVisionTowerWeights::synthetic(shape, 2);
+    let (interfaces, package) =
+        vision_tower_multifunction_document(shape, &owned.as_borrowed(), &[16, 32])
+            .expect("Inkling-2 vision MIL builds");
+    assert_eq!(interfaces.functions().len(), 2);
+    let iface_16 = vision_tower_function_interface(shape, 16).expect("interface 16");
+    assert_eq!(iface_16.inputs()[0].width(), 16);
+    assert_eq!(
+        iface_16.inputs()[2].width(),
+        16 + super::INKLING2_VISION_SEQUENCE_PADDING
+    );
+    assert_eq!(iface_16.outputs()[0].width(), 4);
+    assert!(!package.weight_blob_file.is_empty());
+
+    let mut missing_cls = owned.clone();
+    missing_cls.class_token_fp16 = None;
+    assert!(vision_tower_multifunction_document(shape, &missing_cls.as_borrowed(), &[16]).is_err());
 }
 
 #[test]

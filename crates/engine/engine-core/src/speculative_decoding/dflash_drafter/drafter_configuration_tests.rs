@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use super::drafter_configuration::{
     CandidateSelectorShape, DFlashDrafterConfiguration, DFlashDrafterConfigurationError,
     DrafterGeneration, DrafterLayerAttention, HEAD_ONLY_CANDIDATE_COUNT, MultiLaneTapIndexing,
+    SelectorSoftcapMode,
 };
 
 /// The published `z-lab/Qwen3.8-27B-DFlash2` configuration's fields that
@@ -368,13 +369,46 @@ fn should_reject_missing_malformed_or_unknown_drafter_fields_and_architectures()
 }
 
 #[test]
-fn should_reject_unsupported_softcapping_and_speculators_overrides() {
+fn should_parse_logit_softcapping_modes_and_reject_unsupported_overrides() {
     let mut softcapped = qwen38_27b_drafter_document();
     softcapped["dflash_config"]["final_logit_softcapping"] = json!(30.0);
+    let before_correction = DFlashDrafterConfiguration::from_config_document(&softcapped)
+        .expect("default before_correction softcap parses");
+    assert_eq!(before_correction.final_logit_softcapping, Some(30.0));
     assert_eq!(
-        DFlashDrafterConfiguration::from_config_document(&softcapped),
-        Err(DFlashDrafterConfigurationError::Unsupported {
+        before_correction.selector_softcap_mode,
+        SelectorSoftcapMode::BeforeCorrection
+    );
+    assert_eq!(before_correction.pre_edge_logit_softcap(), Some(30.0));
+    assert_eq!(before_correction.post_edge_logit_softcap(), None);
+
+    softcapped["dflash_config"]["selector_softcap_mode"] = json!("after_correction");
+    softcapped["num_target_layers"] = json!(48);
+    softcapped["dflash_config"]["target_layer_ids"] = json!([5, 23, 41, 48]);
+    let after_correction = DFlashDrafterConfiguration::from_config_document(&softcapped)
+        .expect("Inkling-2 after_correction softcap and final-norm tap parse");
+    assert_eq!(
+        after_correction.selector_softcap_mode,
+        SelectorSoftcapMode::AfterCorrection
+    );
+    assert_eq!(after_correction.pre_edge_logit_softcap(), None);
+    assert_eq!(after_correction.post_edge_logit_softcap(), Some(30.0));
+
+    let mut invalid_softcap = qwen38_27b_drafter_document();
+    invalid_softcap["dflash_config"]["final_logit_softcapping"] = json!(-5.0);
+    assert_eq!(
+        DFlashDrafterConfiguration::from_config_document(&invalid_softcap),
+        Err(DFlashDrafterConfigurationError::Field {
             field: "final_logit_softcapping"
+        })
+    );
+
+    let mut unknown_softcap_mode = qwen38_27b_drafter_document();
+    unknown_softcap_mode["dflash_config"]["selector_softcap_mode"] = json!("during_attention");
+    assert_eq!(
+        DFlashDrafterConfiguration::from_config_document(&unknown_softcap_mode),
+        Err(DFlashDrafterConfigurationError::Unsupported {
+            field: "selector_softcap_mode"
         })
     );
 
@@ -416,7 +450,7 @@ fn should_reject_inconsistent_block_sizes_convolutions_algorithms_and_out_of_ran
         ("block_size", json!(1)),
         ("conv_group_size", json!(0)),
         ("conv_kernel_size", json!(0)),
-        ("target_layer_ids", json!([5, 64])),
+        ("target_layer_ids", json!([5, 65])),
     ] {
         let mut inconsistent_zlab = qwen38_27b_drafter_document();
         inconsistent_zlab["dflash_config"][dflash_field] = invalid_setting;

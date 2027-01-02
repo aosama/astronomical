@@ -58,10 +58,72 @@ fn chosen_expert_outputs(
 ) -> Result<MlxArray, MlxRuntimeError> {
     let token_count = expert_indices.shape()[0];
     let experts_per_token = expert_indices.shape()[1];
-    let pair_count = token_count * experts_per_token;
     let located = experts
         .store
         .locate(runtime, experts.layer, expert_indices)?;
+    // For single-token decode (`T == 1`), all `top_k = 8` chosen experts are
+    // distinct, so sorting adds two `argsort_axis` passes and reorder copies
+    // with zero L2/SLC locality benefit (`-24%` GatherQMM time in profiler).
+    // For `T >= 2` (multi-row DFlash2 verify and prefill), sorting groups
+    // duplicate experts across tokens and saves ~7.7 ms at `T = 7`.
+    if token_count == 1 {
+        unsorted_single_token_expert_outputs(
+            runtime,
+            token_rows,
+            &located,
+            experts_per_token,
+            experts.routing,
+        )
+    } else {
+        sorted_batch_expert_outputs(
+            runtime,
+            token_rows,
+            &located,
+            token_count,
+            experts_per_token,
+            experts.routing,
+        )
+    }
+}
+
+fn unsorted_single_token_expert_outputs(
+    runtime: &MlxRuntime,
+    token_rows: &MlxArray,
+    located: &super::expert_store::LocatedExperts,
+    experts_per_token: i32,
+    routing: &ExpertRouting,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let hidden_size = token_rows.shape()[1];
+    let unsorted_tokens = runtime.reshape(token_rows, &[1, 1, 1, hidden_size])?;
+    let gate_and_up = gather_packed_expert_matmul(
+        runtime,
+        &unsorted_tokens,
+        located.page.gate_and_up.stack(),
+        &located.table_rows,
+        false,
+    )?;
+    let gate_and_up_3d = runtime.reshape(&gate_and_up, &[experts_per_token, 1, -1])?;
+    let activated = softcapped_swiglu(runtime, &gate_and_up_3d, routing)?;
+    let activated_4d = runtime.reshape(&activated, &[1, experts_per_token, 1, -1])?;
+    let outputs_4d = gather_packed_expert_matmul(
+        runtime,
+        &activated_4d,
+        located.page.down.stack(),
+        &located.table_rows,
+        false,
+    )?;
+    Ok(runtime.reshape(&outputs_4d, &[1, experts_per_token, hidden_size])?)
+}
+
+fn sorted_batch_expert_outputs(
+    runtime: &MlxRuntime,
+    token_rows: &MlxArray,
+    located: &super::expert_store::LocatedExperts,
+    token_count: i32,
+    experts_per_token: i32,
+    routing: &ExpertRouting,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let pair_count = token_count * experts_per_token;
     let sorted_pairs = SortedPairs::plan(runtime, token_rows, &located.table_rows)?;
     let gate_and_up = gather_packed_expert_matmul(
         runtime,
@@ -70,7 +132,7 @@ fn chosen_expert_outputs(
         &sorted_pairs.table_rows,
         true,
     )?;
-    let activated = softcapped_swiglu(runtime, &gate_and_up, experts.routing)?;
+    let activated = softcapped_swiglu(runtime, &gate_and_up, routing)?;
     let sorted_outputs = gather_packed_expert_matmul(
         runtime,
         &activated,
@@ -126,6 +188,19 @@ impl SortedPairs {
 /// SwiGLU with both branches bounded by a tanh cap. The packed projection
 /// interleaves gate and up rows, so they are the even and odd outputs.
 fn softcapped_swiglu(
+    runtime: &MlxRuntime,
+    gate_and_up: &MlxArray,
+    routing: &ExpertRouting,
+) -> Result<MlxArray, MlxRuntimeError> {
+    if let Some(fused) =
+        super::softcapped_swiglu_kernel::try_softcapped_swiglu(runtime, gate_and_up, routing)?
+    {
+        return Ok(fused);
+    }
+    softcapped_swiglu_composed(runtime, gate_and_up, routing)
+}
+
+pub(super) fn softcapped_swiglu_composed(
     runtime: &MlxRuntime,
     gate_and_up: &MlxArray,
     routing: &ExpertRouting,

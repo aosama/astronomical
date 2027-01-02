@@ -8,6 +8,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
+use crate::documents::vision_tower::{INKLING2_VISION_SEQUENCE_PADDING, VisionTowerVariant};
 use crate::weights::half_precision::{f16_bits_to_f32, f32_to_f16_bits};
 
 const FILE_MAGIC: &[u8; 12] = b"ASTRO_VIS_PE";
@@ -140,6 +141,28 @@ impl VisionPositionTable {
         bucket_patch_count: usize,
         destination_fp16: &mut [u16],
     ) -> Result<(), VisionPositionTableError> {
+        self.interpolate_channel_major_fp16_with_variant(
+            VisionTowerVariant::Qwen3_5,
+            grid_height,
+            grid_width,
+            spatial_merge_size,
+            bucket_patch_count,
+            destination_fp16,
+        )
+    }
+
+    /// Variant-aware bilinear position interpolation (`align_corners = true`
+    /// for Qwen3.5/Qwen4; `align_corners = false` matching Inkling-2's
+    /// `(i + 0.5) * side / extent - 0.5` for `VisionTowerVariant::Inkling2`).
+    pub fn interpolate_channel_major_fp16_with_variant(
+        &self,
+        variant: VisionTowerVariant,
+        grid_height: usize,
+        grid_width: usize,
+        spatial_merge_size: usize,
+        bucket_patch_count: usize,
+        destination_fp16: &mut [u16],
+    ) -> Result<(), VisionPositionTableError> {
         validate_grid_and_bucket(
             grid_height,
             grid_width,
@@ -156,6 +179,7 @@ impl VisionPositionTable {
             block_major_patch_coordinates(grid_height, grid_width, spatial_merge_size);
         for (patch_index, [patch_row, patch_col]) in coordinates.into_iter().enumerate() {
             self.write_interpolated_patch_column(
+                variant,
                 patch_row,
                 patch_col,
                 grid_height,
@@ -171,6 +195,7 @@ impl VisionPositionTable {
     #[allow(clippy::too_many_arguments)]
     fn write_interpolated_patch_column(
         &self,
+        variant: VisionTowerVariant,
         patch_row: usize,
         patch_col: usize,
         grid_height: usize,
@@ -179,14 +204,14 @@ impl VisionPositionTable {
         bucket_patch_count: usize,
         destination_fp16: &mut [u16],
     ) {
-        let (row_low, row_high, row_frac) =
-            bilinear_axis_position(patch_row, grid_height, self.grid_side);
-        let (col_low, col_high, col_frac) =
-            bilinear_axis_position(patch_col, grid_width, self.grid_side);
-        let weight_00 = (1.0 - row_frac) * (1.0 - col_frac);
-        let weight_01 = (1.0 - row_frac) * col_frac;
-        let weight_10 = row_frac * (1.0 - col_frac);
-        let weight_11 = row_frac * col_frac;
+        let (row_low, row_high, row_w0, row_w1) =
+            bilinear_axis_taps(variant, patch_row, grid_height, self.grid_side);
+        let (col_low, col_high, col_w0, col_w1) =
+            bilinear_axis_taps(variant, patch_col, grid_width, self.grid_side);
+        let weight_00 = row_w0 * col_w0;
+        let weight_01 = row_w0 * col_w1;
+        let weight_10 = row_w1 * col_w0;
+        let weight_11 = row_w1 * col_w1;
 
         let row_00 = (row_low * self.grid_side + col_low) * self.hidden_channels;
         let row_01 = (row_low * self.grid_side + col_high) * self.hidden_channels;
@@ -218,6 +243,35 @@ pub fn write_vision_rotary_tables_fp16(
     cosines_fp16: &mut [u16],
     sines_fp16: &mut [u16],
 ) -> Result<(), VisionPositionTableError> {
+    write_vision_rotary_tables_fp16_with_variant(
+        VisionTowerVariant::Qwen3_5,
+        grid_height,
+        grid_width,
+        spatial_merge_size,
+        head_dimension,
+        bucket_patch_count,
+        cosines_fp16,
+        sines_fp16,
+    )
+}
+
+/// Variant-aware 2D vision RoPE table builder. For [`VisionTowerVariant::Inkling2`],
+/// the output width is `bucket_patch_count + INKLING2_VISION_SEQUENCE_PADDING`:
+/// index `0` (`[CLS]`) has identity rotation (`cos = 1, sin = 0`), indices
+/// `1..1+actual_patches` hold 1-based `(col + 1, row + 1)` angles matching the
+/// even/odd-permuted Q/K head layout (`col` in first quarter, `row` in second),
+/// and trailing padded columns hold identity rotation.
+#[allow(clippy::too_many_arguments)]
+pub fn write_vision_rotary_tables_fp16_with_variant(
+    variant: VisionTowerVariant,
+    grid_height: usize,
+    grid_width: usize,
+    spatial_merge_size: usize,
+    head_dimension: usize,
+    bucket_patch_count: usize,
+    cosines_fp16: &mut [u16],
+    sines_fp16: &mut [u16],
+) -> Result<(), VisionPositionTableError> {
     validate_grid_and_bucket(
         grid_height,
         grid_width,
@@ -229,10 +283,14 @@ pub fn write_vision_rotary_tables_fp16(
             reason: "head_dimension must be a positive multiple of 4",
         });
     }
-    let expected_elements = head_dimension * bucket_patch_count;
+    let sequence_length = match variant {
+        VisionTowerVariant::Qwen3_5 => bucket_patch_count,
+        VisionTowerVariant::Inkling2 => bucket_patch_count + INKLING2_VISION_SEQUENCE_PADDING,
+    };
+    let expected_elements = head_dimension * sequence_length;
     if cosines_fp16.len() != expected_elements || sines_fp16.len() != expected_elements {
         return Err(VisionPositionTableError::InvalidDimensions {
-            reason: "rotary output buffers must have length head_dimension * bucket_patch_count",
+            reason: "rotary output buffers must have length head_dimension * sequence_length",
         });
     }
     cosines_fp16.fill(FP16_ONE_BITS);
@@ -242,19 +300,35 @@ pub fn write_vision_rotary_tables_fp16(
     let inv_freq_count = per_axis_dim / 2;
     let mut inverse_frequencies = Vec::with_capacity(inv_freq_count);
     for freq_index in 0..inv_freq_count {
-        let exponent = (2 * freq_index) as f32 / per_axis_dim as f32;
-        inverse_frequencies.push(1.0_f32 / VISION_ROTARY_FREQUENCY_BASE.powf(exponent));
+        let inv_freq = match variant {
+            VisionTowerVariant::Qwen3_5 => {
+                let exponent = (2 * freq_index) as f32 / per_axis_dim as f32;
+                1.0_f32 / VISION_ROTARY_FREQUENCY_BASE.powf(exponent)
+            }
+            VisionTowerVariant::Inkling2 => {
+                let exponent = (2 * freq_index) as f64 / per_axis_dim as f64;
+                (1.0_f64 / f64::from(VISION_ROTARY_FREQUENCY_BASE).powf(exponent)) as f32
+            }
+        };
+        inverse_frequencies.push(inv_freq);
     }
 
     let coordinates = block_major_patch_coordinates(grid_height, grid_width, spatial_merge_size);
+    let column_offset = usize::from(variant == VisionTowerVariant::Inkling2);
     for (patch_index, [patch_row, patch_col]) in coordinates.into_iter().enumerate() {
+        let (first_pos, second_pos) = match variant {
+            VisionTowerVariant::Qwen3_5 => (patch_row as f32, patch_col as f32),
+            // Inkling-2 places column angles in the first half of each head and
+            // row angles in the second, with 1-based positions after `[CLS]` at 0.
+            VisionTowerVariant::Inkling2 => ((patch_col + 1) as f32, (patch_row + 1) as f32),
+        };
         write_one_patch_rotary_column(
-            patch_row as f32,
-            patch_col as f32,
+            first_pos,
+            second_pos,
             &inverse_frequencies,
             per_axis_dim,
-            patch_index,
-            bucket_patch_count,
+            column_offset + patch_index,
+            sequence_length,
             cosines_fp16,
             sines_fp16,
         );
@@ -321,19 +395,39 @@ pub(crate) fn block_major_patch_coordinates(
     coordinates
 }
 
-fn bilinear_axis_position(
+fn bilinear_axis_taps(
+    variant: VisionTowerVariant,
     patch_coord: usize,
     grid_extent: usize,
     table_side: usize,
-) -> (usize, usize, f32) {
-    if grid_extent <= 1 || table_side <= 1 {
-        return (0, 0, 0.0);
+) -> (usize, usize, f32, f32) {
+    if table_side <= 1 {
+        return (0, 0, 1.0, 0.0);
     }
-    let scaled = (patch_coord as f64) * ((table_side - 1) as f64) / ((grid_extent - 1) as f64);
-    let lower = (scaled.floor() as usize).min(table_side - 1);
-    let upper = (lower + 1).min(table_side - 1);
-    let fraction = (scaled - lower as f64) as f32;
-    (lower, upper, fraction)
+    match variant {
+        VisionTowerVariant::Qwen3_5 => {
+            if grid_extent <= 1 {
+                return (0, 0, 1.0, 0.0);
+            }
+            let scaled =
+                (patch_coord as f64) * ((table_side - 1) as f64) / ((grid_extent - 1) as f64);
+            let lower = (scaled.floor() as usize).min(table_side - 1);
+            let upper = (lower + 1).min(table_side - 1);
+            let fraction = (scaled - lower as f64) as f32;
+            (lower, upper, 1.0 - fraction, fraction)
+        }
+        VisionTowerVariant::Inkling2 => {
+            let src = ((patch_coord as f32 + 0.5) * table_side as f32) / grid_extent as f32 - 0.5;
+            let tap0 = src.floor();
+            let tap1 = tap0 + 1.0;
+            let w0 = (1.0 - (src - tap0).abs()).max(0.0);
+            let w1 = (1.0 - (src - tap1).abs()).max(0.0);
+            let max_idx = (table_side - 1) as f32;
+            let lower = tap0.clamp(0.0, max_idx) as usize;
+            let upper = tap1.clamp(0.0, max_idx) as usize;
+            (lower, upper, w0, w1)
+        }
+    }
 }
 
 fn validate_grid_and_bucket(

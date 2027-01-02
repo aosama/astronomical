@@ -15,6 +15,27 @@ pub(super) fn clipped_key_heads(
     keys: &MlxArray,
     shape: &AttentionShape,
 ) -> Result<MlxArray, MlxRuntimeError> {
+    if let Some(fused) = super::head_l2_clip_kernel::try_head_l2_clip(
+        runtime,
+        keys,
+        shape.key_value_head_count,
+        shape.head_dimension,
+        None,
+        shape.query_key_clip_threshold,
+        None,
+        shape,
+        true,
+    )? {
+        return Ok(fused);
+    }
+    clipped_key_heads_composed(runtime, keys, shape)
+}
+
+pub(super) fn clipped_key_heads_composed(
+    runtime: &MlxRuntime,
+    keys: &MlxArray,
+    shape: &AttentionShape,
+) -> Result<MlxArray, MlxRuntimeError> {
     let per_head = split_heads(runtime, keys, shape.key_value_head_count)?;
     let unit_scale = wide_scalar(runtime, 1.0)?;
     let clipped = length_clipped(
@@ -69,24 +90,53 @@ impl QueryHeads {
         shape: &AttentionShape,
     ) -> Result<Self, MlxRuntimeError> {
         let head_count = shape.query_head_count;
-        let mut queries = length_clipped(
+        let queries = match super::head_l2_clip_kernel::try_head_l2_clip(
             runtime,
-            &split_heads(runtime, &projections.queries, head_count)?,
-            projections.query_clip_scale,
+            &projections.queries,
+            head_count,
+            shape.head_dimension,
+            Some(projections.query_clip_scale),
             shape.query_key_clip_threshold,
-        )?;
-        let mut relative_states = length_clipped(
+            sharpen_from_position,
+            shape,
+            true,
+        )? {
+            Some(fused) => fused,
+            None => query_heads_l2_composed(
+                runtime,
+                &projections.queries,
+                head_count,
+                projections.query_clip_scale,
+                shape.query_key_clip_threshold,
+                sharpen_from_position,
+                shape,
+                true,
+            )?,
+        };
+        let rel_dim = projections.relative_states.shape()[2] / head_count;
+        let relative_states = match super::head_l2_clip_kernel::try_head_l2_clip(
             runtime,
-            &split_heads(runtime, &projections.relative_states, head_count)?,
-            projections.relative_clip_scale,
+            &projections.relative_states,
+            head_count,
+            rel_dim,
+            Some(projections.relative_clip_scale),
             shape.relative_clip_threshold,
-        )?;
-        if let Some(first_position) = sharpen_from_position {
-            let token_count = projections.queries.shape()[1];
-            let position_scale = log_position_scale(runtime, first_position, token_count, shape)?;
-            queries = scaled_wide(runtime, &queries, &position_scale)?;
-            relative_states = scaled_wide(runtime, &relative_states, &position_scale)?;
-        }
+            sharpen_from_position,
+            shape,
+            false,
+        )? {
+            Some(fused) => fused,
+            None => query_heads_l2_composed(
+                runtime,
+                &projections.relative_states,
+                head_count,
+                projections.relative_clip_scale,
+                shape.relative_clip_threshold,
+                sharpen_from_position,
+                shape,
+                false,
+            )?,
+        };
         let relative_logits = narrowed(
             runtime,
             projections.relative_logits,
@@ -94,8 +144,37 @@ impl QueryHeads {
         )?;
         Ok(Self {
             distance_bias: runtime.matmul(&relative_states, &relative_logits)?,
-            queries: runtime.transpose_axes(&queries, &[0, 2, 1, 3])?,
+            queries,
         })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn query_heads_l2_composed(
+    runtime: &MlxRuntime,
+    flat_rows: &MlxArray,
+    head_count: i32,
+    clip_scale: &MlxArray,
+    threshold: f32,
+    sharpen_from_position: Option<i32>,
+    shape: &AttentionShape,
+    transpose_out: bool,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let mut clipped = length_clipped(
+        runtime,
+        &split_heads(runtime, flat_rows, head_count)?,
+        clip_scale,
+        threshold,
+    )?;
+    if let Some(first_position) = sharpen_from_position {
+        let token_count = flat_rows.shape()[1];
+        let position_scale = log_position_scale(runtime, first_position, token_count, shape)?;
+        clipped = scaled_wide(runtime, &clipped, &position_scale)?;
+    }
+    if transpose_out {
+        Ok(runtime.transpose_axes(&clipped, &[0, 2, 1, 3])?)
+    } else {
+        Ok(clipped)
     }
 }
 

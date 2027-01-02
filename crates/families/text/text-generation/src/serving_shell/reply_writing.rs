@@ -13,6 +13,7 @@ use runtime_integration::MlxMemorySnapshot;
 use super::backend::HybridServingBackend;
 use super::engine::{HybridEngineRequest, HybridTextInferenceExecution};
 use super::loaded_model::HybridLoadedModel;
+use super::prompt_reading::MAX_MULTI_STRETCH_PROMPT_TAP_ROWS;
 use crate::astro_ssd_prompt_cache_capture::TextAstroSsdPromptCacheCapture;
 use crate::decoder_state::RequestDecoderStateStack;
 use crate::engine_errors::{fatal_engine_error, fatal_runtime_error};
@@ -30,6 +31,7 @@ use crate::layers::hybrid_model::{
 };
 use crate::model::TextServingModel;
 use crate::model::text_model::TextModel;
+use crate::speculative::speculative_decode_driver;
 
 impl<B: HybridServingBackend> TextDecodeStepHooks for HybridTextInferenceExecution<B> {
     fn advance_prompt_prefill_if_pending(
@@ -78,7 +80,11 @@ impl<B: HybridServingBackend> TextDecodeStepHooks for HybridTextInferenceExecuti
         active_request: &mut HybridEngineRequest,
         forced_thinking_transition_token_id: Option<u32>,
     ) -> Result<Option<ActiveRequestAdvance>, InferenceEngineError> {
-        self.advance_draft_tree_if_admitted(active_request, forced_thinking_transition_token_id)
+        speculative_decode_driver::advance_draft_tree_if_admitted(
+            &self.core,
+            active_request,
+            forced_thinking_transition_token_id,
+        )
     }
 
     fn submit_successor_before_reply_token_read(
@@ -162,7 +168,8 @@ impl<B: HybridServingBackend> TextDecodeStepHooks for HybridTextInferenceExecuti
     ) -> Result<(MlxArray, MlxMemorySnapshot), InferenceEngineError> {
         let loaded = self.core.loaded_model()?;
         active_request.reclaim_outgrown_attention_slabs(loaded.runtime())?;
-        let paused_tap_ids = self.paused_plain_token_tap_ids(active_request);
+        let paused_tap_ids =
+            speculative_decode_driver::paused_plain_token_tap_ids(&self.core, active_request);
         let tap_spec = paused_tap_ids.as_deref().map(|ids| HybridTapCaptureSpec {
             tap_layer_ids: ids,
             keep_from_token_offset: 0,
@@ -182,11 +189,13 @@ impl<B: HybridServingBackend> TextDecodeStepHooks for HybridTextInferenceExecuti
         );
         B::end_decode_forward(&loaded.model);
         let outcome = stretch_result?;
-        self.hand_paused_plain_token_taps(
+        speculative_decode_driver::hand_paused_plain_token_taps(
+            &self.core,
             active_request,
             current_generated_token_id,
             &outcome.captured_layer_taps,
             outcome.first_tap_position,
+            MAX_MULTI_STRETCH_PROMPT_TAP_ROWS,
         );
         let logits = outcome
             .final_logits
@@ -243,7 +252,7 @@ impl<B: HybridServingBackend> TextFinalizationHooks for HybridTextInferenceExecu
 impl<B: HybridServingBackend> TextRequestEndHooks for HybridTextInferenceExecution<B> {
     type ReplyRecord = RequestDraftingStatistics;
     fn take_reply_record(&mut self, req: &mut HybridEngineRequest) -> RequestDraftingStatistics {
-        self.collect_reply_drafting_statistics(req)
+        speculative_decode_driver::collect_reply_drafting_statistics(&self.core, req)
     }
     fn attach_reply_record(
         fin: GenerationFinalization,

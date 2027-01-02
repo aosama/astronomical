@@ -29,6 +29,13 @@ use crate::request_memory::Inkling2RequestMemory;
 const LANGUAGE_MODEL_TENSORS: &str = "model.language_model";
 const VOCABULARY_PROJECTION_TENSORS: &str = "lm_head";
 
+/// Output of one forward chunk: final post-norm hidden rows plus any tapped
+/// visit/final-norm hidden states requested for speculative drafting.
+pub(crate) struct ForwardChunkOutput {
+    pub(crate) final_rows: MlxArray,
+    pub(crate) hidden_state_taps: Vec<MlxArray>,
+}
+
 /// Where a loaded model keeps its routed experts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpertPlacement {
@@ -159,6 +166,11 @@ impl LanguageModel {
         }
     }
 
+    /// How many layer runs (memory slots) one forward pass executes.
+    pub(crate) fn layer_visit_count(&self) -> usize {
+        self.plan.memory_slots().len()
+    }
+
     /// The memory a new request starts with.
     pub(crate) fn empty_request_memory(
         &self,
@@ -177,9 +189,20 @@ impl LanguageModel {
             .embed(runtime, token_ids, &self.description)
     }
 
+    /// Normed embedding rows for a device token-id array, `[1, tokens, hidden]`.
+    pub(crate) fn embed_token_array(
+        &self,
+        runtime: &MlxRuntime,
+        token_ids: &MlxArray,
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        self.token_embedding
+            .embed_array(runtime, token_ids, &self.description)
+    }
+
     /// Runs the plan over the chunk and returns the model's output rows,
     /// `[1, tokens, hidden]`. The chunk's keys, values and convolution rows
     /// are appended to the request's memory.
+    #[cfg(test)]
     pub(crate) fn forward_chunk(
         &self,
         runtime: &MlxRuntime,
@@ -188,6 +211,31 @@ impl LanguageModel {
         graph_evaluation: GraphEvaluation,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, MlxRuntimeError> {
+        Ok(self
+            .forward_chunk_with_taps(
+                runtime,
+                embeddings,
+                request_memory,
+                graph_evaluation,
+                &[],
+                performance_attribution,
+            )?
+            .final_rows)
+    }
+
+    /// Runs the plan over `embeddings` while capturing hidden-state taps at
+    /// `tap_layer_ids` (`0..layer_visit_count` capture `stream.partial_block`
+    /// after that visit; `layer_visit_count` captures the post-final-norm
+    /// `final_rows`).
+    pub(crate) fn forward_chunk_with_taps(
+        &self,
+        runtime: &MlxRuntime,
+        embeddings: &MlxArray,
+        request_memory: &mut Inkling2RequestMemory,
+        graph_evaluation: GraphEvaluation,
+        tap_layer_ids: &[i32],
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<ForwardChunkOutput, MlxRuntimeError> {
         if embeddings.shape() != [1, embeddings.shape()[1], self.description.hidden_size] {
             return Err(forward_error(
                 "a chunk must be one sequence of hidden-size rows",
@@ -203,13 +251,43 @@ impl LanguageModel {
             },
             request_memory,
             graph_evaluation,
+            tap_layer_ids,
         };
-        let final_stream = forward_pass.run(embeddings)?;
-        self.output_head
-            .final_rows(runtime, &final_stream, &self.description)
+        let (final_stream, mut captured_taps) = forward_pass.run(embeddings)?;
+        let final_rows = self
+            .output_head
+            .final_rows(runtime, &final_stream, &self.description)?;
+        let final_norm_visit_id = i32::try_from(self.layer_visit_count())
+            .map_err(|_| forward_error("layer visit count exceeds MLX int32 range"))?;
+        for (tap_slot, &requested_visit) in tap_layer_ids.iter().enumerate() {
+            if requested_visit == final_norm_visit_id {
+                captured_taps[tap_slot] = Some(final_rows.retain()?);
+            }
+        }
+        let mut hidden_state_taps = Vec::with_capacity(tap_layer_ids.len());
+        for tap in captured_taps {
+            hidden_state_taps.push(tap.ok_or_else(|| {
+                forward_error("a requested draft tap layer visit was not captured")
+            })?);
+        }
+        Ok(ForwardChunkOutput {
+            final_rows,
+            hidden_state_taps,
+        })
     }
 
-    /// Scores of the vocabulary the model was trained to emit,
+    /// Raw un-softcapped scores of the trained vocabulary,
+    /// `[1, tokens, scored_vocabulary]`, wide.
+    pub(crate) fn raw_scored_logits(
+        &self,
+        runtime: &MlxRuntime,
+        final_rows: &MlxArray,
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        self.output_head
+            .raw_scored_logits(runtime, final_rows, &self.description)
+    }
+
+    /// Softcapped scores of the vocabulary the model was trained to emit,
     /// `[1, tokens, scored_vocabulary]`, wide.
     pub(crate) fn scored_logits(
         &self,

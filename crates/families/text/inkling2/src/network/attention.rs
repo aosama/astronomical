@@ -1,8 +1,10 @@
 //! One layer's self-attention: project, convolve keys and values over the
 //! last few tokens, clip, attend with the distance bias, gate, project out.
 
+mod head_l2_clip_kernel;
 mod head_vectors;
 mod relative_scoring;
+pub(super) mod relative_sink_sdpa_kernels;
 
 use mlx_bridge::MlxArray;
 use model_primitives::PerformanceAttribution;
@@ -55,21 +57,28 @@ impl Attention {
         span: AttentionSpan,
         description: &PackDescription,
     ) -> Result<Self, MlxRuntimeError> {
-        let packing = description.affine_packing;
         Ok(Self {
             span,
-            query_projection: AffineProjection::load(&tensors.scope("q_proj"), packing)?,
-            key_projection: AffineProjection::load(&tensors.scope("k_proj"), packing)?,
-            value_projection: AffineProjection::load(&tensors.scope("v_proj"), packing)?,
-            relative_projection: AffineProjection::load(&tensors.scope("r_proj"), packing)?,
-            output_projection: AffineProjection::load(&tensors.scope("o_proj"), packing)?,
-            gate_projection: AffineProjection::load(&tensors.scope("gate_proj"), packing)?,
-            sink_projection: AffineProjection::load(&tensors.scope("sink_proj"), packing)?,
+            query_projection: AffineProjection::load(&tensors.scope("q_proj"), description)?,
+            key_projection: AffineProjection::load(&tensors.scope("k_proj"), description)?,
+            value_projection: AffineProjection::load(&tensors.scope("v_proj"), description)?,
+            relative_projection: AffineProjection::load(&tensors.scope("r_proj"), description)?,
+            output_projection: AffineProjection::load(&tensors.scope("o_proj"), description)?,
+            gate_projection: AffineProjection::load(&tensors.scope("gate_proj"), description)?,
+            sink_projection: AffineProjection::load(&tensors.scope("sink_proj"), description)?,
             relative_logits: tensors.required("rel_logits_proj.proj")?,
             query_clip_scale: tensors.required("q_l2_clip.scale")?,
             relative_clip_scale: tensors.required("rel_l2_clip.scale")?,
-            key_convolution: KeyValueConvolution::load(&tensors.scope("k_sconv"), span, packing)?,
-            value_convolution: KeyValueConvolution::load(&tensors.scope("v_sconv"), span, packing)?,
+            key_convolution: KeyValueConvolution::load(
+                &tensors.scope("k_sconv"),
+                span,
+                description,
+            )?,
+            value_convolution: KeyValueConvolution::load(
+                &tensors.scope("v_sconv"),
+                span,
+                description,
+            )?,
         })
     }
 
@@ -90,14 +99,16 @@ impl Attention {
             &self.key_projection.project(runtime, &inputs.key)?,
             &inputs.key,
             shape.key_value_head_count,
-            slot.convolution_window(ConvolutionWindow::Key),
+            slot,
+            ConvolutionWindow::Key,
         )?;
         let values = self.value_convolution.apply(
             runtime,
             &self.value_projection.project(runtime, &inputs.value)?,
             &inputs.value,
             shape.key_value_head_count,
-            slot.convolution_window(ConvolutionWindow::Value),
+            slot,
+            ConvolutionWindow::Value,
         )?;
         let key_heads = clipped_key_heads(runtime, &keys, shape)?;
         let value_heads = unit_value_heads(runtime, &values, shape, description.rms_norm_epsilon)?;

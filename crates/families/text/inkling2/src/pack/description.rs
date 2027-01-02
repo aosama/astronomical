@@ -1,5 +1,6 @@
 //! What one pack is: its layers, its loop and its numbers.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
@@ -80,9 +81,17 @@ pub struct PackDescription {
     /// The vocabulary the model was trained to emit. The embedding table may
     /// be padded past it.
     pub scored_vocabulary_size: i32,
+    /// The padded embedding / output-head vocabulary width (`vocab_size`),
+    /// falling back to `scored_vocabulary_size` when omitted. Paired DFlash2
+    /// drafters declare this padded width in their `config.json`.
+    pub padded_vocabulary_size: i32,
     pub final_logit_softcap: f32,
     pub rms_norm_epsilon: f32,
     pub affine_packing: AffinePacking,
+    /// Per-projection affine overrides (for example OptiQ mixed 4-bit/8-bit
+    /// attention and embedding overrides in a pack whose default mode is
+    /// `nvfp4` for routed experts).
+    pub affine_packing_overrides: BTreeMap<String, AffinePacking>,
     /// The pack's own position range.
     pub maximum_position_count: u32,
     /// Bytes of one element of the compact type activations, keys and
@@ -118,6 +127,14 @@ impl PackDescription {
         let hidden_size = text.width("hidden_size");
         let mut vision_refusals = Vec::new();
         let vision = vision_description(config, hidden_size, &mut vision_refusals);
+        let scored_vocabulary_size = text.width("unpadded_vocab_size");
+        let padded_vocabulary_size = config
+            .get("text_config")
+            .and_then(|text_config| text_config.get("vocab_size"))
+            .and_then(Value::as_i64)
+            .and_then(|value| i32::try_from(value).ok())
+            .filter(|&value| value >= scored_vocabulary_size)
+            .unwrap_or(scored_vocabulary_size);
         let description = Self {
             layers: layers(&mut text, layer_count),
             core: looped_core(&mut text, layer_count),
@@ -130,13 +147,18 @@ impl PackDescription {
                 gate_softcap: text.real("mlp_gate_softcap"),
                 up_softcap: text.real("mlp_up_softcap"),
             },
-            scored_vocabulary_size: text.width("unpadded_vocab_size"),
+            scored_vocabulary_size,
+            padded_vocabulary_size,
             final_logit_softcap: text.real("final_logit_softcapping"),
             rms_norm_epsilon: text.real("rms_norm_eps"),
             affine_packing: AffinePacking {
                 group_size: quantization.width("group_size"),
                 bits: quantization.width("bits"),
             },
+            affine_packing_overrides: read_affine_packing_overrides(
+                config.get("quantization"),
+                &mut quantization,
+            ),
             maximum_position_count: maximum_position_count(&mut text),
             activation_element_bytes: activation_element_bytes(&mut text),
             vision,
@@ -149,6 +171,16 @@ impl PackDescription {
         } else {
             Err(UnservablePack { refusals })
         }
+    }
+
+    /// The affine packing for the projection at `tensor_prefix`, honoring
+    /// per-tensor overrides when present and falling back to the pack default.
+    #[must_use]
+    pub fn affine_packing_for(&self, tensor_prefix: &str) -> AffinePacking {
+        self.affine_packing_overrides
+            .get(tensor_prefix)
+            .copied()
+            .unwrap_or(self.affine_packing)
     }
 }
 
@@ -167,11 +199,13 @@ fn refuse_unserved_variants(text: &mut ConfigReader<'_>, quantization: &mut Conf
         "residual blocks are mixed without normalizing them",
     );
     text.only_serves("n_shared_experts", &json!(0), "the pack has shared experts");
-    quantization.only_serves(
-        "mode",
-        &json!("affine"),
-        "the projections are not packed as affine codes",
-    );
+    match quantization.stated("mode").and_then(Value::as_str) {
+        Some("affine" | "nvfp4") => {}
+        Some(_) => quantization.refuse(PackRefusal::Unsupported {
+            what: "the projections are not packed as affine codes",
+        }),
+        None => quantization.refuse(PackRefusal::Missing { field: "mode" }),
+    }
     // The engine keeps one head shape for both attention spans. The pack
     // states them separately, so a pack where they differ is refused.
     let head_shape_fields = [
@@ -317,6 +351,56 @@ fn activation_element_bytes(text: &mut ConfigReader<'_>) -> u64 {
             0
         }
     }
+}
+
+fn read_affine_packing_overrides(
+    quantization_section: Option<&Value>,
+    quantization: &mut ConfigReader<'_>,
+) -> BTreeMap<String, AffinePacking> {
+    let mut overrides = BTreeMap::new();
+    let Some(quantization_object) = quantization_section.and_then(Value::as_object) else {
+        return overrides;
+    };
+    let top_mode_is_nvfp4 =
+        quantization_object.get("mode").and_then(Value::as_str) == Some("nvfp4");
+    for (tensor_prefix, entry_value) in quantization_object {
+        let Some(entry_object) = entry_value.as_object() else {
+            continue;
+        };
+        let entry_mode = entry_object.get("mode").and_then(Value::as_str);
+        if entry_mode != Some("affine") {
+            quantization.refuse(PackRefusal::Unsupported {
+                what: "a per-tensor quantization override is not affine",
+            });
+            return overrides;
+        }
+        let bits = positive_i32(entry_object.get("bits"));
+        let group_size = positive_i32(entry_object.get("group_size"));
+        match (bits, group_size) {
+            (Some(bits), Some(group_size)) => {
+                overrides.insert(tensor_prefix.clone(), AffinePacking { group_size, bits });
+            }
+            _ => {
+                quantization.refuse(PackRefusal::Unusable {
+                    field: "quantization override",
+                });
+                return overrides;
+            }
+        }
+    }
+    if top_mode_is_nvfp4 && overrides.is_empty() {
+        quantization.refuse(PackRefusal::Unsupported {
+            what: "the projections are not packed as affine codes",
+        });
+    }
+    overrides
+}
+
+fn positive_i32(value: Option<&Value>) -> Option<i32> {
+    value
+        .and_then(Value::as_i64)
+        .and_then(|number| i32::try_from(number).ok())
+        .filter(|number| *number > 0)
 }
 
 #[cfg(test)]

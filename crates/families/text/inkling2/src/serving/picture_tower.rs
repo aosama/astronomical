@@ -18,6 +18,8 @@ use engine_core::{
     PersistentVisualEmbeddingModelContract,
 };
 
+#[cfg(target_os = "macos")]
+use super::ane_picture_tower::InklingAnePictureTower;
 use crate::network::PackTensors;
 use crate::pack::PackDescription;
 use crate::vision::VisionTower;
@@ -74,9 +76,11 @@ impl SavedPictureRows<'_> {
 
 pub(super) struct PictureTower {
     tower: VisionTower,
+    #[cfg(target_os = "macos")]
+    ane_tower: Option<InklingAnePictureTower>,
     model_directory: PathBuf,
     description: PackDescription,
-    /// Whether a picture has read the tower's weights since it was last
+    /// Whether a picture has read the GPU tower's weights since it was last
     /// opened, so a release has something to free.
     has_read_weights: bool,
 }
@@ -91,8 +95,12 @@ impl PictureTower {
         let Some(tower) = VisionTower::load(tensors, description)? else {
             return Ok(None);
         };
+        #[cfg(target_os = "macos")]
+        let ane_tower = InklingAnePictureTower::discover(model_directory, tower.output_dtype());
         Ok(Some(Self {
             tower,
+            #[cfg(target_os = "macos")]
+            ane_tower,
             model_directory: model_directory.to_path_buf(),
             description: description.clone(),
             has_read_weights: false,
@@ -131,20 +139,38 @@ impl PictureTower {
         Ok(all_rows)
     }
 
-    /// One picture through the tower, evaluated.
+    /// One picture through the pure-ANE sidecar when available and within
+    /// bucket bounds, or through the GPU tower otherwise, evaluated.
     fn computed_picture_rows(
         &mut self,
         runtime: &MlxRuntime,
         processed_image: &ProcessedImage,
     ) -> Result<MlxArray, MlxRuntimeError> {
+        #[cfg(target_os = "macos")]
+        if let Some(ane_tower) = self.ane_tower.as_mut()
+            && ane_tower.can_encode(processed_image)
+        {
+            match ane_tower.encode_image(runtime, processed_image) {
+                Ok(picture_rows) => {
+                    runtime.evaluate_arrays(&[&picture_rows])?;
+                    return Ok(picture_rows);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "Inkling-2 ANE vision encode failed; falling back to GPU vision tower"
+                    );
+                }
+            }
+        }
         self.has_read_weights = true;
         let picture_rows = self.tower.picture_rows(runtime, processed_image)?;
         runtime.evaluate_arrays(&[&picture_rows])?;
         Ok(picture_rows)
     }
 
-    /// Opens the tower again lazily, dropping the weights the last pictures
-    /// read. Returns whether there was anything to drop.
+    /// Opens the GPU tower again lazily, dropping the weights the last pictures
+    /// read. Returns whether GPU weights were dropped.
     pub(super) fn release_read_weights(
         &mut self,
         runtime: &MlxRuntime,
@@ -158,6 +184,71 @@ impl PictureTower {
         }
         self.has_read_weights = false;
         Ok(true)
+    }
+
+    /// Whether a pre-baked Apple Neural Engine vision sidecar is attached.
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    pub(super) fn has_ane_sidecar(&self) -> bool {
+        self.ane_tower.is_some()
+    }
+
+    /// Snapshot of the attached ANE vision sidecar for Observatory status
+    /// reporting, or `None` when images run on the GPU tower.
+    pub(super) fn neural_engine_vision_status(
+        &self,
+    ) -> Option<ipc_protocol::NeuralEngineVisionStatus> {
+        #[cfg(target_os = "macos")]
+        {
+            self.ane_tower
+                .as_ref()
+                .map(InklingAnePictureTower::neural_engine_vision_status)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    /// Returns an updated ANE vision telemetry snapshot when counters or
+    /// loaded bucket state changed since the last poll.
+    pub(super) fn poll_changed_neural_engine_vision_status(
+        &mut self,
+    ) -> Option<ipc_protocol::NeuralEngineVisionStatus> {
+        #[cfg(target_os = "macos")]
+        {
+            self.ane_tower
+                .as_mut()
+                .and_then(InklingAnePictureTower::poll_changed_status)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    /// Releases loaded ANE vision buckets (for model unload / idle cleanup).
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    pub(super) fn release_ane_buckets(&mut self) {
+        if let Some(ane_tower) = self.ane_tower.as_mut() {
+            ane_tower.release_loaded_buckets();
+        }
+    }
+
+    /// Maximum sub-patch count handled on the Apple Neural Engine, or `0`
+    /// when no ANE vision sidecar is attached.
+    pub(super) fn ane_max_patch_count(&self) -> u64 {
+        #[cfg(target_os = "macos")]
+        {
+            self.ane_tower
+                .as_ref()
+                .map_or(0, |tower| tower.max_patch_count() as u64)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            0
+        }
     }
 
     /// The bytes the tower's weights take while a picture runs.

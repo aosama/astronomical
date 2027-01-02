@@ -149,6 +149,48 @@ fn should_refuse_a_core_that_starts_inside_a_residual_block_and_serve_one_that_o
 }
 
 #[test]
+fn should_accept_nvfp4_top_mode_with_per_tensor_affine_overrides_and_refuse_invalid_overrides() {
+    let mut optiq_config = published_config();
+    optiq_config["quantization"] = json!({
+        "mode": "nvfp4",
+        "bits": 4,
+        "group_size": 16,
+        "model.language_model.embed_tokens": { "mode": "affine", "bits": 8, "group_size": 64 },
+        "model.language_model.layers.0.self_attn.q_proj": { "mode": "affine", "bits": 8, "group_size": 64 },
+        "lm_head": { "mode": "affine", "bits": 4, "group_size": 64 }
+    });
+    let description = PackDescription::from_config(&optiq_config).expect("OptiQ pack served");
+    assert_eq!(
+        description
+            .affine_packing_for("model.language_model.embed_tokens")
+            .bits,
+        8
+    );
+    assert_eq!(description.affine_packing_for("lm_head").bits, 4);
+    assert_eq!(description.affine_packing_for("lm_head").group_size, 64);
+
+    let mut nvfp4_without_overrides = published_config();
+    nvfp4_without_overrides["quantization"] =
+        json!({ "mode": "nvfp4", "bits": 4, "group_size": 16 });
+    assert_eq!(
+        refusals_of(&nvfp4_without_overrides),
+        vec![PackRefusal::Unsupported {
+            what: "the projections are not packed as affine codes"
+        }]
+    );
+
+    let mut non_affine_override = optiq_config.clone();
+    non_affine_override["quantization"]["lm_head"] =
+        json!({ "mode": "mxfp8", "bits": 8, "group_size": 32 });
+    assert_eq!(
+        refusals_of(&non_affine_override),
+        vec![PackRefusal::Unsupported {
+            what: "a per-tensor quantization override is not affine"
+        }]
+    );
+}
+
+#[test]
 fn should_refuse_a_folder_without_a_readable_configuration() {
     let missing = PackDescription::read(std::path::Path::new("/nonexistent-inkling2-pack"));
     assert!(missing.is_err());

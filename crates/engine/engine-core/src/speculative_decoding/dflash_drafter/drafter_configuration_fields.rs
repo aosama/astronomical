@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use super::drafter_configuration::{
-    DFlashDrafterConfigurationError, DrafterGeneration, DrafterLayerAttention,
+    DFlashDrafterConfigurationError, DrafterGeneration, DrafterLayerAttention, SelectorSoftcapMode,
 };
 
 const DFLASH_ARCHITECTURE: &str = "DFlashDraftModel";
@@ -60,13 +60,6 @@ pub(super) fn refuse_unimplemented_fields(
     model_container: &Value,
     drafting_container: &Value,
 ) -> Result<(), DFlashDrafterConfigurationError> {
-    if is_set_beyond_identity(Some(model_container), "final_logit_softcapping", 0.0)
-        || is_set_beyond_identity(Some(drafting_container), "final_logit_softcapping", 0.0)
-    {
-        return Err(DFlashDrafterConfigurationError::Unsupported {
-            field: "final_logit_softcapping",
-        });
-    }
     if is_set_beyond_identity(Some(drafting_container), "input_embedding_scale", 1.0) {
         return Err(DFlashDrafterConfigurationError::Unsupported {
             field: "input_embedding_scale",
@@ -78,6 +71,51 @@ pub(super) fn refuse_unimplemented_fields(
         });
     }
     refuse_unimplemented_rope(model_container)
+}
+
+/// Optional positive logit softcap (`cap * tanh(x / cap)`). Absent, null, or
+/// exact `0.0` disables softcapping; negative or non-finite values fail closed.
+pub(super) fn final_logit_softcapping(
+    model_container: &Value,
+    drafting_container: &Value,
+) -> Result<Option<f32>, DFlashDrafterConfigurationError> {
+    let raw_value = drafting_container
+        .get("final_logit_softcapping")
+        .filter(|value| !value.is_null())
+        .or_else(|| {
+            model_container
+                .get("final_logit_softcapping")
+                .filter(|value| !value.is_null())
+        });
+    let Some(raw_value) = raw_value else {
+        return Ok(None);
+    };
+    let parsed = raw_value
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .ok_or(DFlashDrafterConfigurationError::Field {
+            field: "final_logit_softcapping",
+        })?;
+    if parsed == 0.0 {
+        return Ok(None);
+    }
+    Ok(Some(parsed as f32))
+}
+
+/// Selector softcap placement (`before_correction` default, or `after_correction`).
+pub(super) fn selector_softcap_mode(
+    drafting_container: &Value,
+) -> Result<SelectorSoftcapMode, DFlashDrafterConfigurationError> {
+    match drafting_container.get("selector_softcap_mode") {
+        None | Some(Value::Null) => Ok(SelectorSoftcapMode::BeforeCorrection),
+        Some(value) => match value.as_str() {
+            Some("before_correction") => Ok(SelectorSoftcapMode::BeforeCorrection),
+            Some("after_correction") => Ok(SelectorSoftcapMode::AfterCorrection),
+            _ => Err(DFlashDrafterConfigurationError::Unsupported {
+                field: "selector_softcap_mode",
+            }),
+        },
+    }
 }
 
 fn refuse_unimplemented_rope(

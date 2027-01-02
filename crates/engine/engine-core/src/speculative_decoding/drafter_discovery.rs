@@ -58,6 +58,10 @@ pub struct DrafterPairing {
     /// Multi-lane targets without this support fail closed here instead of
     /// pairing a single-stream drafter and crashing on the first forward.
     pub supports_multi_lane_single_stream_taps: bool,
+    /// Whether this single-stream target captures the post-final-norm hidden
+    /// state at tap index `target_layer_count` (as Inkling-2 does for
+    /// `target_layer_ids = [5, 23, 41, 48]` with `num_target_layers = 48`).
+    pub supports_final_norm_tap: bool,
 }
 
 impl DrafterPairing {
@@ -84,6 +88,11 @@ impl DrafterPairing {
                 .multi_lane_capture_layer_ids()
                 .iter()
                 .all(|capture_id| (0..=self.target_layer_count).contains(capture_id))
+        } else if self.supports_final_norm_tap {
+            drafter_configuration
+                .target_tap_layer_ids
+                .iter()
+                .all(|layer_id| (0..=self.target_layer_count).contains(layer_id))
         } else {
             drafter_configuration
                 .target_tap_layer_ids
