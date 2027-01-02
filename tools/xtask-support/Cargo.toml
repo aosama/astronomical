@@ -1,0 +1,26 @@
+[package]
+name = "xtask-support"
+description = "Shared filesystem, process, Cargo metadata, timestamp, progress/ETA, and CLI support utilities for Astronomical workspace tooling crates."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# Dedicated CI coverage runs these unit tests on Linux (`config-contracts`)
+# without occupying macOS runner slots.
+[package.metadata.astronomical]
+test-lanes = []
+
+[lints]
+workspace = true
+
+[dependencies]
+lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"

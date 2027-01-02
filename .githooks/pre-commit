@@ -7,245 +7,29 @@ REPOSITORY_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
     exit 1
 }
 
-# Build xtask once for the entire hook and invoke the compiled binary directly
-# so ten sequential checks do not each pay Cargo's manifest and lockfile startup.
-cargo build --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask --bin xtask
 XTASK_TARGET_DIRECTORY="${CARGO_TARGET_DIR:-${REPOSITORY_ROOT}/target}"
-XTASK_BINARY="${XTASK_TARGET_DIRECTORY}/debug/xtask"
-run_xtask() {
-    if [ -x "${XTASK_BINARY}" ]; then
-        "${XTASK_BINARY}" "$@"
-    else
-        cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- "$@"
-    fi
-}
+XTASK_CHECKS_BINARY="${XTASK_TARGET_DIRECTORY}/debug/xtask-checks"
 
-# Identity first: it is instant, and a commit carrying a personal email is
-# public forever once pushed, so it must not wait behind slower checks.
-printf '%s\n' "[pre-commit] status=start check=commit-identity root=${REPOSITORY_ROOT}"
-if run_xtask commit-identity --staged; then
-    printf '%s\n' "[pre-commit] status=success check=commit-identity"
-else
-    printf '%s\n' "[pre-commit] status=failed check=commit-identity" >&2
-    exit 1
+# Build `xtask-checks` only when missing or older than its own sources/manifests
+# or Cargo.lock, avoiding repeated Cargo manifest startup on ordinary product
+# commits while guaranteeing fresh checks whenever tooling changes.
+needs_build=0
+if [ ! -x "${XTASK_CHECKS_BINARY}" ]; then
+    needs_build=1
+elif [ -n "$(find \
+    "${REPOSITORY_ROOT}/tools/xtask-checks/src" \
+    "${REPOSITORY_ROOT}/tools/xtask-checks/Cargo.toml" \
+    "${REPOSITORY_ROOT}/tools/xtask-ci/src" \
+    "${REPOSITORY_ROOT}/tools/xtask-ci/Cargo.toml" \
+    "${REPOSITORY_ROOT}/tools/xtask-support/src" \
+    "${REPOSITORY_ROOT}/tools/xtask-support/Cargo.toml" \
+    "${REPOSITORY_ROOT}/Cargo.lock" \
+    -newer "${XTASK_CHECKS_BINARY}" -print -quit 2>/dev/null)" ]; then
+    needs_build=1
 fi
 
-printf '%s\n' "[pre-commit] status=start check=staged-source-size root=${REPOSITORY_ROOT}"
-started_epoch_seconds="$(date +%s)"
-# The manifest path pins the build to this checkout's xtask while the
-# source-size staged scan itself follows the invoking repository, so the hook
-# stays faithful in worktrees and other checkouts.
-if run_xtask source-size --staged; then
-    elapsed_seconds=$(( $(date +%s) - started_epoch_seconds ))
-    printf '%s\n' "[pre-commit] status=success check=staged-source-size elapsed_seconds=${elapsed_seconds}"
-else
-    elapsed_seconds=$(( $(date +%s) - started_epoch_seconds ))
-    printf '%s\n' "[pre-commit] status=failed check=staged-source-size elapsed_seconds=${elapsed_seconds}" >&2
-    exit 1
+if [ "${needs_build}" -eq 1 ]; then
+    cargo build --quiet --manifest-path "${REPOSITORY_ROOT}/Cargo.toml" -p xtask-checks --bin xtask-checks
 fi
 
-# mod.rs wiring-only check (issue #2994): HARD FAIL. Every mod.rs file holds
-# module declarations, re-exports, and wiring only; functions and methods live
-# in dedicated submodules. Scans without compiling in milliseconds.
-if git diff --cached --name-only | grep -Eq '(^|/)mod\.rs$'; then
-    printf '%s\n' "[pre-commit] status=start check=mod-wiring root=${REPOSITORY_ROOT}"
-    if run_xtask check-mod-wiring; then
-        printf '%s\n' "[pre-commit] status=success check=mod-wiring"
-    else
-        printf '%s\n' "[pre-commit] status=failed check=mod-wiring" >&2
-        printf '%s\n' '[pre-commit] hint=move function and method implementations out of mod.rs into a dedicated submodule and re-export from mod.rs' >&2
-        exit 1
-    fi
-fi
-
-# Shared palette check: HARD FAIL. The chat window's tokens.css and
-# Observatory's console.css carry the tokens of apps/shared-palette.yaml in
-# marked regions; a region edited by hand fails until `cargo xtask
-# shared-palette` has rewritten it. It reads three files, so it runs whenever
-# one of them is staged.
-if git diff --cached --name-only | grep -Eq '^apps/shared-palette\.yaml$|^apps/thin-talk/web/src/tokens\.css$|^apps/daemon/console/console\.css$'; then
-    printf '%s\n' "[pre-commit] status=start check=shared-palette root=${REPOSITORY_ROOT}"
-    if run_xtask shared-palette --check; then
-        printf '%s\n' "[pre-commit] status=success check=shared-palette"
-    else
-        printf '%s\n' "[pre-commit] status=failed check=shared-palette" >&2
-        printf '%s\n' '[pre-commit] hint=run cargo xtask shared-palette and stage the stylesheets' >&2
-        exit 1
-    fi
-fi
-
-# cargo-crap complexity ratchet: HARD FAIL. The Linux config-contracts lane
-# repeats it against the base commit as a backstop, since hooks can fail to
-# run without a word (a hooks path naming a missing folder). Scores every
-# function against the baseline committed at HEAD without compiling the
-# workspace, through `cargo xtask crap-baseline`: an existing function may
-# grow freely up to cyclomatic complexity 8, growth that ends above it
-# fails the commit, and a function the baseline does
-# not list yet may not exceed cyclomatic complexity 15 unless
-# crap-admissions.json names it. The gate also runs when only the baseline,
-# the admissions or the cargo-crap configuration change. A missing cargo-crap
-# is a hard failure too: install it with
-# `brew install cargo-binstall && cargo binstall cargo-crap`.
-if git diff --cached --name-only | grep -Eq '\.rs$|^crap-baseline\.json$|^crap-admissions\.json$|^\.cargo-crap\.toml$'; then
-    printf '%s\n' "[pre-commit] status=start check=crap-complexity-ratchet root=${REPOSITORY_ROOT}"
-    gate_started_epoch_seconds="$(date +%s)"
-    if ! command -v cargo-crap >/dev/null 2>&1; then
-        gate_elapsed_seconds=$(( $(date +%s) - gate_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=failed check=crap-complexity-ratchet elapsed_seconds=${gate_elapsed_seconds}" >&2
-        printf '%s\n' '[pre-commit] hint=cargo-crap is required (this hook is the sole complexity gate): brew install cargo-binstall && cargo binstall cargo-crap' >&2
-        exit 1
-    fi
-    if run_xtask crap-baseline; then
-        gate_elapsed_seconds=$(( $(date +%s) - gate_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=success check=crap-complexity-ratchet elapsed_seconds=${gate_elapsed_seconds}"
-    else
-        gate_elapsed_seconds=$(( $(date +%s) - gate_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=failed check=crap-complexity-ratchet elapsed_seconds=${gate_elapsed_seconds}" >&2
-        printf '%s\n' '[pre-commit] hint=each violation line above names its own remedy' >&2
-        exit 1
-    fi
-fi
-
-# Duplication ratchet (issues #2473, #3379): HARD FAIL, in the hooks and on the
-# config-contracts lane, like the complexity ratchet above.
-# `cargo xtask check-duplication` counts the code lines that sit in a block
-# of six or more lines repeated in another file of the same language (Rust,
-# Swift, or TypeScript) and corpus (production or test), and fails when any
-# count exceeds the baseline committed at HEAD. It needs no tool beyond xtask
-# and takes about three seconds, so it runs whenever Rust, Swift, or TypeScript
-# source or the baseline is staged.
-if git diff --cached --name-only | grep -Eq '\.(rs|swift|tsx?)$|^duplication-baseline\.json$'; then
-    printf '%s\n' "[pre-commit] status=start check=duplication-ratchet root=${REPOSITORY_ROOT}"
-    duplication_started_epoch_seconds="$(date +%s)"
-    if run_xtask check-duplication --top 5; then
-        duplication_elapsed_seconds=$(( $(date +%s) - duplication_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=success check=duplication-ratchet elapsed_seconds=${duplication_elapsed_seconds}"
-    else
-        duplication_elapsed_seconds=$(( $(date +%s) - duplication_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=failed check=duplication-ratchet elapsed_seconds=${duplication_elapsed_seconds}" >&2
-        printf '%s\n' '[pre-commit] hint=move the repeated block into one shared place; the file pairs above show where it is' >&2
-        exit 1
-    fi
-fi
-
-# Metal kernel check (issue #2712): HARD FAIL. Every kernel lives in a
-# .metal file named by its scope, none is declared from Rust text, and every
-# kernel compiles offline exactly as MLX wraps it, for every instantiation
-# and every way MLX may pass its inputs. Sources that compiled before are
-# remembered by digest, so an unchanged tree takes about a second. It needs
-# the patched MLX sources (`cargo xtask provision-bindgen-headers`) and the
-# Metal toolchain. Apple's offline compiler exists only on macOS, so another
-# host runs the naming and no-kernel-in-Rust checks alone, as CI's Linux
-# lane does (`--skip-compile`); macOS compiles and fails without the
-# toolchain.
-if git diff --cached --name-only | grep -Eq '\.rs$|\.metal$|\.h$'; then
-    printf '%s\n' "[pre-commit] status=start check=metal-kernels root=${REPOSITORY_ROOT}"
-    metal_started_epoch_seconds="$(date +%s)"
-    metal_compile_argument=""
-    if [ "$(uname -s)" != "Darwin" ]; then
-        metal_compile_argument="--skip-compile"
-    fi
-    if run_xtask check-metal-kernels ${metal_compile_argument:+"$metal_compile_argument"}; then
-        metal_elapsed_seconds=$(( $(date +%s) - metal_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=success check=metal-kernels elapsed_seconds=${metal_elapsed_seconds}"
-    else
-        metal_elapsed_seconds=$(( $(date +%s) - metal_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=failed check=metal-kernels elapsed_seconds=${metal_elapsed_seconds}" >&2
-        printf '%s\n' '[pre-commit] hint=each line above names the kernel file and what to fix' >&2
-        exit 1
-    fi
-fi
-
-# The clippy pass below only matters when Rust source changed, so a commit
-# touching only the baseline, the admissions or .cargo-crap.toml skips it.
-if git diff --cached --name-only | grep -q '\.rs$'; then
-    # The 80-code-line budget (clippy.toml, issue #1637; AGENTS.md sets the
-    # limit for production and test code alike) — enforced HERE and only
-    # here: no clippy runs in GitHub Actions. The workspace lints tables
-    # deny clippy::too_many_lines, so this single default-world pass fails
-    # when any function crosses the budget.
-    # The pass is `cargo xtask function-length-budget`. It first refuses any
-    # allow or expect of clippy::too_many_lines in any Rust source, which
-    # would let a long function through; then `cargo clippy --all-targets`
-    # over the workspace packages that own the staged Rust files (the whole
-    # workspace when a manifest, Cargo.lock, clippy.toml or .cargo/ is
-    # staged; see xtask/src/staged_package_scope.rs). On other hosts it
-    # leaves out the crates whose manifest declares macOS-only host
-    # platforms, and their dependents, which cannot build there.
-    # Default world only: the pass is incremental over warm Cargo build outputs so commits
-    # stay fast. Feature-gated acceptance tests get their own pass below;
-    # every other feature-gated path stays linted by the developer's own
-    # lane runs.
-    printf '%s\n' "[pre-commit] status=start check=function-length-budget root=${REPOSITORY_ROOT}"
-    budget_started_epoch_seconds="$(date +%s)"
-    if run_xtask function-length-budget; then
-        budget_elapsed_seconds=$(( $(date +%s) - budget_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=success check=function-length-budget elapsed_seconds=${budget_elapsed_seconds}"
-    else
-        budget_elapsed_seconds=$(( $(date +%s) - budget_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=failed check=function-length-budget elapsed_seconds=${budget_elapsed_seconds}" >&2
-        printf '%s\n' '[pre-commit] hint=a function crossed the 80-line budget, or code exempted itself with an allow or expect of clippy::too_many_lines — split the function into named steps and drop the attribute' >&2
-        exit 1
-    fi
-fi
-
-# Default-features lint across every crate under `crates/` declaring
-# `direct-mlx` or enabling MLX on dependencies (issues #1719, #2340, #2994).
-# The workspace pass above unifies features across all workspace members,
-# turning `direct-mlx` on and hiding unused imports or dead code in standalone
-# default-feature builds. `model-serving-default-features --staged` discovers
-# those crates dynamically from `cargo metadata` and lints only the staged
-# subset (or every discovered crate when a Cargo manifest or workspace-wide
-# config file is staged).
-if git diff --cached --name-only | grep -Eq '^crates/.+(\.rs|/Cargo\.toml)$|^Cargo\.(toml|lock)$|^clippy\.toml$|^rust-toolchain(\.toml)?$|^\.cargo/'; then
-    printf '%s\n' "[pre-commit] status=start check=model-serving-default-features root=${REPOSITORY_ROOT}"
-    default_features_started_epoch_seconds="$(date +%s)"
-    if run_xtask model-serving-default-features --staged; then
-        default_features_elapsed_seconds=$(( $(date +%s) - default_features_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=success check=model-serving-default-features elapsed_seconds=${default_features_elapsed_seconds}"
-    else
-        default_features_elapsed_seconds=$(( $(date +%s) - default_features_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=failed check=model-serving-default-features elapsed_seconds=${default_features_elapsed_seconds}" >&2
-        printf '%s\n' '[pre-commit] hint=code used only with direct-mlx must carry that feature gate (or any(test, feature = "direct-mlx") for pure units with unit tests)' >&2
-        exit 1
-    fi
-fi
-
-# Acceptance tests with every feature on (`cargo xtask
-# lint-acceptance-features --staged`, whose module comment records why and what
-# it costs). Their journeys sit behind features, so the default-world pass above
-# never type-checks them and no GitHub Actions lane compiles the crate.
-# `--staged` skips commits outside `astronomical-acceptance`'s transitive
-# dependency and external-reader closure while failing closed on manifests,
-# lockfiles, and workspace-wide configuration.
-if git diff --cached --name-only | grep -Eq '\.rs$|Cargo\.(toml|lock)$|^clippy\.toml$|^rust-toolchain(\.toml)?$|^\.cargo/|^verification/acceptance/'; then
-    printf '%s\n' "[pre-commit] status=start check=acceptance-all-features root=${REPOSITORY_ROOT}"
-    acceptance_started_epoch_seconds="$(date +%s)"
-    if run_xtask lint-acceptance-features --staged; then
-        acceptance_elapsed_seconds=$(( $(date +%s) - acceptance_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=success check=acceptance-all-features elapsed_seconds=${acceptance_elapsed_seconds}"
-    else
-        acceptance_elapsed_seconds=$(( $(date +%s) - acceptance_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=failed check=acceptance-all-features elapsed_seconds=${acceptance_elapsed_seconds}" >&2
-        exit 1
-    fi
-fi
-
-# Coverage floor for the memory-policy crate (local hook only; deliberately
-# no continuous-integration step). The crate is the admission and eviction
-# brain, so any commit staging changes to its sources — deletions included,
-# since removing a well-covered file can pull the aggregate below the floor —
-# must keep cargo-llvm-cov line coverage at or above 90%. Gated on staged
-# paths so unrelated commits never pay the instrumented coverage run.
-if git diff --cached --name-only | grep -q '^crates/foundation/memory-policy/'; then
-    printf '%s\n' "[pre-commit] status=start check=memory-policy-coverage-floor root=${REPOSITORY_ROOT}"
-    coverage_started_epoch_seconds="$(date +%s)"
-    if run_xtask coverage-floor; then
-        coverage_elapsed_seconds=$(( $(date +%s) - coverage_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=success check=memory-policy-coverage-floor elapsed_seconds=${coverage_elapsed_seconds}"
-    else
-        coverage_elapsed_seconds=$(( $(date +%s) - coverage_started_epoch_seconds ))
-        printf '%s\n' "[pre-commit] status=failed check=memory-policy-coverage-floor elapsed_seconds=${coverage_elapsed_seconds}" >&2
-        exit 1
-    fi
-fi
+exec "${XTASK_CHECKS_BINARY}" --repository-root "${REPOSITORY_ROOT}" hook pre-commit

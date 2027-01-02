@@ -88,12 +88,18 @@ jobs:
           key: astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Provision the xtask binary
+      - name: Provision the xtask-ci binary
         uses: ./.github/actions/provision-xtask
+        with:
+          binary: xtask-ci
+      - name: Provision the xtask-app binary
+        uses: ./.github/actions/provision-xtask
+        with:
+          binary: xtask-app
       - name: Compute the native build github_actions_cache key
         # Prints NATIVE_BUILD_IDENTITY and NATIVE_BUILD_ENTRY_DIRECTORY; the
         # probe values go to the log so a `github_actions_cache` miss can be attributed.
-        run: xtask native-fingerprint --explain --target aarch64-apple-darwin --profile core --cache-environment >> "$GITHUB_ENV"
+        run: xtask-ci native-fingerprint --explain --target aarch64-apple-darwin --profile core --cache-environment >> "$GITHUB_ENV"
       - name: Restore native archives from the github_actions_cache
         id: native-archives-cache
         uses: ./.github/actions/astronomical-cache
@@ -138,7 +144,7 @@ jobs:
           path: ~/Library/Caches/Astronomical/verification-tools
           key: astronomical-v2-verification-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/tool-pins/Cargo.toml') }}
       - name: Install verification tools
-        run: xtask install-verification-tools --prefix ~/Library/Caches/Astronomical/verification-tools
+        run: xtask-ci install-verification-tools --prefix ~/Library/Caches/Astronomical/verification-tools
       - name: Route Rust compilation through sccache
         # Written after sccache is installed: provision-xtask may compile
         # before it exists. sccache refuses incremental compilation, and the
@@ -156,13 +162,13 @@ jobs:
         # (MLX and its peers); a fresh runner has none, so they are
         # downloaded and digest-checked first, exactly as the macOS build
         # job does.
-        run: cargo xtask bootstrap-native-dependencies
+        run: xtask-ci bootstrap-native-dependencies
       - name: Package the Stable bundle
         # The pipeline reports each step with its elapsed time and an ETA,
         # and requires the clean checkout this job starts from.
-        run: cargo xtask app package --channel stable
+        run: xtask-app app package --channel stable
       - name: Smoke-test the packaged Stable bundle
-        run: cargo xtask app smoke-test --app-bundle "target/astronomical-macos-stable.noindex/Astronomical.app"
+        run: xtask-app app smoke-test --app-bundle "target/astronomical-macos-stable.noindex/Astronomical.app"
       - name: Report sccache effectiveness
         if: ${{ !cancelled() }}
         run: sccache --show-stats

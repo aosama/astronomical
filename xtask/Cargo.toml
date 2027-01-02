@@ -21,45 +21,26 @@ test-lanes = []
 workspace = true
 
 [dependencies]
-native-build = { path = "../crates/foundation/native-build" }
-test-harness = { path = "../verification/test-harness" }
-lowercase-hex = { path = "../crates/foundation/lowercase-hex" }
-# check-metal-kernels reads the kernels' signature blocks and rebuilds MLX's
-# wrapper with the crate the kernels' build scripts use, and compiles against
-# the patched MLX sources the native build provisions.
-metal-kernel-declarations = { path = "../crates/foundation/metal-kernel-declarations" }
-# check-metal-kernels lexes Rust files to find C++ or Metal program text in
-# their string literals: proc-macro2 tokenizes a file (dropping comments,
-# keeping strings inside macro calls) and reports each literal's line with
-# span-locations; syn reads a literal token's value, escapes and raw strings
-# included.
-proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-syn = { version = "3.0.3", default-features = false, features = ["parsing"] }
-# Signal handlers, process-group signaling, access(2), and localtime_r for
-# the disposable-target lifecycle runner: the one sanctioned unsafe edge.
-libc.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-# shared-palette reads apps/shared-palette.yaml, whose comments say why each
-# token is shared; JSON has no comments. Already locked for the workflow tests.
-serde_yaml = "0.9"
-sha2.workspace = true
+xtask-app = { path = "../tools/xtask-app" }
+xtask-bench = { path = "../tools/xtask-bench" }
+xtask-checks = { path = "../tools/xtask-checks" }
+xtask-ci = { path = "../tools/xtask-ci" }
+xtask-support = { path = "../tools/xtask-support" }
 
 [dev-dependencies]
+libc.workspace = true
+lowercase-hex = { path = "../crates/foundation/lowercase-hex" }
+native-build = { path = "../crates/foundation/native-build" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml = "0.9"
 serial_test.workspace = true
+sha2.workspace = true
 tempfile = "=3.27.0"
 
 [[test]]
-name = "workflow_verified_work_contract"
-path = "tests/workflow_verified_work_contract.rs"
-
-[[test]]
-name = "workflow_unit_slices_contract"
-path = "tests/workflow_unit_slices_contract.rs"
-
-[[test]]
-name = "workflow_xtask_binary_key_contract"
-path = "tests/workflow_xtask_binary_key_contract.rs"
+name = "workflow_contracts"
+path = "tests/workflow_contracts.rs"
 
 [[test]]
 name = "integration_classify_scope_journeys"
@@ -92,55 +73,3 @@ path = "tests/cargo_alias_nested_config_contract.rs"
 [[test]]
 name = "integration_source_size_journeys"
 path = "tests/integration_source_size_journeys.rs"
-
-[[test]]
-name = "workflow_run_timeline_contract"
-path = "tests/workflow_run_timeline_contract.rs"
-
-[[test]]
-name = "workflow_shell_script_contract"
-path = "tests/workflow_shell_script_contract.rs"
-
-[[test]]
-name = "workflow_code_shape_ratchet_contract"
-path = "tests/workflow_code_shape_ratchet_contract.rs"
-
-[[test]]
-name = "workflow_structural_contract"
-path = "tests/workflow_structural_contract.rs"
-
-[[test]]
-name = "workflow_verdict_contract"
-path = "tests/workflow_verdict_contract.rs"
-
-[[test]]
-name = "workflow_lane_split_contract"
-path = "tests/workflow_lane_split_contract.rs"
-
-[[test]]
-name = "workflow_github_actions_cache_owner_contract"
-path = "tests/workflow_github_actions_cache_owner_contract.rs"
-
-[[test]]
-name = "workflow_verification_tools_github_actions_cache_contract"
-path = "tests/workflow_verification_tools_github_actions_cache_contract.rs"
-
-[[test]]
-name = "workflow_xcode_pin_contract"
-path = "tests/workflow_xcode_pin_contract.rs"
-
-[[test]]
-name = "workflow_xtask_binary_contract"
-path = "tests/workflow_xtask_binary_contract.rs"
-
-[[test]]
-name = "workflow_macos_packaging_contract"
-path = "tests/workflow_macos_packaging_contract.rs"
-
-[[test]]
-name = "workflow_opencode_plugin_publish_contract"
-path = "tests/workflow_opencode_plugin_publish_contract.rs"
-
-[[test]]
-name = "workflow_discord_release_contract"
-path = "tests/workflow_discord_release_contract.rs"

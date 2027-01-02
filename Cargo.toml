@@ -14,6 +14,7 @@ members = [
     "crates/serving/*",
     "crates/weight-formats/*",
     "crates/tooling/*",
+    "tools/*",
     "verification/*",
     "xtask",
 ]
@@ -40,7 +41,6 @@ default-members = [
     "verification/acceptance",
     "verification/e2e",
     "verification/test-harness",
-    "xtask",
 ]
 resolver = "3"
 

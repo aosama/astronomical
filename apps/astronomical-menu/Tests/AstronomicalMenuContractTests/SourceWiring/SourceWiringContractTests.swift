@@ -124,7 +124,7 @@ final class SourceWiringContractTests: XCTestCase {
   func test_should_read_the_same_launch_argument_xtask_passes() throws {
     let xtaskSource = try String(
       contentsOf: PackageSources.repositoryRootURL
-        .appendingPathComponent("xtask/src/app_bundle/running_instance.rs"),
+        .appendingPathComponent("tools/xtask-app/src/app_bundle/running_instance.rs"),
       encoding: .utf8)
 
     XCTAssertTrue(

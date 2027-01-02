@@ -42,6 +42,14 @@ jobs:
         uses: ./.github/actions/assert-pinned-xcode
         with:
           xcode-version: ${{ env.ASTRONOMICAL_PINNED_XCODE_VERSION }}
+      - name: Provision xtask-ci
+        uses: ./.github/actions/provision-xtask
+        with:
+          binary: xtask-ci
+      - name: Provision xtask-checks
+        uses: ./.github/actions/provision-xtask
+        with:
+          binary: xtask-checks
       - name: Build the daemon on its own features
         run: cargo build --locked --bins -p astronomical-daemon
         timeout-minutes: 15
@@ -56,13 +64,13 @@ jobs:
       - name: Provision verified native dependencies
         if: ${{ !cancelled() }}
         run: |
-          cargo xtask bootstrap-native-dependencies
-          cargo xtask provision-bindgen-headers
+          xtask-ci bootstrap-native-dependencies
+          xtask-ci provision-bindgen-headers
         timeout-minutes: 10
       # Runs after the daemon build, which leaves the shared dependencies
       # behind for these checks to reuse. The first direct-mlx check builds
       # MLX itself with CMake.
       - name: Check each crate on its own features
         if: ${{ !cancelled() }}
-        run: cargo xtask check-crates-alone
+        run: xtask-checks check-crates-alone
         timeout-minutes: 25

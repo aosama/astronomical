@@ -25,6 +25,7 @@ flux-reference-oracle = ["dep:base64", "dep:image", "dep:sha2"]
 
 [dependencies]
 lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
+test-run-contract = { path = "../../crates/foundation/test-run-contract" }
 base64 = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 serde.workspace = true

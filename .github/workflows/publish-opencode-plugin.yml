@@ -46,18 +46,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Provision the xtask binary
-        uses: ./.github/actions/provision-xtask
-      # Before anything else: the tag, package.json and CHANGELOG.md must name
-      # the same version, because an npm version can never be published twice,
-      # and the tagged commit must be on main, so only reviewed code ships.
-      - name: Check the tag against the package and its changelog
-        run: xtask opencode-plugin-release-check --require-on-main "$GITHUB_REF_NAME"
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
+      # Before anything else: the tag, package.json and CHANGELOG.md must name
+      # the same version, because an npm version can never be published twice,
+      # and the tagged commit must be on main, so only reviewed code ships.
+      - name: Check the tag against the package and its changelog
+        run: node scripts/site/cli.mjs opencode-plugin-release-check --require-on-main "$GITHUB_REF_NAME"
       - name: Install, check formatting and types, and test the plugin
         working-directory: integrations/opencode
         run: |
