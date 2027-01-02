@@ -25,6 +25,14 @@ pub struct GpuRepetitionPenalty<'round> {
     pub penalized_token_ids: &'round [u32],
 }
 
+/// Inputs to [`DraftRoundModel::score_shortlist_candidates`].
+pub struct ShortlistScoreRequest<'request> {
+    pub dynamic_shortlist: Option<&'request DynamicContextShortlist>,
+    pub device_memo_slot: &'request mut Option<Box<dyn DraftShortlistDeviceState>>,
+    pub hidden_rows: &'request MlxArray,
+    pub candidate_count: i32,
+}
+
 /// The tree one round verifies.
 pub struct RoundTree<'round> {
     pub tree_rows: &'round TreeRows,
@@ -177,10 +185,7 @@ pub trait DraftRoundModel: Sized {
     /// to scoring the full target output head via [`Self::as_dflash_draft_target`].
     fn score_shortlist_candidates(
         &self,
-        _dynamic_shortlist: Option<&DynamicContextShortlist>,
-        _device_memo_slot: &mut Option<Box<dyn DraftShortlistDeviceState>>,
-        _hidden_rows: &MlxArray,
-        _candidate_count: i32,
+        _request: ShortlistScoreRequest<'_>,
     ) -> Result<Option<SlotCandidates>, TextExecutionError> {
         Ok(None)
     }

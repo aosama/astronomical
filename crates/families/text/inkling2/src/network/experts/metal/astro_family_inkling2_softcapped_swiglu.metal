@@ -28,7 +28,7 @@
     const size_t pair_base = (size_t)idx * 2u;
     const float g = float(gate_and_up[pair_base]);
     const float u = float(gate_and_up[pair_base + 1u]);
-    const float cg = gate_softcap * metal::tanh(g / gate_softcap);
-    const float cu = up_softcap * metal::tanh(u / up_softcap);
-    const float sig = 1.0f / (1.0f + metal::exp(-g));
+    const float cg = gate_softcap * metal::tanh(metal::clamp(g / gate_softcap, -12.0f, 12.0f));
+    const float cu = up_softcap * metal::tanh(metal::clamp(u / up_softcap, -12.0f, 12.0f));
+    const float sig = 1.0f / (1.0f + metal::exp(metal::clamp(-g, -80.0f, 80.0f)));
     activated[idx] = T(cg * sig * cu);

@@ -696,10 +696,10 @@
         },
         {
             "huggingface_id": "ahmedihamdy/Inkling-2-Mini-OptiQ-4bit-MLX-ANE-vision-DFLASH2",
-            "revision": "22f79fbd19e648580e5f00f8c3bde4b23daf6cb0",
+            "revision": "344afb3bce549d701bf902d85b1989a0f1582880",
             "family": "inkling2_loop",
-            "approximate_size_bytes": 18788845654,
-            "approximate_memory_bytes": 19824520104,
+            "approximate_size_bytes": 18789328000,
+            "approximate_memory_bytes": 19913649000,
             "minimum_memory_bytes": 5205121960,
             "role": "chat",
             "public": true,

@@ -2,7 +2,10 @@
 
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
-use super::drafter_weights::{CandidateSelectorWeights, LayerConvolutionWeights};
+use super::drafter_linear::DrafterLinear;
+use super::drafter_weights::{
+    CandidateSelectorWeights, DrafterLayerWeights, LayerConvolutionWeights,
+};
 
 impl CandidateSelectorWeights {
     /// Quantizes the hidden projection; the codebooks stay as bound.
@@ -60,5 +63,75 @@ impl LayerConvolutionWeights {
         self.mlp
             .kernel_projection
             .quantize_in_place(runtime, use_register_order)
+    }
+}
+
+impl DrafterLayerWeights {
+    pub(super) fn quantize_linears(
+        &mut self,
+        runtime: &MlxRuntime,
+        use_register_order: bool,
+    ) -> Result<(), MlxRuntimeError> {
+        for linear in [
+            &mut self.query_projection,
+            &mut self.key_projection,
+            &mut self.value_projection,
+            &mut self.output_projection,
+            &mut self.gate_projection,
+            &mut self.up_projection,
+            &mut self.down_projection,
+        ] {
+            linear.quantize_in_place(runtime, use_register_order)?;
+        }
+        if let Some(convolutions) = self.convolutions.as_mut() {
+            convolutions.quantize_kernel_projections(runtime, use_register_order)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_for_serving(
+        &mut self,
+        runtime: &MlxRuntime,
+        use_register_order: bool,
+    ) -> Result<(), MlxRuntimeError> {
+        if self.key_value_projection.is_none() {
+            self.key_value_projection = DrafterLinear::fuse_siblings(
+                runtime,
+                &mut self.key_projection,
+                &mut self.value_projection,
+                use_register_order,
+            )?;
+        }
+        if self.gate_up_projection.is_none() {
+            self.gate_up_projection = DrafterLinear::fuse_siblings(
+                runtime,
+                &mut self.gate_projection,
+                &mut self.up_projection,
+                use_register_order,
+            )?;
+        }
+        for linear in [
+            &mut self.query_projection,
+            &mut self.output_projection,
+            &mut self.down_projection,
+        ] {
+            linear.quantize_in_place(runtime, use_register_order)?;
+        }
+        if self.key_value_projection.is_none() {
+            self.key_projection
+                .quantize_in_place(runtime, use_register_order)?;
+            self.value_projection
+                .quantize_in_place(runtime, use_register_order)?;
+        }
+        if self.gate_up_projection.is_none() {
+            self.gate_projection
+                .quantize_in_place(runtime, use_register_order)?;
+            self.up_projection
+                .quantize_in_place(runtime, use_register_order)?;
+        }
+        if let Some(convolutions) = self.convolutions.as_mut() {
+            convolutions.quantize_kernel_projections(runtime, use_register_order)?;
+        }
+        Ok(())
     }
 }

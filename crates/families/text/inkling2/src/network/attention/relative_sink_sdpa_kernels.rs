@@ -188,8 +188,8 @@ fn matching_half_precision_dtype(
     let dtype = attention_queries.queries.dtype();
     let supported_half = matches!(dtype, MlxDtype::BFloat16 | MlxDtype::Float16);
     let all_match = [
-        attention_view.keys.dtype(),
-        attention_view.values.dtype(),
+        attention_view.contiguous_keys().dtype(),
+        attention_view.contiguous_values().dtype(),
         attention_queries.distance_bias.dtype(),
         attention_queries.sink_logits.dtype(),
     ]
@@ -208,15 +208,23 @@ fn validate_sdpa_geometry(
     else {
         return None;
     };
-    let &[1, kv_heads, key_count, key_dim] = attention_view.keys.shape().as_slice() else {
+    let &[1, kv_heads, key_capacity, key_dim] = attention_view.contiguous_keys().shape().as_slice()
+    else {
         return None;
     };
+    let &[key_count] = attention_view.key_positions.shape().as_slice() else {
+        return None;
+    };
+    let values_match =
+        attention_view.contiguous_values().shape() == attention_view.contiguous_keys().shape();
     let dimensions_valid = head_dim == REQUIRED_HEAD_DIMENSION
         && key_dim == REQUIRED_HEAD_DIMENSION
         && kv_heads > 0
         && query_heads == kv_heads * REQUIRED_GQA_RATIO
         && query_count > 0
-        && key_count > 0;
+        && key_count > 0
+        && key_capacity >= key_count
+        && values_match;
     dimensions_valid.then_some(ValidatedSdpaGeometry {
         dtype,
         query_heads,
@@ -272,8 +280,8 @@ fn launch_relative_sink_sdpa(
 
     let common_inputs = [
         attention_queries.queries,
-        &attention_view.keys,
-        &attention_view.values,
+        attention_view.contiguous_keys(),
+        attention_view.contiguous_values(),
         attention_queries.distance_bias,
         attention_queries.sink_logits,
         attention_queries.query_positions,

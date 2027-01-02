@@ -446,3 +446,9 @@ measurements:
     features: ["direct-mlx", "performance-measurement"]
     case_budget_seconds: 180
     builds_workspace_binaries: false
+  - name: inkling2-decode-profiler-audit
+    description: "Profiles Inkling-2-Mini 48-visit decode (T=1), linear-chain verify scaling (T=2..24), and bundled DFlash2 drafter pass via mlx-performance-profiler with per-op roofline and Plan Advisor breakdown."
+    test: "installed_model_contracts"
+    filter: "should_profile_inkling2_decode_and_dflash2_bottlenecks"
+    case_budget_seconds: 300
+    builds_workspace_binaries: false

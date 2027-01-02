@@ -24,12 +24,15 @@
 // @template D int
 // @template SCALE_IS_MATRIX int
 // @template TRANSPOSE_OUT int
-// @compile-with T=bfloat16_t H=24 D=128 SCALE_IS_MATRIX=1 TRANSPOSE_OUT=1
-// @compile-with T=bfloat16_t H=8 D=128 SCALE_IS_MATRIX=0 TRANSPOSE_OUT=1
-// @compile-with T=bfloat16_t H=24 D=16 SCALE_IS_MATRIX=1 TRANSPOSE_OUT=0
-// @compile-with T=float16_t H=24 D=128 SCALE_IS_MATRIX=1 TRANSPOSE_OUT=1
-// @compile-with T=float16_t H=8 D=128 SCALE_IS_MATRIX=0 TRANSPOSE_OUT=1
-// @compile-with T=float16_t H=24 D=16 SCALE_IS_MATRIX=1 TRANSPOSE_OUT=0
+// @template UNIT_RMS int
+// @compile-with T=bfloat16_t H=24 D=128 SCALE_IS_MATRIX=1 TRANSPOSE_OUT=1 UNIT_RMS=0
+// @compile-with T=bfloat16_t H=8 D=128 SCALE_IS_MATRIX=0 TRANSPOSE_OUT=1 UNIT_RMS=0
+// @compile-with T=bfloat16_t H=8 D=128 SCALE_IS_MATRIX=0 TRANSPOSE_OUT=1 UNIT_RMS=1
+// @compile-with T=bfloat16_t H=24 D=16 SCALE_IS_MATRIX=1 TRANSPOSE_OUT=0 UNIT_RMS=0
+// @compile-with T=float16_t H=24 D=128 SCALE_IS_MATRIX=1 TRANSPOSE_OUT=1 UNIT_RMS=0
+// @compile-with T=float16_t H=8 D=128 SCALE_IS_MATRIX=0 TRANSPOSE_OUT=1 UNIT_RMS=0
+// @compile-with T=float16_t H=8 D=128 SCALE_IS_MATRIX=0 TRANSPOSE_OUT=1 UNIT_RMS=1
+// @compile-with T=float16_t H=24 D=16 SCALE_IS_MATRIX=1 TRANSPOSE_OUT=0 UNIT_RMS=0
 // @contract inkling2 network::attention::head_l2_clip_kernel::head_l2_clip_kernel_tests
 // @probe none, verified by GPU exactness contract against composed head_vectors
 
@@ -53,8 +56,10 @@
         const float v = float(input[in_base + (size_t)d]) * s;
         partial_sq = fma(v, v, partial_sq);
     }
-    const float norm = metal::sqrt(simd_sum(partial_sq));
-    const float shrink = metal::min(threshold / (norm + CLIP_EPSILON), 1.0f);
+    const float sum_sq = simd_sum(partial_sq);
+    const float shrink = (UNIT_RMS != 0)
+        ? metal::rsqrt(sum_sq * (1.0f / float(D)) + threshold)
+        : metal::min(threshold / (metal::sqrt(sum_sq) + CLIP_EPSILON), 1.0f);
     const float pos_scale = (apply_log_scale != 0)
         ? (1.0f + log_alpha * metal::log(metal::max((float(first_position + int(token)) + 1.0f) / log_floor, 1.0f)))
         : 1.0f;

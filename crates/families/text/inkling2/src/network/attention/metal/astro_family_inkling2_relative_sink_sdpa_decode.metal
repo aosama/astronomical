@@ -37,7 +37,11 @@
     const uint q_idx = threadgroup_position_in_grid.z;
 
     const uint q_count = uint(queries_shape[2]);
-    const uint k_count = uint(keys_shape[2]);
+    // Read active key count from `key_positions` while striding heads by the
+    // backing KV slab capacity `keys_shape[2]` so whole-context growing slabs
+    // pass directly as row-contiguous tensors with zero hidden MLX copies.
+    const uint k_count = uint(key_positions_shape[0]);
+    const uint k_capacity = uint(keys_shape[2]);
     const uint rel_extent = uint(distance_bias_shape[3]);
     const uint h_q = kv_head * GQA;
     const uint total_q_heads = uint(queries_shape[1]);
@@ -87,7 +91,7 @@
 
     const device vec<T, VEC_W>* key_vec = reinterpret_cast<const device vec<T, VEC_W>*>(keys);
     const device vec<T, VEC_W>* val_vec = reinterpret_cast<const device vec<T, VEC_W>*>(values);
-    const size_t kv_base = (size_t)kv_head * (size_t)k_count * (size_t)D_VECS + (size_t)lane;
+    const size_t kv_base = (size_t)kv_head * (size_t)k_capacity * (size_t)D_VECS + (size_t)lane;
 
     for (uint k = simd_id; k < k_count; k += SPLIT_K) {
         const float dist = q_pos - key_positions[k];

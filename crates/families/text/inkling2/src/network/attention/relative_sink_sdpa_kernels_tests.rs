@@ -113,6 +113,8 @@ fn assert_matches_composed(case: &SdpaExactnessCase) {
     let view = AttentionView {
         keys,
         values,
+        keys_slab: None,
+        values_slab: None,
         key_positions,
         query_positions: query_positions.retain().expect("retain qpos"),
     };
@@ -218,4 +220,95 @@ fn should_match_composed_relative_sink_attention_across_decode_verify_and_prefil
     for case in &cases {
         assert_matches_composed(case);
     }
+}
+
+#[test]
+#[file_serial]
+fn should_match_composed_relative_sink_attention_with_overallocated_contiguous_kv_slabs() {
+    let runtime = test_mlx_runtime();
+    let kv_heads = 2_i32;
+    let q_heads = kv_heads * 3;
+    let head_dim = 128_i32;
+    let key_count = 65_i32;
+    let slab_capacity = 128_i32;
+    let query_count = 8_i32;
+    let rel_extent = 16_i32;
+    let dtype = MlxDtype::BFloat16;
+
+    let queries = build_cast_tensor(
+        &runtime,
+        &deterministic_f32((q_heads * query_count * head_dim) as usize, 101, 2.0),
+        &[1, q_heads, query_count, head_dim],
+        dtype,
+    );
+    let keys_slab = build_cast_tensor(
+        &runtime,
+        &deterministic_f32((kv_heads * slab_capacity * head_dim) as usize, 202, 2.0),
+        &[1, kv_heads, slab_capacity, head_dim],
+        dtype,
+    );
+    let values_slab = build_cast_tensor(
+        &runtime,
+        &deterministic_f32((kv_heads * slab_capacity * head_dim) as usize, 303, 3.0),
+        &[1, kv_heads, slab_capacity, head_dim],
+        dtype,
+    );
+    let keys_active = runtime
+        .slice(
+            &keys_slab,
+            &[0, 0, 0, 0],
+            &[1, kv_heads, key_count, head_dim],
+            &[1, 1, 1, 1],
+        )
+        .expect("slice keys");
+    let values_active = runtime
+        .slice(
+            &values_slab,
+            &[0, 0, 0, 0],
+            &[1, kv_heads, key_count, head_dim],
+            &[1, 1, 1, 1],
+        )
+        .expect("slice values");
+    let distance_bias = build_cast_tensor(
+        &runtime,
+        &deterministic_f32((query_count * q_heads * rel_extent) as usize, 404, 1.5),
+        &[1, query_count, q_heads, rel_extent],
+        dtype,
+    );
+    let sink_logits = build_cast_tensor(
+        &runtime,
+        &deterministic_f32((query_count * q_heads) as usize, 505, 2.5),
+        &[1, query_count, q_heads],
+        dtype,
+    );
+    let qpos_vals: Vec<f32> = (57..65).map(|i| i as f32).collect();
+    let kpos_vals: Vec<f32> = (0..65).map(|i| i as f32).collect();
+    let query_positions = runtime
+        .array_from_f32(&qpos_vals, &[query_count])
+        .expect("qpos");
+    let key_positions = runtime
+        .array_from_f32(&kpos_vals, &[key_count])
+        .expect("kpos");
+    let queries_spec = AttentionQueries {
+        queries: &queries,
+        distance_bias: &distance_bias,
+        sink_logits: &sink_logits,
+        query_positions: &query_positions,
+        score_scale: (head_dim as f32).powf(-0.5),
+        score_block_bytes: 256 * 1_048_576,
+        visible_window_tokens: None,
+    };
+    let view = AttentionView {
+        keys: keys_active,
+        values: values_active,
+        keys_slab: Some(keys_slab),
+        values_slab: Some(values_slab),
+        key_positions,
+        query_positions: query_positions.retain().expect("retain qpos"),
+    };
+    let expected = attend_composed(&runtime, &queries_spec, &view).expect("composed attend");
+    let actual = try_attend_relative_sink_sdpa(&runtime, &queries_spec, &view)
+        .expect("fused attend")
+        .expect("fused kernel must activate for over-allocated slab");
+    assert_arrays_within_tolerance(&runtime, "overallocated_slab_t8", &expected, &actual, dtype);
 }

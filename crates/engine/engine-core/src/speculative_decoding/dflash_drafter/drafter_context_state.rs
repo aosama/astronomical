@@ -121,6 +121,40 @@ impl DrafterLayerContextState {
         self.next_context_position
     }
 
+    /// Read-only chronological view of this layer's kept context keys and
+    /// values (`[1, H_kv, kept, D]`) without mutating the ring or slab, used
+    /// by Semi-AR chained passes (Pass 1 and Pass 2).
+    pub(super) fn unrolled_kept_kv(
+        &self,
+        runtime: &MlxRuntime,
+    ) -> Result<Option<(MlxArray, MlxArray)>, MlxRuntimeError> {
+        if let Some(ring) = self.ring.as_ref() {
+            if ring.filled_count <= 0 {
+                return Ok(None);
+            }
+            let keys = unroll_ring_only(runtime, &ring.key_ring, ring)?;
+            let values = unroll_ring_only(runtime, &ring.value_ring, ring)?;
+            return Ok(Some((keys, values)));
+        }
+        let kept = self.slab.offset_tokens();
+        if kept <= 0 {
+            return Ok(None);
+        }
+        let (Some(keys_slab), Some(values_slab)) =
+            (self.slab.keys_state(), self.slab.values_state())
+        else {
+            return Ok(None);
+        };
+        let first_row = match self.retained_row_limit {
+            Some(row_limit) => (kept - row_limit).max(0),
+            None => 0,
+        };
+        Ok(Some((
+            row_range(runtime, keys_slab, first_row, kept)?,
+            row_range(runtime, values_slab, first_row, kept)?,
+        )))
+    }
+
     /// Skips context rows the window will never show, advancing the position
     /// past them, as the reference does before projecting anything.
     pub fn skip_rows_beyond_window(&mut self, incoming_row_count: i32) -> i32 {
@@ -309,6 +343,22 @@ fn write_ring_span(
     ring.write_cursor = (cursor + context_rows) % capacity;
     ring.filled_count = capacity.min(ring.filled_count + context_rows);
     Ok(ring)
+}
+
+fn unroll_ring_only(
+    runtime: &MlxRuntime,
+    ring_tensor: &MlxArray,
+    ring: &DrafterRingKvBuffer,
+) -> Result<MlxArray, MlxRuntimeError> {
+    if ring.filled_count < ring.capacity {
+        return row_range(runtime, ring_tensor, 0, ring.filled_count);
+    }
+    if ring.write_cursor == 0 {
+        return Ok(ring_tensor.retain()?);
+    }
+    let tail = row_range(runtime, ring_tensor, ring.write_cursor, ring.capacity)?;
+    let head = row_range(runtime, ring_tensor, 0, ring.write_cursor)?;
+    Ok(runtime.concatenate_axis(&[&tail, &head], 2)?)
 }
 
 fn unroll_ring_with_block(

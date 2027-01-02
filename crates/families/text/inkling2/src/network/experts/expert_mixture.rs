@@ -34,14 +34,52 @@ pub(crate) fn routed_expert_mixture(
     let route = experts
         .router
         .route(runtime, &token_rows, experts.routing)?;
-    let expert_outputs =
-        chosen_expert_outputs(runtime, &token_rows, &route.expert_indices, experts)?;
+    let located = experts
+        .store
+        .locate(runtime, experts.layer, &route.expert_indices)?;
+    routed_expert_mixture_from_located(
+        runtime,
+        &token_rows,
+        &route,
+        &located,
+        experts.routing,
+        expert_input.dtype(),
+    )
+}
+
+fn routed_expert_mixture_from_located(
+    runtime: &MlxRuntime,
+    token_rows: &MlxArray,
+    route: &super::router::ExpertRoute,
+    located: &super::expert_store::LocatedExperts,
+    routing: &ExpertRouting,
+    output_dtype: mlx_bridge::MlxDtype,
+) -> Result<MlxArray, MlxRuntimeError> {
+    if let Some(fused) = super::grouped_fp_moe_kernels::try_grouped_fp_routed_expert_mixture(
+        runtime,
+        token_rows,
+        &located.table_rows,
+        &route.expert_weights,
+        &located.page,
+        routing,
+    )? {
+        return Ok(fused);
+    }
+    let token_count = token_rows.shape()[0];
+    let hidden_size = token_rows.shape()[1];
+    let expert_outputs = chosen_expert_outputs(
+        runtime,
+        token_rows,
+        located,
+        route.expert_indices.shape()[1],
+        routing,
+    )?;
     let weighted_outputs = runtime.multiply(
         &widened(runtime, &expert_outputs)?,
         &runtime.expand_dims(&route.expert_weights, -1)?,
     )?;
     let mixture = runtime.sum_axis(&weighted_outputs, -2, false)?;
-    let mixture = narrowed(runtime, &mixture, expert_input.dtype())?;
+    let mixture = narrowed(runtime, &mixture, output_dtype)?;
     Ok(runtime.reshape(&mixture, &[1, token_count, hidden_size])?)
 }
 
@@ -53,14 +91,11 @@ pub(crate) fn routed_expert_mixture(
 fn chosen_expert_outputs(
     runtime: &MlxRuntime,
     token_rows: &MlxArray,
-    expert_indices: &MlxArray,
-    experts: &LayerExperts<'_>,
+    located: &super::expert_store::LocatedExperts,
+    experts_per_token: i32,
+    routing: &ExpertRouting,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let token_count = expert_indices.shape()[0];
-    let experts_per_token = expert_indices.shape()[1];
-    let located = experts
-        .store
-        .locate(runtime, experts.layer, expert_indices)?;
+    let token_count = located.table_rows.shape()[0];
     // For single-token decode (`T == 1`), all `top_k = 8` chosen experts are
     // distinct, so sorting adds two `argsort_axis` passes and reorder copies
     // with zero L2/SLC locality benefit (`-24%` GatherQMM time in profiler).
@@ -70,18 +105,18 @@ fn chosen_expert_outputs(
         unsorted_single_token_expert_outputs(
             runtime,
             token_rows,
-            &located,
+            located,
             experts_per_token,
-            experts.routing,
+            routing,
         )
     } else {
         sorted_batch_expert_outputs(
             runtime,
             token_rows,
-            &located,
+            located,
             token_count,
             experts_per_token,
-            experts.routing,
+            routing,
         )
     }
 }

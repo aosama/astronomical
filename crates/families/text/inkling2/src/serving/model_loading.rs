@@ -25,6 +25,7 @@ use super::memory_budget::ResidentMemoryBudget;
 use crate::network::{ExpertPlacement, LanguageModel, PackTensors};
 use crate::pack::PackDescription;
 
+use super::draft_shortlist::Inkling2DraftVocabulary;
 use super::engine::Inkling2InferenceExecution;
 use super::loaded_model::Inkling2LoadedModel;
 use super::pack_artifact::ValidatedInkling2Artifact;
@@ -97,7 +98,43 @@ impl TextModelLoadingHooks for Inkling2InferenceExecution {
         );
         let skip_reason = draft_load_skip_reason(&draft_load_result);
         let (draft_runtime, draft_status) = draft_runtime_and_status(draft_load_result);
+        let draft_vocabulary = draft_runtime.as_ref().and_then(|loaded_drafter| {
+            let scored_vocabulary_size =
+                usize::try_from(model.language_model().description().scored_vocabulary_size)
+                    .unwrap_or(0);
+            let unseated_expert_bytes = model
+                .memory_budget()
+                .expert_bytes
+                .saturating_sub(model.language_model().held_expert_bytes());
+            match Inkling2DraftVocabulary::install_for_drafter(
+                TextServingModel::runtime(model),
+                model.language_model().vocabulary_projection(),
+                scored_vocabulary_size,
+                &self.core.model_directory,
+                &loaded_drafter.drafter_directory,
+                active_memory_limit_bytes,
+                unseated_expert_bytes,
+            ) {
+                Ok(Some(vocab)) => {
+                    tracing::info!(
+                        shortlist_rows = vocab.token_count(),
+                        shortlist_bytes = vocab.resident_bytes(),
+                        "installed Inkling-2 two-tier DFlash2 draft shortlist"
+                    );
+                    Some(vocab)
+                }
+                Ok(None) => None,
+                Err(shortlist_error) => {
+                    tracing::warn!(
+                        %shortlist_error,
+                        "Inkling-2 two-tier draft shortlist unavailable; scoring full target output head"
+                    );
+                    None
+                }
+            }
+        });
         model.install_draft_runtime(draft_runtime, draft_status, skip_reason);
+        model.install_draft_vocabulary(draft_vocabulary);
         // Reading the weights leaves freed staging buffers in the
         // `mlx_buffer_cache`; the first request should start without them.
         TextServingModel::runtime(model)

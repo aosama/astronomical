@@ -27,6 +27,10 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use super::draft_round_target::DraftShortlistDeviceState;
 use crate::execution_error::TextExecutionError;
 
+/// Return type of [`DraftShortlistTarget::dequantized_transposed_head_rows`].
+pub type DynamicHeadRowsResult<Rotation> =
+    Result<Option<TransposedDynamicRows<Rotation>>, TextExecutionError>;
+
 /// Transposed `[hidden, count]` dynamic output-head columns and an optional
 /// family-specific activation rotation handle.
 pub struct TransposedDynamicRows<Rotation> {
@@ -144,12 +148,15 @@ pub trait DraftShortlistTarget {
     ) -> Result<MlxArray, TextExecutionError>;
 
     /// Optionally rotates `hidden_rows` using `rotation` prior to multiplying
-    /// against the dynamic output-head columns.
+    /// against the dynamic output-head columns. Families without activation
+    /// rotations inherit the default pass-through implementation.
     fn apply_dynamic_rotation(
         &self,
-        rotation: &Self::Rotation,
+        _rotation: &Self::Rotation,
         hidden_rows: &MlxArray,
-    ) -> Result<MlxArray, TextExecutionError>;
+    ) -> Result<MlxArray, TextExecutionError> {
+        Ok(hidden_rows.retain()?)
+    }
 
     /// Dequantizes output-head rows for `signed_ids` into `activation_dtype`,
     /// transposes them to `[hidden, count]`, and returns any paired rotation.
@@ -159,7 +166,7 @@ pub trait DraftShortlistTarget {
         &self,
         signed_ids: &[i32],
         activation_dtype: MlxDtype,
-    ) -> Result<Option<TransposedDynamicRows<Self::Rotation>>, TextExecutionError>;
+    ) -> DynamicHeadRowsResult<Self::Rotation>;
 }
 
 /// Memoizes the dynamic context ring's gathered output-head rows and compact

@@ -209,15 +209,16 @@ macro_rules! impl_hybrid_draft_tree_and_round {
 
             fn score_shortlist_candidates(
                 &self,
-                $sl_dyn: Option<&engine_core::speculative_decoding::dflash_drafter::DynamicContextShortlist>,
-                $sl_memo: &mut Option<Box<dyn $crate::speculative::draft_round_target::DraftShortlistDeviceState>>,
-                $sl_rows: &mlx_bridge::MlxArray,
-                $sl_count: i32,
+                request: $crate::speculative::draft_round_target::ShortlistScoreRequest<'_>,
             ) -> Result<
                 Option<engine_core::speculative_decoding::dflash_drafter::SlotCandidates>,
                 $crate::execution_error::TextExecutionError,
             > {
                 let $sl_self = self;
+                let $sl_dyn = request.dynamic_shortlist;
+                let $sl_memo = request.device_memo_slot;
+                let $sl_rows = request.hidden_rows;
+                let $sl_count = request.candidate_count;
                 $sl_body
             }
 

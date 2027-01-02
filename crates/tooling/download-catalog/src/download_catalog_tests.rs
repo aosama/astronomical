@@ -205,7 +205,7 @@ fn should_ship_inkling2_mini_optiq_4bit_mlx_ane_vision_dflash2_with_sidecars_and
     assert_eq!(inkling_entry.family().as_str(), "inkling2_loop");
     assert_eq!(
         inkling_entry.revision(),
-        "22f79fbd19e648580e5f00f8c3bde4b23daf6cb0"
+        "344afb3bce549d701bf902d85b1989a0f1582880"
     );
     assert_eq!(inkling_entry.role(), DownloadCatalogRole::Chat);
     assert!(!inkling_entry.experimental());
@@ -214,8 +214,8 @@ fn should_ship_inkling2_mini_optiq_4bit_mlx_ane_vision_dflash2_with_sidecars_and
     assert!(inkling_entry.capabilities().supports_tool_calls);
     assert_eq!(inkling_entry.capabilities().context_window, Some(1_048_576));
     assert_eq!(inkling_entry.upstream_license(), Some("Apache-2.0"));
-    assert_eq!(inkling_entry.approximate_size_bytes(), 18_788_845_654);
-    assert_eq!(inkling_entry.approximate_memory_bytes(), 19_824_520_104);
+    assert_eq!(inkling_entry.approximate_size_bytes(), 18_789_328_000);
+    assert_eq!(inkling_entry.approximate_memory_bytes(), 19_913_649_000);
     assert_eq!(inkling_entry.minimum_memory_bytes(), Some(5_205_121_960));
     assert!(
         inkling_entry
@@ -229,6 +229,7 @@ fn should_ship_inkling2_mini_optiq_4bit_mlx_ane_vision_dflash2_with_sidecars_and
         "optiq/metadata.json",
         "drafter/config.json",
         "drafter/model.safetensors",
+        "drafter/hot_vocab_64k_v2.json",
         "astronomical-ane-vision.json",
         "vision_pos_embed.bin",
         "vision_tower.mlpackage/Manifest.json",

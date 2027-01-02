@@ -42,6 +42,8 @@ pub mod grouped_dynamic_convolution;
 pub mod head_only_draft_lattice;
 pub mod host_linear_chain_selector;
 pub mod selector_codebook;
+#[cfg(feature = "direct-mlx")]
+pub mod semi_ar_forward;
 
 #[cfg(test)]
 mod drafter_checkpoint_format_tests;
@@ -87,12 +89,16 @@ pub use head_only_draft_lattice::{
 };
 pub use host_linear_chain_selector::{
     HostLinearChainInputs, select_host_best_first_tree, select_host_linear_chain,
+    select_host_semi_ar_block,
 };
 #[cfg(feature = "direct-mlx")]
 pub use host_linear_chain_selector::{
     select_host_best_first_tree_from_candidates, select_host_linear_chain_from_candidates,
+    select_host_semi_ar_block_from_candidates,
 };
 pub use selector_codebook::HostQ8Codebook;
+#[cfg(feature = "direct-mlx")]
+pub use semi_ar_forward::{SemiArPassState, semi_ar_chained_hidden_rows};
 
 #[cfg(test)]
 pub(in crate::speculative_decoding) mod drafter_configuration_tests;

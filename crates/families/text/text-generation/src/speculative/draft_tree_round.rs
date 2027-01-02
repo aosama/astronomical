@@ -26,8 +26,7 @@ pub use super::draft_session::{
     pending_tap_span_is_contiguous, rows_beyond_the_context_limit,
 };
 use super::draft_tree_round_selection::{
-    DraftedHiddenBlock, draft_block_lattice, select_host_linear_chain_rows,
-    select_tree_rows_from_lattice,
+    DraftedHiddenBlock, draft_block_lattice, select_host_chain_rows, select_tree_rows_from_lattice,
 };
 use super::engine_draft_runtime::SpeculativeDraftRuntime;
 use super::sequential_constrained_verification::{
@@ -391,9 +390,36 @@ fn drafted_tree_rows<Target: DraftRoundModel>(
     let configuration = &context.draft_runtime.drafter_configuration;
     let draft_started_at = std::time::Instant::now();
     let pending_tap_rows = context.draft_session.take_pending_tap_rows(runtime)?;
+    let tree_options = resolved_round_tree_options(context);
+    let is_semi_ar_chained = uses_semi_ar_chaining(context, tree_options);
     let context_states = context.draft_session.context_states.get_or_insert_with(|| {
         DrafterContextStates::new(configuration, context.draft_session.first_pending_position)
     });
+    let block_row_count =
+        draft_pass_block_row_count(configuration, tree_options.node_budget, is_semi_ar_chained);
+    let mut block_ids = vec![configuration.mask_token_id; block_row_count];
+    block_ids[0] = context.round_request.bonus_token_id;
+    let hidden_rows = drafted_hidden_rows_for_host_token_ids(
+        runtime,
+        &context.draft_runtime.drafter_weights,
+        configuration,
+        context.model.as_dflash_draft_target(),
+        context_states,
+        &block_ids,
+        &pending_tap_rows,
+    )?;
+    select_drafted_rows(
+        context,
+        &hidden_rows,
+        draft_started_at,
+        tree_options,
+        is_semi_ar_chained,
+    )
+}
+
+fn resolved_round_tree_options<Target: DraftRoundModel>(
+    context: &RoundDraftContext<'_, Target>,
+) -> engine_core::speculative_decoding::dflash_drafter::DraftTreeOptions {
     let mut tree_options = context.draft_runtime.tree_options;
     if context.requires_linear_chain {
         tree_options = tree_options.as_linear_causal_chain();
@@ -407,20 +433,46 @@ fn drafted_tree_rows<Target: DraftRoundModel>(
             .node_budget
             .min(dense_block_rows.saturating_sub(1));
     }
+    tree_options
+}
+
+fn uses_semi_ar_chaining<Target: DraftRoundModel>(
+    context: &RoundDraftContext<'_, Target>,
+    tree_options: engine_core::speculative_decoding::dflash_drafter::DraftTreeOptions,
+) -> bool {
+    context
+        .draft_runtime
+        .drafter_configuration
+        .max_semi_ar_blocks()
+        > 1
+        && tree_options.is_linear_chain()
+        && context
+            .draft_runtime
+            .drafter_weights
+            .token_injector
+            .is_some()
+}
+
+fn draft_pass_block_row_count(
+    configuration: &DFlashDrafterConfiguration,
+    node_budget: usize,
+    is_semi_ar_chained: bool,
+) -> usize {
+    if is_semi_ar_chained {
+        return configuration.block_size as usize;
+    }
     let longest_block_row_count =
         served_longest_block_row_count(configuration.generation, configuration.block_size as usize);
-    let block_row_count = tree_block_row_count(tree_options.node_budget, longest_block_row_count);
-    let mut block_ids = vec![configuration.mask_token_id; block_row_count];
-    block_ids[0] = context.round_request.bonus_token_id;
-    let hidden_rows = drafted_hidden_rows_for_host_token_ids(
-        runtime,
-        &context.draft_runtime.drafter_weights,
-        configuration,
-        context.model.as_dflash_draft_target(),
-        context_states,
-        &block_ids,
-        &pending_tap_rows,
-    )?;
+    tree_block_row_count(node_budget, longest_block_row_count)
+}
+
+fn select_drafted_rows<Target: DraftRoundModel>(
+    context: &mut RoundDraftContext<'_, Target>,
+    hidden_rows: &MlxArray,
+    draft_started_at: std::time::Instant,
+    tree_options: engine_core::speculative_decoding::dflash_drafter::DraftTreeOptions,
+    is_semi_ar_chained: bool,
+) -> Result<(TreeRows, Vec<f32>), TextExecutionError> {
     if let Some(selector_weights) = context
         .draft_runtime
         .drafter_weights
@@ -428,24 +480,26 @@ fn drafted_tree_rows<Target: DraftRoundModel>(
         .as_ref()
         .filter(|selector| selector.uses_host_codebooks())
     {
-        return select_host_linear_chain_rows(
+        let block = DraftedHiddenBlock {
+            hidden_rows,
+            draft_started_at,
+        };
+        return select_host_chain_rows(
             context.model,
             context.draft_runtime,
             context.draft_session,
             selector_weights,
-            DraftedHiddenBlock {
-                hidden_rows: &hidden_rows,
-                draft_started_at,
-            },
+            block,
             context.round_request,
             tree_options,
+            is_semi_ar_chained,
         );
     }
     let lattice = draft_block_lattice(
         context.model,
         context.draft_runtime,
         context.draft_session,
-        &hidden_rows,
+        hidden_rows,
         context.round_request.bonus_token_id,
     )?;
     Ok(select_tree_rows_from_lattice(

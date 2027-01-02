@@ -298,6 +298,10 @@ impl LanguageModel {
             .scored_logits(runtime, final_rows, &self.description)
     }
 
+    pub(crate) fn vocabulary_projection(&self) -> &super::affine_projection::AffineProjection {
+        self.output_head.vocabulary_projection()
+    }
+
     /// The weights in groups small enough to read into memory one at a
     /// time: each layer's own, each layer's experts, then the rest.
     fn weight_groups(&self) -> Vec<Vec<&MlxArray>> {
@@ -324,6 +328,13 @@ impl LanguageModel {
     pub(crate) fn materialize(&self, runtime: &MlxRuntime) -> Result<(), MlxRuntimeError> {
         for weight_group in self.weight_groups() {
             runtime.evaluate_arrays(&weight_group)?;
+        }
+        let mut expert_views = Vec::new();
+        for layer_index in 0..self.layers.len() {
+            expert_views.extend(self.experts.held_view_arrays(layer_index));
+        }
+        if !expert_views.is_empty() {
+            runtime.evaluate_arrays(&expert_views)?;
         }
         Ok(())
     }

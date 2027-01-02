@@ -11,9 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 #[cfg(feature = "direct-mlx")]
-use engine_core::speculative_decoding::dflash_drafter::{
-    DynamicContextShortlist, SlotCandidates, StaticShortlistLookup,
-};
+use engine_core::speculative_decoding::dflash_drafter::{SlotCandidates, StaticShortlistLookup};
 #[cfg(feature = "direct-mlx")]
 use mlx_bridge::MlxArray;
 #[cfg(feature = "direct-mlx")]
@@ -24,7 +22,7 @@ use model_primitives::row_batched_matmul::{RegisterOrderedWeight, RowBatchedMatm
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 #[cfg(feature = "direct-mlx")]
-use super::draft_round_target::DraftShortlistDeviceState;
+use super::draft_round_target::ShortlistScoreRequest;
 #[cfg(feature = "direct-mlx")]
 use super::shortlist_candidates::{
     DraftShortlistTarget, DynamicShortlistDeviceMemo, score_shortlist_candidates,
@@ -230,6 +228,65 @@ pub fn resolve_shortlist_token_ids_from_tokenizer_json(
     let merged = expand_shortlist_with_bpe_base_tokens_up_to(code_ids, output_row_count, bpe_limit);
     (!merged.is_empty() && merged.len().saturating_mul(20) < output_row_count.saturating_mul(17))
         .then_some(merged)
+}
+
+const DRAFTER_HOT_VOCAB_FILENAMES: &[&str] = &["hot_vocab_64k_v2.json", "hot_vocab.json"];
+const MAXIMUM_HOT_VOCAB_JSON_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Parses a drafter-shipped hot-vocabulary JSON (`{"token_ids": [...]}`),
+/// deduplicating while preserving order and rejecting empty, out-of-range, or
+/// oversized (`>= 85%` of `vocabulary_size`) lists.
+#[must_use]
+pub fn parse_hot_vocab_token_ids_json(
+    hot_vocab_json_bytes: &[u8],
+    vocabulary_size: usize,
+) -> Option<Vec<u32>> {
+    if vocabulary_size == 0 {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(hot_vocab_json_bytes).ok()?;
+    let raw_ids = parsed.get("token_ids")?.as_array()?;
+    let mut seen = vec![false; vocabulary_size];
+    let mut token_ids = Vec::with_capacity(raw_ids.len());
+    for entry in raw_ids {
+        let token_id = u32::try_from(entry.as_u64()?).ok()?;
+        let index = usize::try_from(token_id).ok()?;
+        if index >= vocabulary_size || token_id > i32::MAX as u32 {
+            return None;
+        }
+        if !seen[index] {
+            seen[index] = true;
+            token_ids.push(token_id);
+        }
+    }
+    (!token_ids.is_empty()
+        && token_ids.len().saturating_mul(20) < vocabulary_size.saturating_mul(17))
+    .then_some(token_ids)
+}
+
+/// Loads a drafter-curated static hot vocabulary (`hot_vocab_64k_v2.json` or
+/// `hot_vocab.json`) from `drafter_directory` when present and valid.
+#[must_use]
+pub fn load_drafter_hot_vocab_token_ids(
+    drafter_directory: &std::path::Path,
+    vocabulary_size: usize,
+) -> Option<Vec<u32>> {
+    for file_name in DRAFTER_HOT_VOCAB_FILENAMES {
+        let path = drafter_directory.join(file_name);
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if metadata.len() == 0 || metadata.len() > MAXIMUM_HOT_VOCAB_JSON_BYTES {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if let Some(token_ids) = parse_hot_vocab_token_ids_json(&bytes, vocabulary_size) {
+            return Some(token_ids);
+        }
+    }
+    None
 }
 
 /// Samples current MLX active memory and resolves shortlist token IDs when
@@ -460,12 +517,10 @@ fn slice_native_projection_rows(
 #[cfg(feature = "direct-mlx")]
 pub fn score_shortlist_with_dynamic_ring<Target: DraftShortlistTarget>(
     target: &Target,
-    dynamic_shortlist: Option<&DynamicContextShortlist>,
-    device_memo_slot: &mut Option<Box<dyn DraftShortlistDeviceState>>,
-    hidden_rows: &MlxArray,
-    candidate_count: i32,
+    request: ShortlistScoreRequest<'_>,
 ) -> Result<Option<SlotCandidates>, TextExecutionError> {
-    let erased_memo = device_memo_slot
+    let erased_memo = request
+        .device_memo_slot
         .get_or_insert_with(|| Box::new(DynamicShortlistDeviceMemo::<Target::Rotation>::new()));
     let Some(memo) = erased_memo
         .as_any_mut()
@@ -475,10 +530,10 @@ pub fn score_shortlist_with_dynamic_ring<Target: DraftShortlistTarget>(
     };
     score_shortlist_candidates(
         target,
-        dynamic_shortlist,
+        request.dynamic_shortlist,
         memo,
-        hidden_rows,
-        candidate_count,
+        request.hidden_rows,
+        request.candidate_count,
     )
     .map(Some)
 }
@@ -598,10 +653,12 @@ macro_rules! impl_native_hybrid_shortlist {
                 };
                 $crate::speculative::draft_vocabulary::score_shortlist_with_dynamic_ring(
                     &target,
-                    dynamic_shortlist,
-                    device_memo_slot,
-                    hidden_rows,
-                    candidate_count,
+                    $crate::speculative::draft_round_target::ShortlistScoreRequest {
+                        dynamic_shortlist,
+                        device_memo_slot,
+                        hidden_rows,
+                        candidate_count,
+                    },
                 )
             }
         }

@@ -16,10 +16,10 @@ use serde_json::Value;
 use thiserror::Error;
 
 use super::drafter_configuration_fields::{
-    SPECULATORS_DFLASH_ALGORITHM, SPECULATORS_DFLASH2_ALGORITHM, final_logit_softcapping, integer,
-    integer_list, is_dflash_configuration_document, layer_attention, number, optional_integer,
-    read_generation, refuse_unimplemented_fields, rope_theta, selector_softcap_mode,
-    speculators_algorithm,
+    ConfigLayout, bypass_slot0_selector, final_logit_softcapping, integer, integer_list,
+    is_dflash_configuration_document, is_semi_ar_block_causal, layer_attention, number,
+    optional_integer, read_generation, refuse_unimplemented_fields, resolve_config_layout,
+    rope_theta, selector_softcap_mode, semi_ar_block_count,
 };
 
 /// Candidates a drafter without a selector keeps at each slot for the draft
@@ -140,6 +140,14 @@ pub struct DFlashDrafterConfiguration {
     /// Whether `final_logit_softcapping` applies before or after the selector's
     /// edge correction.
     pub selector_softcap_mode: SelectorSoftcapMode,
+    /// True for `SemiARBlockCausalDFlash2` checkpoints (e.g. Temet).
+    pub is_semi_ar_block_causal: bool,
+    /// Number of chained Semi-AR blocks supported (`1` for standard DFlash2,
+    /// up to `3` for `SemiARBlockCausalDFlash2`).
+    pub semi_ar_block_count: usize,
+    /// True when the checkpoint skips the bilinear selector edge correction on
+    /// proposal slot 0 (`temet_v8_config.bypass_slot0_selector`).
+    pub bypass_slot0_selector: bool,
 }
 
 /// Why a drafter configuration was refused.
@@ -165,12 +173,23 @@ impl DFlashDrafterConfiguration {
 
     pub fn from_config_document(document: &Value) -> Result<Self, DFlashDrafterConfigurationError> {
         let generation = read_generation(document)?;
+        let semi_ar = is_semi_ar_block_causal(document);
+        let semi_ar_blocks = semi_ar_block_count(document, semi_ar);
+        let bypass_slot0 = bypass_slot0_selector(document);
         let layout = resolve_config_layout(document, generation)?;
         refuse_unimplemented_fields(layout.model_container(), layout.drafting_container())?;
-        let model_shape = read_model_shape(&layout, generation)?;
+        let model_shape = read_model_shape(&layout, generation, semi_ar)?;
         refuse_mismatched_speculator_overrides(document, &model_shape)?;
-        let drafting_shape = read_drafting_shape(&layout, generation, model_shape.hidden_size)?;
-        let configuration = Self::from_parts(generation, model_shape, drafting_shape);
+        let drafting_shape =
+            read_drafting_shape(&layout, generation, semi_ar, model_shape.hidden_size)?;
+        let configuration = Self::from_parts(
+            generation,
+            model_shape,
+            drafting_shape,
+            semi_ar,
+            semi_ar_blocks,
+            bypass_slot0,
+        );
         configuration.check_consistency()?;
         Ok(configuration)
     }
@@ -179,6 +198,9 @@ impl DFlashDrafterConfiguration {
         generation: DrafterGeneration,
         model_shape: ModelShape,
         drafting_shape: DraftingShape,
+        is_semi_ar_block_causal: bool,
+        semi_ar_block_count: usize,
+        bypass_slot0_selector: bool,
     ) -> Self {
         let second_generation_parts = drafting_shape.second_generation_parts;
         Self {
@@ -204,6 +226,20 @@ impl DFlashDrafterConfiguration {
             candidate_selector: second_generation_parts.candidate_selector,
             final_logit_softcapping: drafting_shape.final_logit_softcapping,
             selector_softcap_mode: drafting_shape.selector_softcap_mode,
+            is_semi_ar_block_causal,
+            semi_ar_block_count,
+            bypass_slot0_selector,
+        }
+    }
+
+    /// Maximum number of Semi-AR chained blocks this checkpoint supports (`1`
+    /// for standard DFlash/DFlash2, `1..=3` for `SemiARBlockCausalDFlash2`).
+    #[must_use]
+    pub const fn max_semi_ar_blocks(&self) -> usize {
+        if self.is_semi_ar_block_causal {
+            self.semi_ar_block_count
+        } else {
+            1
         }
     }
 
@@ -398,105 +434,6 @@ impl DFlashDrafterConfiguration {
     }
 }
 
-/// Which schema a drafter `config.json` uses: z-lab's flat document with
-/// `dflash_config`, or vLLM Speculators' `speculators_config` with transformer
-/// dimensions nested under `transformer_layer_config`.
-enum ConfigLayout<'doc> {
-    ZLab {
-        document: &'doc Value,
-        dflash: &'doc Value,
-    },
-    Speculators {
-        document: &'doc Value,
-        transformer: &'doc Value,
-    },
-}
-
-impl<'doc> ConfigLayout<'doc> {
-    fn model_container(&self) -> &'doc Value {
-        match self {
-            Self::ZLab { document, .. } => document,
-            Self::Speculators { transformer, .. } => transformer,
-        }
-    }
-
-    fn drafting_container(&self) -> &'doc Value {
-        match self {
-            Self::ZLab { dflash, .. } => dflash,
-            Self::Speculators { document, .. } => document,
-        }
-    }
-
-    fn tap_layer_field(&self) -> &'static str {
-        match self {
-            Self::ZLab { .. } => "target_layer_ids",
-            Self::Speculators { .. } => "aux_hidden_state_layer_ids",
-        }
-    }
-
-    fn multi_lane_tap_indexing(&self) -> MultiLaneTapIndexing {
-        match self {
-            Self::ZLab { .. } => MultiLaneTapIndexing::PostLayer,
-            Self::Speculators { .. } => MultiLaneTapIndexing::PreLayer,
-        }
-    }
-}
-
-fn resolve_config_layout(
-    document: &Value,
-    generation: DrafterGeneration,
-) -> Result<ConfigLayout<'_>, DFlashDrafterConfigurationError> {
-    if let Some(dflash) = document.get("dflash_config") {
-        return Ok(ConfigLayout::ZLab { document, dflash });
-    }
-    if document.get("speculators_config").is_none() {
-        return Err(DFlashDrafterConfigurationError::Field {
-            field: "dflash_config",
-        });
-    }
-    validate_speculators_algorithm(document, generation)?;
-    let transformer = document
-        .get("transformer_layer_config")
-        .filter(|value| value.is_object())
-        .ok_or(DFlashDrafterConfigurationError::Field {
-            field: "transformer_layer_config",
-        })?;
-    Ok(ConfigLayout::Speculators {
-        document,
-        transformer,
-    })
-}
-
-fn validate_speculators_algorithm(
-    document: &Value,
-    generation: DrafterGeneration,
-) -> Result<(), DFlashDrafterConfigurationError> {
-    let algorithm =
-        speculators_algorithm(document).ok_or(DFlashDrafterConfigurationError::Field {
-            field: "speculators_config.algorithm",
-        })?;
-    let expected_algorithm = match generation {
-        DrafterGeneration::DFlash => SPECULATORS_DFLASH_ALGORITHM,
-        DrafterGeneration::DFlash2 => SPECULATORS_DFLASH2_ALGORITHM,
-    };
-    if !matches!(
-        algorithm,
-        SPECULATORS_DFLASH_ALGORITHM | SPECULATORS_DFLASH2_ALGORITHM
-    ) {
-        return Err(DFlashDrafterConfigurationError::Unsupported {
-            field: "speculators_config.algorithm",
-        });
-    }
-    if algorithm != expected_algorithm {
-        return Err(DFlashDrafterConfigurationError::Inconsistent {
-            description: format!(
-                "speculators_config.algorithm `{algorithm}` conflicts with `{expected_algorithm}` architecture"
-            ),
-        });
-    }
-    Ok(())
-}
-
 /// The drafter's transformer shape, from the top level of `config.json` (or
 /// `transformer_layer_config` in a vLLM Speculators export).
 struct ModelShape {
@@ -527,6 +464,7 @@ fn read_target_layer_count(
 fn read_declared_block_causality(
     layout: &ConfigLayout<'_>,
     generation: DrafterGeneration,
+    is_semi_ar: bool,
 ) -> Option<bool> {
     if let Some(is_causal) = layout
         .model_container()
@@ -535,6 +473,9 @@ fn read_declared_block_causality(
         .and_then(Value::as_bool)
     {
         return Some(is_causal);
+    }
+    if is_semi_ar {
+        return Some(false);
     }
     let ConfigLayout::Speculators { document, .. } = layout else {
         return None;
@@ -569,13 +510,15 @@ fn read_sliding_window(
 fn read_model_shape(
     layout: &ConfigLayout<'_>,
     generation: DrafterGeneration,
+    is_semi_ar: bool,
 ) -> Result<ModelShape, DFlashDrafterConfigurationError> {
     let model = layout.model_container();
-    let layer_attention = layer_attention(model)?;
+    let layer_count = integer(model, "num_hidden_layers")?;
+    let layer_attention = layer_attention(model, layer_count, is_semi_ar)?;
     let sliding_window = read_sliding_window(model, &layer_attention)?;
     Ok(ModelShape {
         hidden_size: integer(model, "hidden_size")?,
-        layer_count: integer(model, "num_hidden_layers")?,
+        layer_count,
         attention_head_count: integer(model, "num_attention_heads")?,
         key_value_head_count: integer(model, "num_key_value_heads")?,
         head_dimension: integer(model, "head_dim")?,
@@ -585,7 +528,7 @@ fn read_model_shape(
         rope_theta: rope_theta(model)?,
         sliding_window,
         layer_attention,
-        declared_block_causality: read_declared_block_causality(layout, generation),
+        declared_block_causality: read_declared_block_causality(layout, generation, is_semi_ar),
         target_layer_count: read_target_layer_count(layout)?,
     })
 }
@@ -629,12 +572,14 @@ struct DraftingShape {
 fn read_drafting_shape(
     layout: &ConfigLayout<'_>,
     generation: DrafterGeneration,
+    is_semi_ar: bool,
     hidden_size: i32,
 ) -> Result<DraftingShape, DFlashDrafterConfigurationError> {
     let drafting = layout.drafting_container();
     let (block_size, mask_token_id, target_tap_layer_ids) = read_drafting_targets(layout)?;
     let second_generation_parts = read_second_generation_parts(generation, drafting, hidden_size)?;
-    let (final_logit_softcapping, selector_softcap_mode) = read_logit_softcap_settings(layout)?;
+    let (final_logit_softcapping, selector_softcap_mode) =
+        read_logit_softcap_settings(layout, is_semi_ar)?;
     Ok(DraftingShape {
         block_size,
         mask_token_id,
@@ -659,12 +604,16 @@ fn read_drafting_targets(
 
 fn read_logit_softcap_settings(
     layout: &ConfigLayout<'_>,
+    is_semi_ar: bool,
 ) -> Result<(Option<f32>, SelectorSoftcapMode), DFlashDrafterConfigurationError> {
     let drafting = layout.drafting_container();
-    Ok((
-        final_logit_softcapping(layout.model_container(), drafting)?,
-        selector_softcap_mode(drafting)?,
-    ))
+    let softcap = final_logit_softcapping(layout.model_container(), drafting)?;
+    let mode = if is_semi_ar && drafting.get("selector_softcap_mode").is_none() {
+        SelectorSoftcapMode::AfterCorrection
+    } else {
+        selector_softcap_mode(drafting)?
+    };
+    Ok((softcap, mode))
 }
 
 /// DFlash2's convolutions and selector; both absent for DFlash, whose

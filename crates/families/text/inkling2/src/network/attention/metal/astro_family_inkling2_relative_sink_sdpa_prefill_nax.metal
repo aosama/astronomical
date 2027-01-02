@@ -45,7 +45,8 @@
 
     const int query_heads = queries_shape[1];
     const int query_len = queries_shape[2];
-    const int active_keys = keys_shape[2];
+    const int active_keys = key_positions_shape[0];
+    const int key_capacity = keys_shape[2];
     const int rel_extent = distance_bias_shape[3];
 
     const short qid = lane >> 2;
@@ -53,7 +54,7 @@
     const short fn = ((qid & 2) | (lane & 1)) * 4;
 
     const size_t q_head_offset = (size_t)q_head * (size_t)query_len * (size_t)HEAD_DIM;
-    const size_t kv_head_offset = (size_t)kv_head * (size_t)active_keys * (size_t)HEAD_DIM;
+    const size_t kv_head_offset = (size_t)kv_head * (size_t)key_capacity * (size_t)HEAD_DIM;
     const device T* q_ptr = queries + q_head_offset + (size_t)q_row_base * HEAD_DIM;
     const device T* k_base_ptr = keys + kv_head_offset;
     const device T* v_base_ptr = values + kv_head_offset;

@@ -392,7 +392,7 @@ fn embedded_block(
 
 /// Activations follow the weights: bf16 (and 4-bit, which multiplies bf16
 /// rows) stays bf16, and float32 weights are not rounded before the first layer.
-fn in_weights_dtype(
+pub(super) fn in_weights_dtype(
     runtime: &MlxRuntime,
     weights: &DFlashDrafterWeights,
     tensor: MlxArray,
@@ -558,7 +558,7 @@ fn attend(
     )
 }
 
-fn swiglu(
+pub(super) fn swiglu(
     runtime: &MlxRuntime,
     layer: &DrafterLayerWeights,
     compiled_swiglu: &MlxCompiledSwiGlu,

@@ -119,10 +119,12 @@ impl PrismTernaryModel {
         };
         score_shortlist_with_dynamic_ring(
             &target,
-            dynamic_shortlist,
-            memo_slot,
-            hidden_rows,
-            candidate_count,
+            text_generation::speculative::draft_round_target::ShortlistScoreRequest {
+                dynamic_shortlist,
+                device_memo_slot: memo_slot,
+                hidden_rows,
+                candidate_count,
+            },
         )
     }
 }

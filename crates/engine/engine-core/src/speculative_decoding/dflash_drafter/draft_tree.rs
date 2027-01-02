@@ -75,6 +75,9 @@ pub struct DraftTreeOptions {
     /// after adding the selector edge correction (`selector_softcap_mode ==
     /// "after_correction"`).
     pub post_edge_logit_softcap: Option<f64>,
+    /// When true (`temet_v8_config.bypass_slot0_selector`), slot 0 uses raw
+    /// unary head logits without adding the bilinear selector edge correction.
+    pub bypass_slot0_selector: bool,
 }
 
 /// Default selector parameters for dense branching trees (`children = 16`).
@@ -112,6 +115,7 @@ impl DraftTreeOptions {
             noise_weight: DENSE_BRANCHING_TREE_NOISE_WEIGHT,
             sampling_temperature: 1.0,
             post_edge_logit_softcap: None,
+            bypass_slot0_selector: false,
         }
     }
 
@@ -130,6 +134,7 @@ impl DraftTreeOptions {
             noise_weight: LINEAR_CAUSAL_CHAIN_NOISE_WEIGHT,
             sampling_temperature: 1.0,
             post_edge_logit_softcap: None,
+            bypass_slot0_selector: false,
         }
     }
 
@@ -147,17 +152,19 @@ impl DraftTreeOptions {
             noise_weight: DENSE_BRANCHING_TREE_NOISE_WEIGHT,
             sampling_temperature: 1.0,
             post_edge_logit_softcap: None,
+            bypass_slot0_selector: false,
         }
     }
 
     /// Converts these options to the linear causal-chain search profile while
-    /// preserving the current `node_budget`, `sampling_temperature`, and
-    /// `post_edge_logit_softcap`.
+    /// preserving the current `node_budget`, `sampling_temperature`,
+    /// `post_edge_logit_softcap`, and `bypass_slot0_selector`.
     #[must_use]
     pub const fn as_linear_causal_chain(self) -> Self {
         Self {
             sampling_temperature: self.sampling_temperature,
             post_edge_logit_softcap: self.post_edge_logit_softcap,
+            bypass_slot0_selector: self.bypass_slot0_selector,
             ..Self::linear_causal_chain(self.node_budget)
         }
     }
@@ -641,6 +648,9 @@ impl SlotScorer<'_> {
     }
 
     fn edge_score(&self, point: ExpansionPoint, candidate_index: usize) -> f64 {
+        if point.depth == 0 && self.options.bypass_slot0_selector {
+            return 0.0;
+        }
         let candidate_count = self.lattice.candidate_count;
         let edge = match point.parent_candidate_index {
             None => self.lattice.anchor_edge_scores[candidate_index],

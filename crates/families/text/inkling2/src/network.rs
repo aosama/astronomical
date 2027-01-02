@@ -23,9 +23,10 @@ mod tensors;
 mod token_embedding;
 mod weight_arrays;
 
+pub(crate) use affine_projection::AffineProjection;
 pub(crate) use array_ops::forward_error;
 pub(crate) use forward_pass::GraphEvaluation;
-pub(crate) use language_model::{ExpertPlacement, LanguageModel};
+pub(crate) use language_model::{ExpertPlacement, ForwardChunkOutput, LanguageModel};
 pub(crate) use precision::{narrowed, wide_scalar, widened};
 pub(crate) use tensors::{PackTensors, TensorScope};
 pub(crate) use weight_arrays::{WeightArrays, byte_count_of};

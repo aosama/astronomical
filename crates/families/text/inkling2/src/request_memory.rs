@@ -14,6 +14,7 @@
 //! each forward from that forward's own rows.
 
 mod key_positions;
+mod ring_slab_ops;
 // The shell's `astro_ssd_prompt_cache` publisher and restorer call this
 // once `FamilyDecoderState` carries the persistence hook (issue #2775);
 // until then only its tests read it.

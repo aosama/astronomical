@@ -55,13 +55,17 @@ impl ForwardPass<'_> {
                     stream = reset_stream;
                 }
                 PlanStep::RunLayer(layer_run) => {
-                    stream = self.run_layer(*layer_run, &stream, message_bank.as_ref())?;
+                    // HuggingFace `hidden_states[v]` (and Inkling-2 DFlash2
+                    // `target_layer_ids = [5, 23, 41, 48]`) index the *input*
+                    // to zero-based layer visit `v` (`0` = embeddings, `v` =
+                    // state entering visit `v`, `48` = post-final-norm output).
                     record_layer_taps(
                         self.tap_layer_ids,
                         layer_run.memory_slot,
                         &stream.partial_block,
                         &mut captured_taps,
                     )?;
+                    stream = self.run_layer(*layer_run, &stream, message_bank.as_ref())?;
                 }
             }
         }

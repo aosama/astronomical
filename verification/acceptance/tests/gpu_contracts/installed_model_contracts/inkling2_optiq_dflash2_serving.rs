@@ -131,6 +131,22 @@ async fn should_serve_inkling2_optiq_4bit_with_dflash2_speculative_decoding() {
     } else {
         0.0
     };
+    let decode_tps = if coding_reply.decode_elapsed.as_secs_f64() > 0.0 {
+        (coding_reply.reply_token_ids.len().saturating_sub(1)) as f64
+            / coding_reply.decode_elapsed.as_secs_f64()
+    } else {
+        0.0
+    };
+    eprintln!(
+        "[inkling2-dflash2] coding reply: tokens={} elapsed={:.2}s decode_tps={:.1} tok/s rounds={} drafted={} accepted={} mean_tok/round={:.2}",
+        coding_reply.reply_token_ids.len(),
+        coding_reply.decode_elapsed.as_secs_f64(),
+        decode_tps,
+        stats.round_count,
+        stats.drafted_token_count,
+        stats.accepted_token_count,
+        mean_tokens_per_round,
+    );
     assert!(
         stats.round_count > 0 && mean_tokens_per_round >= 2.0,
         "expected healthy DFlash2 acceptance on coding prompt, got {stats:?} (mean={mean_tokens_per_round:.2})"
