@@ -11,7 +11,7 @@ fn should_watch_every_surface_that_affects_the_app_store_bundle() {
         "apps/thin-talk",
         "apps/daemon",
         "crates/foundation/config",
-        "xtask/src/app_bundle",
+        "tools/xtask-app/src/app_bundle",
         "third-party/pins",
     ] {
         assert!(

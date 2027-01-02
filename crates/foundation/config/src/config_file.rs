@@ -64,7 +64,7 @@ pub(crate) fn parse_and_validate_v1(
     Ok(user_config_file)
 }
 
-const RETIRED_CHUNKING_FIELD_NAMES: [&str; 6] = [
+const RETIRED_CHUNKING_FIELD_NAMES: [&str; 7] = [
     // A streamed prompt finishes every layer before the next by rule since
     // issue #2221, so this interval no longer paces anything.
     "experimental_ssd_paging_prefill_graph_submission_layer_interval",
@@ -75,6 +75,8 @@ const RETIRED_CHUNKING_FIELD_NAMES: [&str; 6] = [
     // the GPU's own busy time answer what they were for.
     "experimental_decode_stage_attribution_enabled",
     "experimental_prefill_stage_attribution_enabled",
+    // Removed in issue #3806: `astro_decoder_state_cache` is always lossless 16-bit.
+    "kv_cache_format",
 ];
 
 /// Moves renamed settings to their new keys and drops retired ones. Returns
