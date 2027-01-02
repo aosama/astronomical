@@ -35,7 +35,7 @@ pub(crate) const APP_STORE_PACKAGING_WATCHED_PATHS: &[&str] = &[
     "apps/daemon-observatory",
     "apps/daemon-supervisor",
     "crates/foundation/config",
-    "xtask/src/app_bundle",
+    "tools/xtask-app/src/app_bundle",
     "scripts/internal/render-macos-app-icon",
     "third-party/pins",
     "third-party/patches",

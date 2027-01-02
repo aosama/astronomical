@@ -151,10 +151,14 @@ pub(crate) fn rust_test_selection_for(
 
 /// The one file under `.cargo/` whose edits are read before they select every test.
 pub(crate) const CARGO_CONFIG_PATH: &str = ".cargo/config.toml";
-/// Where an alias can be run by name: the workflows, the actions and xtask,
-/// which resolves the lane aliases.
-const ALIAS_RUNNER_PATH_PREFIXES: &[&str] =
-    &[".github/workflows/", ".github/actions/", "xtask/src/"];
+/// Where an alias can be run by name: the workflows, the actions, `tools/`,
+/// and `xtask/src/`, which resolve the lane aliases.
+const ALIAS_RUNNER_PATH_PREFIXES: &[&str] = &[
+    ".github/workflows/",
+    ".github/actions/",
+    "tools/",
+    "xtask/src/",
+];
 
 /// `changed_paths` as test selection should see them: without
 /// `.cargo/config.toml` when its edit cannot change what a lane compiles or
