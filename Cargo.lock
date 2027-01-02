@@ -3084,7 +3084,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "test-run-contract",
  "tokio",
+]
+
+[[package]]
+name = "test-run-contract"
+version = "0.2.187"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3784,17 +3794,96 @@ version = "0.2.187"
 dependencies = [
  "libc",
  "lowercase-hex",
- "metal-kernel-declarations",
  "native-build",
- "proc-macro2",
  "serde",
  "serde_json",
  "serde_yaml",
  "serial_test",
  "sha2",
+ "tempfile",
+ "xtask-app",
+ "xtask-bench",
+ "xtask-checks",
+ "xtask-ci",
+ "xtask-support",
+]
+
+[[package]]
+name = "xtask-app"
+version = "0.2.187"
+dependencies = [
+ "libc",
+ "lowercase-hex",
+ "native-build",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "sha2",
+ "tempfile",
+ "xtask-ci",
+ "xtask-support",
+]
+
+[[package]]
+name = "xtask-bench"
+version = "0.2.187"
+dependencies = [
+ "libc",
+ "lowercase-hex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "serial_test",
+ "sha2",
+ "tempfile",
+ "test-run-contract",
+ "xtask-app",
+ "xtask-checks",
+ "xtask-ci",
+ "xtask-support",
+]
+
+[[package]]
+name = "xtask-checks"
+version = "0.2.187"
+dependencies = [
+ "lowercase-hex",
+ "metal-kernel-declarations",
+ "native-build",
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "sha2",
  "syn 3.0.10",
  "tempfile",
- "test-harness",
+ "xtask-ci",
+ "xtask-support",
+]
+
+[[package]]
+name = "xtask-ci"
+version = "0.2.187"
+dependencies = [
+ "lowercase-hex",
+ "native-build",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "sha2",
+ "tempfile",
+ "xtask-support",
+]
+
+[[package]]
+name = "xtask-support"
+version = "0.2.187"
+dependencies = [
+ "lowercase-hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

@@ -8,8 +8,11 @@
 
 pub mod catalog_numbers;
 mod catalog_numbers_artifact;
+pub mod convert_kev;
+pub mod convert_laya;
 pub mod coreai_ane;
 pub mod draft_vocabulary;
+mod model_files;
 pub mod package_bonsai_ane;
 pub mod package_qwen_ane_drafter;
 pub mod package_qwen_ane_prefill;
@@ -19,7 +22,7 @@ pub mod replay_expert_misses;
 
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: offline-model-tools [--repository-root PATH] <catalog-numbers|coreai-ane|draft-vocabulary|package-bonsai-ane|package-qwen-ane-drafter|package-qwen-ane-prefill|package-qwen-ane-vision|replay-expert-misses> [ARGUMENT ...]";
+const USAGE: &str = "usage: offline-model-tools [--repository-root PATH] <catalog-numbers|convert-kev|convert-laya|coreai-ane|draft-vocabulary|package-bonsai-ane|package-qwen-ane-drafter|package-qwen-ane-prefill|package-qwen-ane-vision|replay-expert-misses> [ARGUMENT ...]";
 
 /// Dispatches an offline model-tool subcommand, honoring an optional leading
 /// `--repository-root PATH` override from `xtask`.
@@ -34,6 +37,8 @@ pub fn dispatch_subcommand(raw_arguments: &[String]) -> Result<(), String> {
             let repository_root = repository_root_override.unwrap_or_else(default_repository_root);
             catalog_numbers::run(&repository_root, remaining_arguments)
         }
+        "convert-kev" => convert_kev::run(remaining_arguments),
+        "convert-laya" => convert_laya::run(remaining_arguments),
         "coreai-ane" => coreai_ane::run(remaining_arguments),
         "draft-vocabulary" => draft_vocabulary::run(remaining_arguments),
         "package-bonsai-ane" => package_bonsai_ane::run(remaining_arguments),

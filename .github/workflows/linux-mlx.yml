@@ -77,12 +77,14 @@ jobs:
             astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Provision the xtask binary
         uses: ./.github/actions/provision-xtask
+        with:
+          binary: xtask-ci
       - name: Compute the native build identity
         id: native-build-identity
         shell: bash
         run: |
           set -euo pipefail
-          xtask native-fingerprint --explain --cache-environment --profile core >> "$GITHUB_ENV"
+          xtask-ci native-fingerprint --explain --cache-environment --profile core >> "$GITHUB_ENV"
           {
             printf 'ASTRONOMICAL_NATIVE_BUILD_PROGRESS_FILE=%s/astronomical-native-build-progress\n' "$RUNNER_TEMP"
             printf 'ASTRONOMICAL_NATIVE_BUILD_STATUS_FILE=%s/astronomical-native-build-status\n' "$RUNNER_TEMP"
@@ -131,7 +133,7 @@ jobs:
           key: astronomical-v2-verification-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/tool-pins/Cargo.toml') }}
       - name: Install verification tools
         id: verification-tools-install
-        run: xtask install-verification-tools --prefix ~/Library/Caches/Astronomical/verification-tools
+        run: xtask-ci install-verification-tools --prefix ~/Library/Caches/Astronomical/verification-tools
         timeout-minutes: 6
       - name: Provision pinned cargo-nextest
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
@@ -139,7 +141,7 @@ jobs:
           tool: cargo-nextest@0.9.154
           fallback: none
       - name: Provision verified native dependencies
-        run: xtask bootstrap-native-dependencies
+        run: xtask-ci bootstrap-native-dependencies
         timeout-minutes: 10
       - name: Set maximum parallel build jobs
         run: |
@@ -150,7 +152,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xtask prewarm-native-build --profile core
+          xtask-ci prewarm-native-build --profile core
           native_build_status="$(tr -d '[:space:]' < "$ASTRONOMICAL_NATIVE_BUILD_STATUS_FILE")"
           case "$native_build_status" in
             built) printf 'was_built=true\n' >> "$GITHUB_OUTPUT" ;;
@@ -211,7 +213,7 @@ jobs:
         if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: xtask save-sccache "astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-700m"
+        run: xtask-ci save-sccache "astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-700m"
         timeout-minutes: 2
       - name: Save sccache to the github_actions_cache
         id: sccache-cache-save

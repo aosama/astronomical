@@ -1,0 +1,32 @@
+[package]
+name = "xtask-checks"
+description = "Repository static checks, architecture and Metal kernel verification, code-shape ratchets, and single-process parallel git-hook runners."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# Tested on Linux (`config-contracts`) without occupying macOS runner slots.
+[package.metadata.astronomical]
+test-lanes = []
+
+[lints]
+workspace = true
+
+[dependencies]
+lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
+metal-kernel-declarations = { path = "../../crates/foundation/metal-kernel-declarations" }
+native-build = { path = "../../crates/foundation/native-build" }
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+syn = { version = "3.0.3", default-features = false, features = ["parsing"] }
+xtask-ci = { path = "../xtask-ci" }
+xtask-support = { path = "../xtask-support" }
+
+[dev-dependencies]
+serial_test.workspace = true
+tempfile = "=3.27.0"

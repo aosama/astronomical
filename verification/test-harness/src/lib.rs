@@ -17,7 +17,7 @@
 
 pub mod deterministic_values;
 pub mod sparse_decode_full_fit;
-pub mod test_run;
+pub use test_run_contract as test_run;
 pub mod timeout;
 pub mod workspace;
 

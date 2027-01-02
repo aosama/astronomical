@@ -29,7 +29,7 @@ test-direct-mlx = "xtask lane-cargo test-direct-mlx"
 test-test-harness-fixtures = "test --no-fail-fast -p test-harness --features test-fixtures,flux-reference-oracle --lib"
 test-rest-api = "test --no-fail-fast -p rest-contract -p astronomical-daemon --test rest_api_tests"
 test-e2e = "test --no-fail-fast -p astronomical-e2e --test e2e"
-test-app-builder = "test -p xtask --bin xtask app_package"
+test-app-builder = "test -p xtask-app --lib app_bundle"
 test-neural-engine = "test --no-fail-fast -p neural-engine --all-targets"
 
 # Repository tooling and catalog entry points (`cargo xtask`, `cargo contract`,
@@ -38,8 +38,10 @@ xtask = "run -p xtask --"
 contract = "xtask contract"
 measure = "xtask measure"
 
-# Compile every target without running anything; run before every push.
+# Compile every default product target without running anything; run before every push.
 verify = "check --workspace --all-targets"
+# Compile all modular workspace tooling crates explicitly.
+verify-tooling = "check -p xtask -p xtask-support -p xtask-ci -p xtask-checks -p xtask-app -p xtask-bench --all-targets"
 
 # Visibility audits (#1355).
 audit-unused-public-bins = "clippy --workspace --bins -- -A clippy::all -D dead_code_pub_in_binary"

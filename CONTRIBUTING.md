@@ -26,7 +26,7 @@ Run focused tests while developing. Before proposing a pull request, run:
 
     cargo fmt --all -- --check
     cargo test-integration-and-rest
-    cargo xtask menu-contracts
+    swift test --package-path apps/astronomical-menu -Xswiftc -warnings-as-errors
 
 Run direct MLX or model-artifact acceptance only when the change crosses those boundaries. State exactly which checks ran and which hardware-dependent checks could not run.
 
@@ -36,7 +36,7 @@ Cargo aliases in `.cargo/config.toml` are string-valued on purpose. Cargo merges
 
 Every cargo command cited in Markdown, in a code block or a backtick span, must be a stock cargo command or an alias in `.cargo/config.toml`; `cargo xtask check-cargo-citations` checks it in CI. To refer to a family of aliases, end the citation with `...` or `*`: `cargo test-...` stands for every alias that starts with `test-`, and holds while at least one does.
 
-Historical Rust generations without an Astronomical ownership marker remain Cargo-owned. Remove them only through a deliberate whole-target `cargo clean` after other Cargo processes finish; never delete hashed generations by age. Suspected retired native CMake output is measurable with `cargo xtask scan-retired-native-output`.
+Historical Rust generations without an Astronomical ownership marker remain Cargo-owned. Remove them only through a deliberate whole-target `cargo clean` after other Cargo processes finish; never delete hashed generations by age.
 
 ## Pull Requests
 

@@ -1,0 +1,31 @@
+[package]
+name = "xtask-app"
+description = "macOS application bundling, local development instance management, Sparkle/App Store release pipelines, Thin Talk web asset vendoring, disposable Cargo targets, and Fresh Mac VM automation."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# Tested on macOS (`neural-engine`) only when `tools/xtask-app/` or its
+# dependencies change; never compiled in PR `detect-changes` or `rust-core`.
+[package.metadata.astronomical]
+test-lanes = []
+
+[lints]
+workspace = true
+
+[dependencies]
+libc.workspace = true
+lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
+native-build = { path = "../../crates/foundation/native-build" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+xtask-ci = { path = "../xtask-ci" }
+xtask-support = { path = "../xtask-support" }
+
+[dev-dependencies]
+serial_test.workspace = true
+tempfile = "=3.27.0"

@@ -27,11 +27,11 @@
 - Store every Metal kernel Astronomical hands MLX as a `.metal` file.
 - Follow the `astro_<scope>_[<owner>_]<operation>[_<variant>]` naming convention and `// @key value` signature block format, declare kernels via `model_primitives::metal_kernel_declaration::declare_metal_kernel`, and verify them with `cargo xtask check-metal-kernels`, `metal_kernel_wrapper_parity`, a GPU exactness contract, and a capability probe where serving depends on it. See `.agents/skills/developing-and-optimizing-gpu-kernels-and-operations/SKILL.md` for the full signature reference.
 
-## Build Repository Tooling in xtask
+## Build Repository Tooling in Modular Crates and Tested Scripts
 
-- Implement repository tooling as typed, unit-tested Rust subcommands of `cargo xtask <command>` (workflows and actions under `.github/` must not invoke `.sh` files). Prefer structured outputs and clear diagnostics for new subcommands rather than emulating legacy shell-script stdout.
-- Keep `xtask` lightweight and modular: avoid pulling heavy workspace or proc-macro dependencies into unrelated subcommands, avoid compiling tooling crates during default workspace builds, and document each subcommand in its own module and per-subcommand `--help` text.
-- Keep `.cargo/config.toml` focused on build settings, CI lanes, daily workflows, and catalog entry points (`cargo xtask`, `cargo contract`, `cargo measure`) with a short comment explaining each entry or group—avoid accumulating ad-hoc single-test aliases.
+- Workflows and actions under `.github/` must not invoke `.sh` files. Place Rust repository tooling in the focused workspace crates under `tools/` (`xtask-support`, `xtask-ci`, `xtask-checks`, `xtask-app`, `xtask-bench`) wired through the thin `xtask/` facade (`cargo xtask <command>`), offline model/ANE tools in `crates/tooling/offline-model-tools`, and web/site/palette/skill/plugin checks in zero-dependency unit-tested Node.js under `scripts/site/` (`node --test`).
+- Keep `tools/xtask-ci` lean and isolated (zero `syn`, `proc-macro2`, `serde_yaml`, `libc`, or `test-harness` dependencies), keep tooling crates out of root `Cargo.toml` `default-members` (`cargo verify-tooling` checks them explicitly), and document each subcommand in its domain module and grouped `--help` output.
+- Keep `.cargo/config.toml` focused on build settings, CI lanes, daily workflows, and catalog entry points (`cargo xtask`, `cargo contract`, `cargo measure`, `cargo verify-tooling`) with a short comment explaining each entry or group—avoid accumulating ad-hoc single-test aliases.
 
 ## Be Explicit About Byte Units
 

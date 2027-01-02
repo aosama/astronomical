@@ -1,57 +1,45 @@
-name: 'Provision the xtask binary'
-description: 'Restores the xtask binary for these exact sources, or builds it, and puts it on PATH.'
+name: 'Provision a tooling binary'
+description: 'Restores the requested Astronomical tooling binary (xtask-ci, xtask-checks, xtask-app, or xtask) for its exact scoped inputs, or builds it, and puts it on PATH.'
 
 inputs:
+  binary:
+    description: 'Workspace tooling binary package and executable name to provision (xtask-ci, xtask-checks, xtask-app, or xtask).'
+    required: false
+    default: 'xtask-ci'
   prebuilt-artifact-name:
-    description: 'Optional run-scoped artifact carrying a prebuilt xtask binary from an earlier job on the same runner OS and architecture.'
+    description: 'Optional run-scoped artifact carrying a prebuilt binary from an earlier job on the same runner OS and architecture.'
     required: false
     default: ''
 
 outputs:
   binary_path:
-    description: 'Absolute path to the provisioned xtask executable.'
+    description: 'Absolute path to the provisioned executable.'
     value: ${{ steps.xtask-binary-build.outputs.binary_path }}
   was_built:
-    description: 'True when this invocation compiled xtask instead of reusing a prebuilt binary.'
+    description: 'True when this invocation compiled the binary instead of reusing a prebuilt executable.'
     value: ${{ steps.xtask-binary-build.outputs.was_built }}
   sccache_ready:
     description: 'True when this invocation installed pinned sccache and restored xtask-sccache.'
     value: ${{ steps.xtask-sccache-cache.outcome == 'success' && 'true' || 'false' }}
 
-# Compiling xtask cost the classifier 18 of its 26 seconds, 10 of them only to have
-# rustup download a toolchain, and every lane waits on the classifier. The key covers
-# everything the binary is built from, so a pull request that changes xtask misses and
-# builds its own. Only the default branch saves, so no pull request's binary can reach
-# another run. A restored binary that cannot run is rebuilt rather than trusted.
-# A merge that changes these sources can skip the macOS lanes, so that platform's
-# binary may rebuild on each pull request until the next full run saves it; that costs
-# about 9 seconds, far less than forcing a full run. The key's inputs are pinned by the
-# workflow_xtask_binary_contract test.
+# Each CI lane provisions only the minimal tooling binary it executes:
+# `xtask-ci` (~7–8K LOC, zero syn/proc-macro2/serde_yaml/libc) for
+# detect-changes, rust-core, unit-build, linux-mlx, and notices-freshness;
+# `xtask-checks` for config-contracts and standalone-daemon-build; and
+# `xtask-app` for weekly macos-packaging.
 #
-# `.cargo/config.toml` is 1,400 lines of command aliases and their explanations around
-# two lines of build settings, and it changes in 44% of the commits on the default
-# branch. Keyed whole, it made 61% of those commits change the key, so xtask was rebuilt
-# in two of every three pull request runs, about 33 seconds in the classifier every lane
-# waits on and again in the macOS build. Aliases and comments cannot change the binary,
-# so the key takes only what is left without them, and 38% of commits change it.
-#
-# A rebuild compiled all of xtask's dependencies from source with no compiler
-# cache: 33 seconds in the classifier and 55 in the macOS build, of which about
-# 7 install the toolchain and the rest compile dependencies; xtask's own code
-# compiles in under a second. Any pull request that changes xtask, a crate it
-# links or the lockfile pays that in every job that provisions it. On a miss the action therefore
-# installs the pinned sccache, restores a small store of xtask's dependency
-# objects that the default branch saved, and compiles through it, so only what
-# the pull request changed is compiled. The store is saved by the default
-# branch only, like the binary, and is a family of its own in the
-# github_actions_cache: the build job's sccache store is restored later and
-# its fallback prefixes cannot match this one.
+# The cache key hashes ONLY:
+# 1. Production sources (`src/**/*.rs`, excluding `*_tests.rs` and `*_test_*.rs`)
+#    and `Cargo.toml` of the local workspace crates transitively linked into
+#    `inputs.binary`;
+# 2. The transitive dependency closure of `inputs.binary` inside `Cargo.lock`
+#    (so unrelated workspace crate bumps never invalidate the binary cache);
+# 3. `rust-toolchain.toml`, workspace `[profile.dev*]` / `[workspace.lints*]`
+#    tables from root `Cargo.toml`, and non-alias build settings from
+#    `.cargo/config.toml`.
 runs:
   using: composite
   steps:
-    # A downstream Linux job in the same workflow run can consume the binary
-    # detect-changes just built instead of rebuilding it again; a download
-    # failure falls through to the github_actions_cache and rebuild steps below.
     - name: Download prebuilt xtask binary from this run
       id: xtask-binary-artifact
       if: ${{ inputs.prebuilt-artifact-name != '' }}
@@ -60,14 +48,14 @@ runs:
       with:
         name: ${{ inputs.prebuilt-artifact-name }}
         path: ${{ runner.temp }}/xtask-binary-artifact
-    # Artifact zip extraction does not preserve execute bits across runners,
-    # and download-artifact does not expand `~`, so install stages it into HOME.
     - name: Install downloaded xtask binary
       if: ${{ inputs.prebuilt-artifact-name != '' && steps.xtask-binary-artifact.outcome == 'success' }}
       shell: bash
+      env:
+        TARGET_BINARY: ${{ inputs.binary }}
       run: |
         mkdir -p "$HOME/.astronomical-ci/xtask-binary"
-        install -m 755 "$RUNNER_TEMP/xtask-binary-artifact/xtask" "$HOME/.astronomical-ci/xtask-binary/xtask"
+        install -m 755 "$RUNNER_TEMP/xtask-binary-artifact/$TARGET_BINARY" "$HOME/.astronomical-ci/xtask-binary/$TARGET_BINARY"
     - name: Name the cargo build settings
       id: cargo-build-settings
       shell: bash
@@ -80,6 +68,151 @@ runs:
           !is_alias_table { print }
         ' .cargo/config.toml | git hash-object --stdin)"
         printf 'build_settings_id=%s\n' "$build_settings_id" >> "$GITHUB_OUTPUT"
+    - name: Name the scoped binary inputs
+      id: binary-inputs
+      shell: bash
+      env:
+        TARGET_BINARY: ${{ inputs.binary }}
+      run: |
+        python3 - "$TARGET_BINARY" <<'PY' >> "$GITHUB_OUTPUT"
+        import hashlib, os, re, sys
+
+        target = sys.argv[1]
+        package_dirs = {
+            "xtask": "xtask",
+            "xtask-ci": "tools/xtask-ci",
+            "xtask-checks": "tools/xtask-checks",
+            "xtask-app": "tools/xtask-app",
+            "xtask-bench": "tools/xtask-bench",
+            "xtask-support": "tools/xtask-support",
+        }
+        if target not in package_dirs:
+            sys.exit(f"unsupported provision-xtask binary: {target}")
+
+        def read_text(path):
+            with open(path, "r", encoding="utf-8") as fh:
+                return fh.read()
+
+        workspace_toml = read_text("Cargo.toml")
+        ws_path_deps = {}
+        in_ws_deps = False
+        for line in workspace_toml.splitlines():
+            s = line.strip()
+            if s.startswith("["):
+                in_ws_deps = (s == "[workspace.dependencies]")
+                continue
+            if in_ws_deps and 'path = "' in line:
+                name = re.split(r"[=.\s]", s, maxsplit=1)[0]
+                m = re.search(r'path\s*=\s*"([^"]+)"', line)
+                if m:
+                    ws_path_deps[name] = m.group(1)
+
+        def linked_local_folders(root_folder):
+            visited = set()
+            stack = [os.path.normpath(root_folder)]
+            while stack:
+                folder = stack.pop()
+                if folder in visited:
+                    continue
+                visited.add(folder)
+                manifest = read_text(os.path.join(folder, "Cargo.toml"))
+                in_linked = False
+                for line in manifest.splitlines():
+                    s = line.strip()
+                    if s.startswith("["):
+                        in_linked = s in ("[dependencies]", "[build-dependencies]")
+                        continue
+                    if not in_linked or not s or s.startswith("#"):
+                        continue
+                    if 'path = "' in line:
+                        m = re.search(r'path\s*=\s*"([^"]+)"', line)
+                        if m:
+                            stack.append(os.path.normpath(os.path.join(folder, m.group(1))))
+                    elif "workspace = true" in line:
+                        name = re.split(r"[=.\s]", s, maxsplit=1)[0]
+                        if name in ws_path_deps:
+                            stack.append(os.path.normpath(ws_path_deps[name]))
+            return sorted(visited)
+
+        def is_test_source(rel_path):
+            base = os.path.basename(rel_path)
+            return (
+                base.endswith("_tests.rs")
+                or "_test_" in base
+                or base == "test_support.rs"
+                or "/tests/" in f"/{rel_path}"
+            )
+
+        hasher = hashlib.sha256()
+        hasher.update(f"binary:{target}\n".encode())
+        hasher.update(b"rust-toolchain.toml\0" + open("rust-toolchain.toml", "rb").read() + b"\0")
+
+        # Include only profile.dev and workspace.lints sections of root Cargo.toml
+        # so unrelated member additions or version bumps do not bust the binary key.
+        keep_section = False
+        for line in workspace_toml.splitlines():
+            s = line.strip()
+            if s.startswith("["):
+                keep_section = (
+                    s.startswith("[workspace.lints")
+                    or s.startswith("[profile.dev")
+                    or s == "[workspace.package]"
+                )
+            if keep_section and s and not s.startswith("#") and not s.startswith("version ="):
+                hasher.update((s + "\n").encode())
+
+        folders = linked_local_folders(package_dirs[target])
+        for folder in folders:
+            manifest_path = os.path.join(folder, "Cargo.toml")
+            hasher.update(manifest_path.encode() + b"\0" + open(manifest_path, "rb").read() + b"\0")
+            src_root = os.path.join(folder, "src")
+            if os.path.isdir(src_root):
+                files = []
+                for dirpath, dirnames, filenames in os.walk(src_root):
+                    dirnames.sort()
+                    for fn in sorted(filenames):
+                        full = os.path.join(dirpath, fn)
+                        rel = os.path.relpath(full, ".").replace(os.sep, "/")
+                        if not is_test_source(rel):
+                            files.append(rel)
+                for rel in sorted(files):
+                    hasher.update(rel.encode() + b"\0" + open(rel, "rb").read() + b"\0")
+
+        # Walk Cargo.lock transitively from target package only (skipping local
+        # workspace version noise so release version bumps do not force rebuilds).
+        lock_text = read_text("Cargo.lock")
+        packages_by_name = {}
+        for block in lock_text.split("[[package]]")[1:]:
+            name_m = re.search(r'^name\s*=\s*"([^"]+)"', block, re.M)
+            ver_m = re.search(r'^version\s*=\s*"([^"]+)"', block, re.M)
+            src_m = re.search(r'^source\s*=\s*"([^"]+)"', block, re.M)
+            if not name_m or not ver_m:
+                continue
+            deps = []
+            deps_m = re.search(r'^dependencies\s*=\s*\[(.*?)\]', block, re.M | re.S)
+            if deps_m:
+                deps = re.findall(r'"([^"]+)"', deps_m.group(1))
+            packages_by_name.setdefault(name_m.group(1), []).append(
+                (ver_m.group(1), src_m.group(1) if src_m else "local", sorted(deps))
+            )
+
+        seen_pkg = set()
+        queue = [target]
+        while queue:
+            pkg = queue.pop(0)
+            if pkg in seen_pkg:
+                continue
+            seen_pkg.add(pkg)
+            for ver, src, deps in sorted(packages_by_name.get(pkg, [])):
+                recorded_ver = "local" if src == "local" else ver
+                hasher.update(f"lock:{pkg}:{recorded_ver}:{src}\n".encode())
+                for d in deps:
+                    dep_name = d.split()[0]
+                    if dep_name not in seen_pkg:
+                        queue.append(dep_name)
+
+        print(f"scoped_inputs_id={hasher.hexdigest()}")
+        PY
     - name: Restore xtask binary
       id: xtask-binary-cache
       if: ${{ steps.xtask-binary-artifact.outcome != 'success' }}
@@ -88,13 +221,7 @@ runs:
         operation: restore
         owner: xtask-binary
         path: ~/.astronomical-ci/xtask-binary
-        key: astronomical-v2-xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/**', 'crates/foundation/lowercase-hex/**', 'crates/foundation/metal-kernel-declarations/**', 'crates/foundation/native-build/**', 'verification/test-harness/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-${{ steps.cargo-build-settings.outputs.build_settings_id }}
-    # The prebuilt, digest-verified release through the pinned action the
-    # lanes use: xtask installs the verification tools elsewhere, and it does
-    # not exist yet here. The version must equal the third-party/tool-pins pin
-    # (workflow_xtask_binary_key_contract checks it), because an sccache
-    # release can change its storage format and the store's key rotates on
-    # that manifest.
+        key: astronomical-v3-xtask-binary-${{ inputs.binary }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.binary-inputs.outputs.scoped_inputs_id }}-${{ steps.cargo-build-settings.outputs.build_settings_id }}
     - name: Provision pinned sccache for the rebuild
       if: ${{ steps.xtask-binary-artifact.outcome != 'success' && steps.xtask-binary-cache.outputs.cache-hit != 'true' }}
       uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
@@ -115,13 +242,13 @@ runs:
     - name: Build xtask when no usable binary was restored
       id: xtask-binary-build
       shell: bash
+      env:
+        TARGET_BINARY: ${{ inputs.binary }}
       run: |
         set -uo pipefail
-        xtask_binary="$HOME/.astronomical-ci/xtask-binary/xtask"
+        xtask_binary="$HOME/.astronomical-ci/xtask-binary/$TARGET_BINARY"
         restored_binary_exit_code=127
         if [ -x "$xtask_binary" ]; then
-          # Usage exits 2 by design and GitHub runs this step under bash -e, so the
-          # status can only be read from inside a condition.
           if "$xtask_binary" --help >/dev/null 2>&1; then
             restored_binary_exit_code=0
           else
@@ -130,35 +257,26 @@ runs:
         fi
         case "$restored_binary_exit_code" in
           126|127|132|133|134|137|139)
-            printf '[provision-xtask] status=building reason=%s\n' "$restored_binary_exit_code"
-            # The job's own wrapper and store are configured by later steps and
-            # must not apply here; this build uses the store restored above, or
-            # none when sccache is not installed (a restored binary that cannot run).
+            printf '[provision-xtask] binary=%s status=building reason=%s\n' "$TARGET_BINARY" "$restored_binary_exit_code"
             unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
             if command -v sccache >/dev/null 2>&1; then
               export RUSTC_WRAPPER=sccache
               export SCCACHE_DIR="$HOME/.astronomical-ci/xtask-sccache"
-              # sccache refuses incremental compilation, and the cap keeps a
-              # dependency surge from growing the entry without bound.
               export CARGO_INCREMENTAL=0
               export SCCACHE_CACHE_SIZE=300M
             fi
             build_exit_code=0
-            cargo build --locked --quiet -p xtask --bin xtask || build_exit_code=$?
+            cargo build --locked --quiet -p "$TARGET_BINARY" --bin "$TARGET_BINARY" || build_exit_code=$?
             if [ -n "${RUSTC_WRAPPER:-}" ]; then
-              # The server holds the store it started with; the job's later
-              # steps configure another, so this one must not outlive the build.
               sccache --stop-server >/dev/null 2>&1 || true
             fi
             [ "$build_exit_code" -eq 0 ] || exit "$build_exit_code"
             mkdir -p "$HOME/.astronomical-ci/xtask-binary"
-            # Not cp, which keeps the mode of a file it overwrites, so a restored file
-            # that could not execute would still fail after this rebuild.
-            install -m 755 target/debug/xtask "$xtask_binary"
+            install -m 755 "target/debug/$TARGET_BINARY" "$xtask_binary"
             printf 'was_built=true\n' >> "$GITHUB_OUTPUT"
             ;;
           *)
-            printf '[provision-xtask] status=restored\n'
+            printf '[provision-xtask] binary=%s status=restored\n' "$TARGET_BINARY"
             printf 'was_built=false\n' >> "$GITHUB_OUTPUT"
             ;;
         esac
@@ -171,7 +289,7 @@ runs:
         operation: save
         owner: xtask-binary
         path: ~/.astronomical-ci/xtask-binary
-        key: astronomical-v2-xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/**', 'crates/foundation/lowercase-hex/**', 'crates/foundation/metal-kernel-declarations/**', 'crates/foundation/native-build/**', 'verification/test-harness/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-${{ steps.cargo-build-settings.outputs.build_settings_id }}
+        key: astronomical-v3-xtask-binary-${{ inputs.binary }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.binary-inputs.outputs.scoped_inputs_id }}-${{ steps.cargo-build-settings.outputs.build_settings_id }}
     - name: Save xtask dependency objects
       if: ${{ steps.xtask-binary-build.outputs.was_built == 'true' && github.ref_name == github.event.repository.default_branch && steps.xtask-sccache-cache.outputs.cache-hit != 'true' }}
       uses: ./.github/actions/astronomical-cache

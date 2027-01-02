@@ -40,6 +40,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Provision the xtask-ci binary
+        uses: ./.github/actions/provision-xtask
+        with:
+          binary: xtask-ci
       # ci.yml's ubuntu notices-freshness job saves this Linux entry on main;
       # restore-only here, so a release-edge 504 cannot fail the weekly check.
       - name: Restore verification tools from the github_actions_cache
@@ -50,9 +54,9 @@ jobs:
           path: ~/.cache/astronomical/verification-tools
           key: astronomical-v2-verification-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/tool-pins/Cargo.toml') }}
       - name: Install verification tools
-        run: cargo run --locked --quiet -p xtask -- install-verification-tools --prefix ~/.cache/astronomical/verification-tools
+        run: xtask-ci install-verification-tools --prefix ~/.cache/astronomical/verification-tools
       - name: Check committed Rust dependency notices freshness
         # Fails when regenerating from the current manifests differs from
         # the committed file. The digest memo may lag behind (manifest edits
         # that cannot change license output); only text drift fails here.
-        run: cargo run --locked --quiet -p xtask -- notices --check
+        run: xtask-ci notices --check

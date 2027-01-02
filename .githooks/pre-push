@@ -7,116 +7,29 @@ REPOSITORY_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
     exit 1
 }
 
-# Capture git's pre-push ref lines once so commit-identity, pre-push-plan, and
-# verify-pushed all read the exact refs being published.
+# Capture git's pre-push ref lines once for the single-process hook runner.
 PRE_PUSH_STDIN_LINES="$(cat)"
 
-# Build xtask once for the entire hook and invoke the compiled binary directly
-# so five sequential checks do not each pay Cargo's manifest and lockfile startup.
-cargo build --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask --bin xtask
 XTASK_TARGET_DIRECTORY="${CARGO_TARGET_DIR:-${REPOSITORY_ROOT}/target}"
-XTASK_BINARY="${XTASK_TARGET_DIRECTORY}/debug/xtask"
-run_xtask() {
-    if [ -x "${XTASK_BINARY}" ]; then
-        "${XTASK_BINARY}" --repository-root "${REPOSITORY_ROOT}" "$@"
-    else
-        cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- "$@"
-    fi
-}
+XTASK_CHECKS_BINARY="${XTASK_TARGET_DIRECTORY}/debug/xtask-checks"
 
-# Publishing an identity cannot be undone (forks, pull request refs and
-# scrapers keep it), so this check runs before any skip switch and is never
-# skipped.
-printf '%s\n' "[pre-push] status=start check=commit-identity root=${REPOSITORY_ROOT}"
-if printf '%s\n' "${PRE_PUSH_STDIN_LINES}" | run_xtask commit-identity --pre-push; then
-    printf '%s\n' "[pre-push] status=success check=commit-identity"
-else
-    printf '%s\n' "[pre-push] status=failed check=commit-identity" >&2
-    exit 1
+needs_build=0
+if [ ! -x "${XTASK_CHECKS_BINARY}" ]; then
+    needs_build=1
+elif [ -n "$(find \
+    "${REPOSITORY_ROOT}/tools/xtask-checks/src" \
+    "${REPOSITORY_ROOT}/tools/xtask-checks/Cargo.toml" \
+    "${REPOSITORY_ROOT}/tools/xtask-ci/src" \
+    "${REPOSITORY_ROOT}/tools/xtask-ci/Cargo.toml" \
+    "${REPOSITORY_ROOT}/tools/xtask-support/src" \
+    "${REPOSITORY_ROOT}/tools/xtask-support/Cargo.toml" \
+    "${REPOSITORY_ROOT}/Cargo.lock" \
+    -newer "${XTASK_CHECKS_BINARY}" -print -quit 2>/dev/null)" ]; then
+    needs_build=1
 fi
 
-# Ask xtask which expensive checks apply to the refs being pushed. Tag pushes
-# pointing at origin/main and static-only pushes skip CRAP, duplication, and
-# cargo verify; non-Rust edits skip CRAP and duplication while keeping cargo
-# verify. Any error fails closed to running every check.
-RUN_CODE_SHAPE="true"
-RUN_CARGO_VERIFY="true"
-SKIP_REASON="none"
-if PRE_PUSH_PLAN="$(printf '%s\n' "${PRE_PUSH_STDIN_LINES}" | run_xtask pre-push-plan 2>/dev/null)"; then
-    while IFS='=' read -r plan_key plan_value; do
-        case "${plan_key}" in
-            RUN_CODE_SHAPE) RUN_CODE_SHAPE="${plan_value}" ;;
-            RUN_CARGO_VERIFY) RUN_CARGO_VERIFY="${plan_value}" ;;
-            SKIP_REASON) SKIP_REASON="${plan_value}" ;;
-        esac
-    done <<EOF
-${PRE_PUSH_PLAN}
-EOF
+if [ "${needs_build}" -eq 1 ]; then
+    cargo build --quiet --manifest-path "${REPOSITORY_ROOT}/Cargo.toml" -p xtask-checks --bin xtask-checks
 fi
 
-# The two code-shape ratchets run before the skip switch below, like the
-# identity check: they take seconds, and a push that skipped them is how
-# grown functions reached main unnoticed. The pre-commit ratchet judges each
-# commit against its own HEAD, so two branches that pass on their own can
-# still grow a function once both land (#2000 and #2001 did exactly that).
-if [ "${RUN_CODE_SHAPE}" != "true" ]; then
-    printf '%s\n' "[pre-push] status=skipped check=code-shape-ratchets reason=${SKIP_REASON}"
-elif git rev-parse --verify --quiet origin/main >/dev/null; then
-    printf '%s\n' "[pre-push] status=start check=crap-complexity-against-main"
-    if run_xtask crap-baseline --against origin/main; then
-        printf '%s\n' "[pre-push] status=success check=crap-complexity-against-main"
-    else
-        printf '%s\n' "[pre-push] status=failed check=crap-complexity-against-main" >&2
-        printf '%s\n' '[pre-push] hint=merge origin/main into this branch, then bring each grown function back under its main baseline score' >&2
-        exit 1
-    fi
-
-    printf '%s\n' "[pre-push] status=start check=duplication-against-main"
-    if run_xtask check-duplication --against origin/main --top 5; then
-        printf '%s\n' "[pre-push] status=success check=duplication-against-main"
-    else
-        printf '%s\n' "[pre-push] status=failed check=duplication-against-main" >&2
-        printf '%s\n' '[pre-push] hint=merge origin/main into this branch, then remove the copies that brought a count above the main baseline' >&2
-        exit 1
-    fi
-else
-    printf '%s\n' '[pre-push] status=skipped check=crap-complexity-against-main reason=no-origin-main'
-    printf '%s\n' '[pre-push] status=skipped check=duplication-against-main reason=no-origin-main'
-fi
-
-if [ "${RUN_CARGO_VERIFY}" != "true" ]; then
-    printf '%s\n' "[pre-push] status=skipped check=cargo-verify reason=${SKIP_REASON}"
-    exit 0
-fi
-
-# Every push triggers a paid GitHub Actions round trip; a compile failure that
-# one local compile check would have caught wastes that money and several
-# minutes of wall clock. `verify-pushed` compiles and lints the transitive
-# reverse-dependent closure of packages changed ahead of origin/main via
-# `cargo clippy --all-targets` (failing closed to `--workspace` on manifests,
-# lockfiles, toolchain/Clippy configs, and native build inputs), reusing the
-# warm clippy-driver artifacts `.githooks/pre-commit` just produced instead of
-# starting a disjoint `cargo check` rebuild. ASTRONOMICAL_SKIP_PRE_PUSH=1
-# escapes deliberately when pushing a branch whose failures are under test.
-if [ "${ASTRONOMICAL_SKIP_PRE_PUSH:-0}" = "1" ]; then
-    printf '%s\n' '[pre-push] status=skipped reason=ASTRONOMICAL_SKIP_PRE_PUSH=1'
-    exit 0
-fi
-
-printf '%s\n' "[pre-push] status=start check=cargo-verify root=${REPOSITORY_ROOT}"
-started_epoch_seconds="$(date +%s)"
-if printf '%s\n' "${PRE_PUSH_STDIN_LINES}" | run_xtask verify-pushed; then
-    elapsed_seconds=$(( $(date +%s) - started_epoch_seconds ))
-    printf '%s\n' "[pre-push] status=success check=cargo-verify elapsed_seconds=${elapsed_seconds}"
-else
-    elapsed_seconds=$(( $(date +%s) - started_epoch_seconds ))
-    printf '%s\n' "[pre-push] status=failed check=cargo-verify elapsed_seconds=${elapsed_seconds}" >&2
-    # Not every failure here is a compile error: a build that rebuilds MLX
-    # from source (any change to the native build identity, such as a cc
-    # bump) fails before compiling when this Mac's `astro_native_build_cache`
-    # was never provisioned, so the hint names that case next to compile
-    # errors instead of sending people to hunt for code errors.
-    printf '%s\n' '[pre-push] hint=fix the errors above locally before spending a GitHub Actions run' >&2
-    printf '%s\n' '[pre-push] hint=a "Missing ... archive" error means the astro_native_build_cache is empty; run cargo xtask bootstrap-native-dependencies' >&2
-    exit 1
-fi
+printf '%s\n' "${PRE_PUSH_STDIN_LINES}" | "${XTASK_CHECKS_BINARY}" --repository-root "${REPOSITORY_ROOT}" hook pre-push

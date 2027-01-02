@@ -89,6 +89,7 @@ jobs:
       # part it covers changed (xtask/src/classify_scope/changed_part_checks.rs).
       neural_engine_tests_required: ${{ steps.classify.outputs.neural_engine_tests_required }}
       xtask_tests_required: ${{ steps.classify.outputs.xtask_tests_required }}
+      xtask_linux_tests_required: ${{ steps.classify.outputs.xtask_linux_tests_required }}
       test_fixture_tests_required: ${{ steps.classify.outputs.test_fixture_tests_required }}
       changed_part_checks_required: ${{ steps.classify.outputs.changed_part_checks_required }}
       expert_cache_replay_required: ${{ steps.classify.outputs.expert_cache_replay_required }}
@@ -103,18 +104,19 @@ jobs:
       - name: Provision the xtask binary
         id: provision-xtask
         uses: ./.github/actions/provision-xtask
-      # When a pull request or new lockfile/xtask commit misses the
-      # `github_actions_cache`, this job already compiles the Linux xtask
+        with:
+          binary: xtask-ci
+      # When a pull request or new lockfile/xtask-ci commit misses the
+      # `github_actions_cache`, this job already compiles the Linux xtask-ci
       # binary. Passing it to downstream Linux jobs via a run-scoped artifact
-      # avoids recompiling the identical binary in config-contracts and
-      # notices-freshness without weakening the default-branch-only
-      # `github_actions_cache` save boundary.
+      # avoids recompiling the identical binary in notices-freshness without
+      # weakening the default-branch-only `github_actions_cache` save boundary.
       - name: Upload Linux xtask binary for downstream jobs
         id: upload-xtask-binary
         if: ${{ steps.provision-xtask.outputs.was_built == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: xtask-binary-linux-x64
+          name: xtask-ci-binary-linux-x64
           path: ${{ steps.provision-xtask.outputs.binary_path }}
           retention-days: 1
           if-no-files-found: error
@@ -128,7 +130,7 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           CURRENT_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
-        run: xtask classify-scope
+        run: xtask-ci classify-scope
       # The same github.sha every lane checks out, so this names what they test.
       - name: Name the tree under test
         id: head-tree
@@ -236,6 +238,8 @@ jobs:
       - name: Provision the xtask binary
         id: provision-xtask
         uses: ./.github/actions/provision-xtask
+        with:
+          binary: xtask-ci
       - name: Compute the native build identity github_actions_cache key
         id: native-build-identity
         shell: bash
@@ -247,7 +251,7 @@ jobs:
           # --explain logs each toolchain probe value and its source to stderr,
           # so an `astro_native_build_cache` identity flap is attributable from the run log
           # instead of by diffing runner images.
-          xtask native-fingerprint --explain --target aarch64-apple-darwin --profile core > "$native_identity_file"
+          xtask-ci native-fingerprint --explain --target aarch64-apple-darwin --profile core > "$native_identity_file"
           native_build_identity="$(tr -d '[:space:]' < "$native_identity_file")"
           case "$native_build_identity" in
             ''|*[!0-9a-f]*) printf '%s\n' 'Error: native build identity is invalid' >&2; exit 1 ;;
@@ -364,7 +368,7 @@ jobs:
       - name: Install verification tools
         id: verification-tools-install
         run: |
-          xtask install-verification-tools --prefix ~/Library/Caches/Astronomical/verification-tools
+          xtask-ci install-verification-tools --prefix ~/Library/Caches/Astronomical/verification-tools
         timeout-minutes: 6
       # install-action ships the SHA-256 of every nextest release inside the
       # pinned action commit and verifies the download against it, so the
@@ -388,7 +392,7 @@ jobs:
       - name: Provision verified native dependencies
         id: native-archive-provisioning
         run: |
-          xtask bootstrap-native-dependencies
+          xtask-ci bootstrap-native-dependencies
       - name: Set maximum parallel build jobs
         run: |
           printf 'CARGO_BUILD_JOBS=%s\n' "$(sysctl -n hw.logicalcpu)" >> "$GITHUB_ENV"
@@ -405,7 +409,7 @@ jobs:
           # count. Every later Cargo step finds the native build store warm
           # and skips CMake, so native and Rust compilation never overlap on
           # the small hosted runners.
-          xtask prewarm-native-build --profile core
+          xtask-ci prewarm-native-build --profile core
           if [ -f "$NATIVE_BUILD_ENTRY_DIRECTORY/share/mlx/mlx.metallib" ]; then
             mkdir -p target/debug/Resources/share/mlx
             cp "$NATIVE_BUILD_ENTRY_DIRECTORY/share/mlx/mlx.metallib" target/debug/Resources/share/mlx/mlx.metallib
@@ -443,7 +447,7 @@ jobs:
           # Compiles only the integration, REST and E2E test targets (plus
           # daemon/worker binaries). Inline `--lib` unit-test harnesses (56% of
           # total uncached compile work) compile in parallel in `unit-build`.
-          xtask selected-cargo --selection "$RUST_TEST_SELECTION" compile-ci-integration --timings --no-run
+          xtask-ci selected-cargo --selection "$RUST_TEST_SELECTION" compile-ci-integration --timings --no-run
         timeout-minutes: 12
       - name: Classify native build result
         id: native-build-result
@@ -466,13 +470,13 @@ jobs:
           RUST_TEST_SELECTION: ${{ needs.detect-changes.outputs.rust_test_selection || 'all' }}
         run: |
           mkdir -p target/nextest-archives
-          xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-integration
-          xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-rest-api
-          xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-e2e
+          xtask-ci selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-integration
+          xtask-ci selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-rest-api
+          xtask-ci selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-e2e
         timeout-minutes: 5
       - name: Publish CI build performance summary
         if: always()
-        run: xtask ci-build-summary
+        run: xtask-ci ci-build-summary
         timeout-minutes: 1
 
       - name: Upload integration test archive
@@ -580,7 +584,7 @@ jobs:
         if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: xtask save-sccache "astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-700m"
+        run: xtask-ci save-sccache "astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-700m"
         timeout-minutes: 2
       - name: Save sccache to the github_actions_cache
         id: sccache-cache-save
@@ -610,7 +614,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          xtask prune-caches
+          xtask-ci prune-caches
         timeout-minutes: 2
       - name: Upload Cargo timing report
         if: always()
@@ -927,7 +931,7 @@ jobs:
         id: provision-xtask
         uses: ./.github/actions/provision-xtask
         with:
-          prebuilt-artifact-name: ${{ needs.detect-changes.outputs.xtask_binary_uploaded == 'true' && 'xtask-binary-linux-x64' || '' }}
+          binary: xtask-checks
       - name: Restore pinned Rust toolchain from the github_actions_cache
         id: rust-toolchain-cache
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
@@ -966,7 +970,7 @@ jobs:
       # until 2026-11-30. Every lane waits for that job, and these are a check,
       # not part of classifying the change, so they run here.
       - name: Run pull request policy contracts
-        run: node --test --test-reporter=spec .github/scripts/pull-request-issue-compliance.test.js .github/scripts/pull-request-issue-compliance-publish.test.js
+        run: node --test --test-reporter=spec .github/scripts/pull-request-issue-compliance.test.js .github/scripts/pull-request-issue-compliance-publish.test.js scripts/site/*.test.mjs
         timeout-minutes: 2
       # The contract tests compile xtask's test targets. They compile through
       # the store of xtask's dependency objects that the default branch saves
@@ -1001,39 +1005,26 @@ jobs:
       - name: Run workflow contracts
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
         run: |
-          # One cargo command: resolves the graph once and compiles all
-          # workflow and scope-classification contract binaries in parallel
-          # instead of 16 serial cargo invocations.
+          # Consolidated into one workflow_contracts binary (eliminating 16
+          # separate rustc/link invocations per PR) plus the scope-classifier
+          # journey tests.
           cargo test --locked -p xtask \
-            --test workflow_structural_contract \
-            --test workflow_code_shape_ratchet_contract \
-            --test workflow_verdict_contract \
-            --test workflow_lane_split_contract \
-            --test workflow_github_actions_cache_owner_contract \
-            --test workflow_verification_tools_github_actions_cache_contract \
-            --test workflow_xcode_pin_contract \
-            --test workflow_macos_packaging_contract \
-            --test workflow_opencode_plugin_publish_contract \
-            --test workflow_discord_release_contract \
-            --test workflow_verified_work_contract \
-            --test workflow_xtask_binary_contract \
-            --test workflow_unit_slices_contract \
-            --test workflow_xtask_binary_key_contract \
-            --test workflow_run_timeline_contract \
-            --test workflow_shell_script_contract \
+            --test workflow_contracts \
             --test integration_classify_scope_journeys
         timeout-minutes: 5
-      # xtask's tests of the release speed ledgers and the reference set,
-      # which read the files shipped under registry/release_speed. Here, on
-      # the lane every run has, which compiles the contract tests for any such
-      # change (a ledger is a contract input), so a pull request that only
-      # records a release's speed needs no macOS runner: one such pull request
-      # compiled and ran the whole workspace, about 11 minutes, for a file
-      # only these tests read.
+      # OS-agnostic unit tests for the modular tooling crates run here on cheap
+      # Ubuntu runners instead of consuming macOS xcode-27 slots.
+      - name: Run Linux tooling unit tests
+        if: ${{ needs.detect-changes.outputs.xtask_linux_tests_required == 'true' }}
+        run: |
+          cargo test --locked -p xtask-support -p xtask-ci -p xtask-checks -p xtask-bench --lib
+        timeout-minutes: 5
+      # `xtask-bench` unit tests of the release speed ledgers and the reference
+      # set, which read the files shipped under registry/release_speed.
       - name: Run release speed ledger contracts
         if: ${{ needs.detect-changes.outputs.release_speed_check_required == 'true' }}
         run: |
-          cargo test --locked -p xtask --bin xtask -- release_speed measure_speed
+          cargo test --locked -p xtask-bench --lib -- release_speed measure_speed
         timeout-minutes: 4
       # Deterministic Tier-A performance regression gate (issue #3430):
       # replays recorded decode traces against `astro_expert_cache_model`
@@ -1062,9 +1053,9 @@ jobs:
       - name: Run code-shape ratchets
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
         run: |
-          xtask crap-baseline --against HEAD^1
-          xtask check-duplication --against HEAD^1 --top 10
-          xtask check-mod-wiring
+          xtask-checks crap-baseline --against HEAD^1
+          xtask-checks check-duplication --against HEAD^1 --top 10
+          xtask-checks check-mod-wiring
         timeout-minutes: 3
       # The pyramid count over this repository is local-only (cargo xtask
       # tier-pyramid); its behavior on a fixture tree is an xtask unit test.
@@ -1081,12 +1072,12 @@ jobs:
             --test cargo_alias_nested_config_contract \
             --test integration_source_size_journeys
           # Reads the crate graph through `cargo metadata`.
-          xtask check-architecture
+          xtask-checks check-architecture
           # Metal kernel naming and no kernel declared from Rust text; the
           # offline compile needs Apple's compiler and runs on the macOS
           # Neural Engine lane. Gated here because static, site, skill and
           # version-only changes cannot introduce Rust or Metal sources.
-          xtask check-metal-kernels --skip-compile
+          xtask-checks check-metal-kernels --skip-compile
         timeout-minutes: 5
       - name: Report compiler cache use
         if: ${{ always() && needs.detect-changes.outputs.rust_contracts_required == 'true' }}
@@ -1118,25 +1109,11 @@ jobs:
         run: |
           # Every cargo command cited in Markdown must exist; `cargo
           # test-...` names a family of aliases.
-          xtask check-cargo-citations
-          xtask check-test-channel-isolation
-          # Every website page carries the one shared header and footer;
-          # a page edited by hand fails here until `cargo xtask site-layout`
-          # has rewritten it.
-          xtask site-layout --check
-          # The chat window and Observatory share one palette source; a
-          # shared token edited in a stylesheet fails here until
-          # `cargo xtask shared-palette` has rewritten it.
-          xtask shared-palette --check
-          # The skill published under site/skill must match skill/astronomical;
-          # a skill edit fails here until `cargo xtask skill-site` has run. It
-          # also checks the skill against the CLI's help and the engine's
-          # compiled-in file list, reading files only, so a change to skill/
-          # alone (classification skill_only) needs none of the macOS lanes.
-          xtask skill-site --check
-          # Every relative link and asset reference in the website must name
-          # a published file.
-          xtask check-site-links
+          xtask-checks check-cargo-citations
+          xtask-checks check-test-channel-isolation
+          # Website shared layout, shared palette tokens, published skill bundle,
+          # and relative site link verification run directly on preinstalled Node.js.
+          node scripts/site/cli.mjs check-all
         timeout-minutes: 3
 
   # The release catalog and its parser, on Linux. The engine compiles the
@@ -1227,7 +1204,8 @@ jobs:
         id: provision-xtask
         uses: ./.github/actions/provision-xtask
         with:
-          prebuilt-artifact-name: ${{ needs.detect-changes.outputs.xtask_binary_uploaded == 'true' && 'xtask-binary-linux-x64' || '' }}
+          binary: xtask-ci
+          prebuilt-artifact-name: ${{ needs.detect-changes.outputs.xtask_binary_uploaded == 'true' && 'xtask-ci-binary-linux-x64' || '' }}
       # Same owner and key scheme as the macOS build job. This lane saves on
       # the default branch only when a notices input changes, so its entry
       # can age out and a pull request then downloads cold once.
@@ -1241,7 +1219,7 @@ jobs:
           key: astronomical-v2-verification-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/tool-pins/Cargo.toml') }}
       - name: Install verification tools
         id: verification-tools-install
-        run: xtask install-verification-tools --prefix ~/.cache/astronomical/verification-tools
+        run: xtask-ci install-verification-tools --prefix ~/.cache/astronomical/verification-tools
         timeout-minutes: 6
       - name: Save verification tools to the github_actions_cache
         id: verification-tools-cache-save
@@ -1253,7 +1231,7 @@ jobs:
           path: ~/.cache/astronomical/verification-tools
           key: astronomical-v2-verification-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/tool-pins/Cargo.toml') }}
       - name: Check committed Rust dependency notices freshness
-        run: xtask notices --check
+        run: xtask-ci notices --check
         timeout-minutes: 4
 
   # Per-tier test lanes (issue #1553 phase 2b): the macOS build job above
@@ -1336,14 +1314,17 @@ jobs:
             astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Provision the xtask binary
         id: provision-xtask
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
         uses: ./.github/actions/provision-xtask
+        with:
+          binary: xtask-ci
       - name: Compute the native build identity github_actions_cache key
         if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
         shell: bash
         run: |
           set -euo pipefail
           native_identity_file="$RUNNER_TEMP/astronomical-native-identity"
-          xtask native-fingerprint --explain --target aarch64-apple-darwin --profile core > "$native_identity_file"
+          xtask-ci native-fingerprint --explain --target aarch64-apple-darwin --profile core > "$native_identity_file"
           native_build_identity="$(tr -d '[:space:]' < "$native_identity_file")"
           native_build_store_directory="$HOME/Library/Caches/Astronomical/native-builds"
           native_store_schema_version="$(tr -d '[:space:]' < crates/foundation/native-build/src/native-build-store-schema-version)"
@@ -1406,13 +1387,14 @@ jobs:
           tool: sccache@0.22.0
           fallback: none
       - name: Provision pinned cargo-nextest
+        if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-nextest@0.9.154
           fallback: none
       - name: Provision verified native dependencies
         if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
-        run: xtask bootstrap-native-dependencies
+        run: xtask-ci bootstrap-native-dependencies
       - name: Set maximum parallel build jobs
         if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
         run: |
@@ -1423,7 +1405,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xtask prewarm-native-build --profile core
+          xtask-ci prewarm-native-build --profile core
           if [ -f "$NATIVE_BUILD_ENTRY_DIRECTORY/share/mlx/mlx.metallib" ]; then
             mkdir -p target/debug/Resources/share/mlx
             cp "$NATIVE_BUILD_ENTRY_DIRECTORY/share/mlx/mlx.metallib" target/debug/Resources/share/mlx/mlx.metallib
@@ -1436,7 +1418,7 @@ jobs:
           RUST_TEST_SELECTION: ${{ needs.detect-changes.outputs.rust_test_selection || 'all' }}
         run: |
           set -euo pipefail
-          xtask selected-cargo --selection "$RUST_TEST_SELECTION" --package-slice "${{ matrix.build_slice }}/2" compile-ci-unit-lib --timings --no-run
+          xtask-ci selected-cargo --selection "$RUST_TEST_SELECTION" --package-slice "${{ matrix.build_slice }}/2" compile-ci-unit-lib --timings --no-run
         timeout-minutes: 10
       - name: Archive test binaries
         if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
@@ -1444,11 +1426,11 @@ jobs:
           RUST_TEST_SELECTION: ${{ needs.detect-changes.outputs.rust_test_selection || 'all' }}
         run: |
           mkdir -p target/nextest-archives
-          xtask selected-cargo --selection "$RUST_TEST_SELECTION" --package-slice "${{ matrix.build_slice }}/2" nextest-archive-unit-lib
+          xtask-ci selected-cargo --selection "$RUST_TEST_SELECTION" --package-slice "${{ matrix.build_slice }}/2" nextest-archive-unit-lib
         timeout-minutes: 4
       - name: Publish CI build performance summary
         if: ${{ always() && (matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false') }}
-        run: xtask ci-build-summary
+        run: xtask-ci ci-build-summary
         timeout-minutes: 1
       - name: Upload unit test archive
         if: ${{ matrix.build_slice == 1 || needs.detect-changes.outputs.unit_slice_2_required != 'false' }}
@@ -1536,7 +1518,7 @@ jobs:
           # which nextest extracts from the archive before the first test
           # starts; its digest was pinned into these binaries at compile time.
           export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/nextest-extract/target/debug/Resources/share/mlx/mlx.metallib"
-          GPU_MLX_FILTER='(kind(lib) & (package(=astro-expert-cache) | package(=clef) | package(=decision-models) | package(=engine-core) | package(=flux2-klein) | package(=graph-host-step) | package(=image-generation) | package(=inkling2) | package(=kokoro) | package(=laya) | package(=mlx-performance-profiler) | package(=phonon) | package(=prism-ternary) | package(=qwen-decision-backbone) | package(=qwen-format) | package(=qwen-image-21) | package(=qwen4-hybrid) | package(=qwen4-ngram-compiler) | package(=text-generation) | package(=whisper))) | (kind(lib) & package(=model-primitives) & not test(/quantized_kv_attention_validation_tests/)) | (kind(lib) & package(=speech) & test(/mlx_layers/)) | (kind(test) & binary(=unit_tests) & (package(=engine-core) | package(=qwen4-hybrid)))'
+          GPU_MLX_FILTER='(kind(lib) & (package(=astro-expert-cache) | package(=clef) | package(=decision-models) | package(=engine-core) | package(=flux2-klein) | package(=graph-host-step) | package(=image-generation) | package(=inkling2) | package(=kokoro) | package(=laya) | package(=mlx-performance-profiler) | package(=phonon) | package(=prism-ternary) | package(=qwen-decision-backbone) | package(=qwen-format) | package(=qwen-image-21) | package(=qwen4-hybrid) | package(=qwen4-ngram-compiler) | package(=text-generation) | package(=whisper))) | (kind(lib) & package(=model-primitives)) | (kind(lib) & package(=speech) & test(/mlx_layers/)) | (kind(test) & binary(=unit_tests) & (package(=engine-core) | package(=qwen4-hybrid)))'
           CPU_FILTER="(kind(lib) | test(unit_tests)) & not ($GPU_MLX_FILTER)"
           GPU_FILTER="(kind(lib) | test(unit_tests)) & ($GPU_MLX_FILTER)"
 
@@ -1841,9 +1823,11 @@ jobs:
       - name: Run the xtask unit and journey tests
         if: ${{ needs.detect-changes.outputs.xtask_tests_required == 'true' }}
         run: |
-          # One cargo command: it checks the build once and compiles the five
-          # journey binaries in parallel, where six commands compiled them one
-          # after another (about 3 of this step's 25 seconds).
+          # macOS-specific app/release unit tests (`xtask-app`) plus the thin
+          # `xtask` facade and journey targets. OS-agnostic `xtask-support`,
+          # `xtask-ci`, `xtask-checks`, and `xtask-bench` unit tests run on the
+          # Linux `config-contracts` lane instead.
+          cargo test --locked -p xtask-app --lib
           cargo test --locked -p xtask --bin xtask --test integration_gh_shim_journeys --test integration_install_tools_journeys --test integration_bootstrap_journeys --test integration_disposable_target_journeys --test disposable_target_retirement_contract
         timeout-minutes: 5
       # The fixture features pull in image and base64 for this one library, so its
