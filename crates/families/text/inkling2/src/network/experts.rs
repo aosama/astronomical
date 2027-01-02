@@ -14,6 +14,7 @@ mod expert_store;
 mod in_memory_experts;
 mod packed_experts;
 mod router;
+mod softcapped_swiglu_kernel;
 mod ssd_streamed_experts;
 
 pub(crate) use expert_mixture::{LayerExperts, routed_expert_mixture};

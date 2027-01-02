@@ -16,6 +16,10 @@ use text_generation::generation_loop::model_loading_steps::AstroSsdPromptCacheCo
 use text_generation::model::TextServingModel;
 use text_generation::model::model_chunking_configuration::TextModelChunkingConfiguration;
 use text_generation::model::text_model::TextModel;
+use text_generation::speculative::draft_model_status_report::{
+    draft_load_skip_reason, draft_runtime_and_status,
+};
+use text_generation::speculative::engine_draft_runtime::SpeculativeDraftRuntime;
 
 use super::memory_budget::ResidentMemoryBudget;
 use crate::network::{ExpertPlacement, LanguageModel, PackTensors};
@@ -79,13 +83,24 @@ impl TextModelLoadingHooks for Inkling2InferenceExecution {
     fn prepare_loaded_model(
         &mut self,
         model: &mut Inkling2LoadedModel,
-        _model_loading_performance_attribution: &mut PerformanceAttribution,
+        model_loading_performance_attribution: &mut PerformanceAttribution,
         _progress_reporter: &engine_core::inference_engine::LoadProgressReporter,
     ) -> Result<(), InferenceEngineError> {
+        let active_memory_limit_bytes = TextServingModel::runtime(model)
+            .memory_limits()
+            .active_memory_limit_bytes();
+        let draft_load_result = SpeculativeDraftRuntime::load_for_model(
+            model,
+            active_memory_limit_bytes,
+            &self.core.model_directory,
+            model_loading_performance_attribution,
+        );
+        let skip_reason = draft_load_skip_reason(&draft_load_result);
+        let (draft_runtime, draft_status) = draft_runtime_and_status(draft_load_result);
+        model.install_draft_runtime(draft_runtime, draft_status, skip_reason);
         // Reading the weights leaves freed staging buffers in the
         // `mlx_buffer_cache`; the first request should start without them.
-        model
-            .runtime()
+        TextServingModel::runtime(model)
             .synchronize_gpu_stream_and_clear_mlx_buffer_cache()
             .map_err(fatal_runtime_error)
     }
@@ -93,14 +108,20 @@ impl TextModelLoadingHooks for Inkling2InferenceExecution {
     fn adopt_loaded_model(&mut self, _model: &Inkling2LoadedModel) {}
 
     fn engine_load_result(&self, minimum_mlx_memory_ceiling_bytes: u64) -> EngineLoadResult {
-        let expert_memory_mode = self
-            .core
-            .model
-            .as_ref()
-            .map(Inkling2LoadedModel::expert_memory_mode);
+        let (expert_memory_mode, draft_model_status, neural_engine_vision_status) =
+            match self.core.model.as_ref() {
+                Some(loaded) => (
+                    Some(loaded.expert_memory_mode()),
+                    loaded.draft_model_status().clone(),
+                    loaded.neural_engine_vision_status(),
+                ),
+                None => (None, ipc_protocol::DraftModelStatus::None, None),
+            };
         EngineLoadResult::new()
             .with_expert_memory_mode(expert_memory_mode)
             .with_minimum_mlx_memory_ceiling_bytes(minimum_mlx_memory_ceiling_bytes)
+            .with_draft_model_status(draft_model_status)
+            .with_neural_engine_vision_status(neural_engine_vision_status)
     }
 }
 

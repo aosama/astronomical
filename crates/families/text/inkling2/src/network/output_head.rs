@@ -33,10 +33,7 @@ impl OutputHead {
                 description.hidden_size,
             )?,
             final_norm: model_tensors.required("norm.weight")?,
-            vocabulary_projection: AffineProjection::load(
-                head_tensors,
-                description.affine_packing,
-            )?,
+            vocabulary_projection: AffineProjection::load(head_tensors, description)?,
         })
     }
 
@@ -62,9 +59,12 @@ impl OutputHead {
         narrowed(runtime, &normed, stream.partial_block.dtype())
     }
 
-    /// Scores of the vocabulary the model was trained to emit,
-    /// `[1, tokens, scored_vocabulary]`, wide.
-    pub(crate) fn scored_logits(
+    /// Raw un-softcapped scores of the trained vocabulary,
+    /// `[1, tokens, scored_vocabulary]`, wide. Used directly by DFlash2's
+    /// candidate selector (which applies softcap before or after edge
+    /// correction according to `selector_softcap_mode`) and wrapped by
+    /// [`Self::scored_logits`] for target verification/sampling.
+    pub(crate) fn raw_scored_logits(
         &self,
         runtime: &MlxRuntime,
         final_rows: &MlxArray,
@@ -74,20 +74,31 @@ impl OutputHead {
             runtime,
             &self.vocabulary_projection.project(runtime, final_rows)?,
         )?;
-        let capped_logits = softcap(runtime, &padded_logits, description.final_logit_softcap)?;
         // The embedding table may be padded past the trained vocabulary;
         // the padding rows are never scored.
-        let mut scored_stops = capped_logits.shape();
+        let mut scored_stops = padded_logits.shape();
         let last_axis = scored_stops.len() - 1;
         scored_stops[last_axis] = description
             .scored_vocabulary_size
             .min(scored_stops[last_axis]);
         Ok(runtime.slice(
-            &capped_logits,
+            &padded_logits,
             &vec![0; scored_stops.len()],
             &scored_stops,
             &vec![1; scored_stops.len()],
         )?)
+    }
+
+    /// Softcapped scores of the vocabulary the model was trained to emit,
+    /// `[1, tokens, scored_vocabulary]`, wide.
+    pub(crate) fn scored_logits(
+        &self,
+        runtime: &MlxRuntime,
+        final_rows: &MlxArray,
+        description: &PackDescription,
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        let raw_logits = self.raw_scored_logits(runtime, final_rows, description)?;
+        softcap(runtime, &raw_logits, description.final_logit_softcap)
     }
 }
 

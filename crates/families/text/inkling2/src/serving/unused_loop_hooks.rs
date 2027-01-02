@@ -42,15 +42,23 @@ impl TextFinalizationHooks for Inkling2InferenceExecution {
 }
 
 impl TextRequestEndHooks for Inkling2InferenceExecution {
-    type ReplyRecord = ();
+    type ReplyRecord = ipc_protocol::RequestDraftingStatistics;
 
-    fn take_reply_record(&mut self, _active_request: &mut Inkling2EngineRequest) {}
+    fn take_reply_record(
+        &mut self,
+        active_request: &mut Inkling2EngineRequest,
+    ) -> Self::ReplyRecord {
+        text_generation::speculative::speculative_decode_driver::collect_reply_drafting_statistics(
+            &self.core,
+            active_request,
+        )
+    }
 
     fn attach_reply_record(
         generation_finalization: GenerationFinalization,
-        _reply_record: (),
+        reply_record: Self::ReplyRecord,
     ) -> GenerationFinalization {
-        generation_finalization
+        generation_finalization.with_drafting_statistics(reply_record)
     }
 }
 

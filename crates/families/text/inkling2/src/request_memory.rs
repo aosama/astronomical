@@ -33,11 +33,27 @@ use text_generation::RequestDecoderStateStack;
 use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
 
 pub(crate) use persistence::persistence_layout;
-pub(crate) use slot_memory::{AttentionView, ConvolutionWindow, SlotMemory, SlotShape};
+pub(crate) use slot_memory::{
+    AttentionView, ConvolutionWindow, SlotMemory, SlotShape, SlotVerifyCommit,
+};
 
 use crate::network::forward_error;
 use crate::pack::PackDescription;
 use crate::plan::ForwardPlan;
+
+/// Per-slot rewind handles captured during one linear-chain speculative verify
+/// pass over `verified_token_count` rows.
+pub struct Inkling2VerifyCommit {
+    slots: Vec<SlotVerifyCommit>,
+}
+
+impl Inkling2VerifyCommit {
+    pub(crate) fn append_evaluation_arrays<'state>(&'state self, arrays: &mut Vec<&'state MlxArray>) {
+        for slot in &self.slots {
+            slot.append_arrays(arrays);
+        }
+    }
+}
 
 /// One request's memory: a [`SlotMemory`] per slot of the forward plan.
 pub struct Inkling2RequestMemory {
@@ -83,6 +99,56 @@ impl Inkling2RequestMemory {
         self.slots
             .get_mut(memory_slot)
             .ok_or_else(|| forward_error("the request's memory has no such slot"))
+    }
+
+    pub(crate) fn begin_linear_verify(&mut self) {
+        for slot in &mut self.slots {
+            slot.begin_linear_verify();
+        }
+    }
+
+    pub(crate) fn take_linear_verify_commit(
+        &mut self,
+    ) -> Result<Inkling2VerifyCommit, MlxRuntimeError> {
+        let mut commits = Vec::with_capacity(self.slots.len());
+        for slot in &mut self.slots {
+            commits.push(slot.take_linear_verify_commit()?);
+        }
+        Ok(Inkling2VerifyCommit { slots: commits })
+    }
+
+    pub(crate) fn cancel_linear_verify(&mut self) {
+        for slot in &mut self.slots {
+            slot.cancel_linear_verify();
+        }
+    }
+
+    /// Commits the kept linear prefix (`1..=verified_rows`) and evaluates any
+    /// rewound tensors in a single batch so no discarded verify buffers remain
+    /// live in the graph.
+    pub(crate) fn commit_linear_verify(
+        &mut self,
+        runtime: &runtime_integration::MlxRuntime,
+        commit: Inkling2VerifyCommit,
+        kept_token_count: i32,
+    ) -> Result<(), MlxRuntimeError> {
+        if commit.slots.len() != self.slots.len() {
+            return Err(forward_error(
+                "linear verify commit slot count does not match request memory",
+            ));
+        }
+        let mut any_rewound = false;
+        for (slot, slot_commit) in self.slots.iter_mut().zip(commit.slots) {
+            any_rewound |= slot.commit_linear_verify(runtime, slot_commit, kept_token_count)?;
+        }
+        if any_rewound {
+            let mut arrays = Vec::new();
+            for slot in &self.slots {
+                slot.append_arrays(&mut arrays);
+            }
+            runtime.evaluate_arrays(&arrays)?;
+        }
+        Ok(())
     }
 }
 

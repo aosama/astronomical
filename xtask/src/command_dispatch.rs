@@ -15,13 +15,14 @@ const DOMAIN_GROUPS: [&CommandGroup; 4] = [
     &xtask_bench::COMMAND_GROUP,
 ];
 
-const OFFLINE_MODEL_TOOLS_COMMANDS: [&str; 10] = [
+const OFFLINE_MODEL_TOOLS_COMMANDS: [&str; 11] = [
     "catalog-numbers",
     "convert-kev",
     "convert-laya",
     "coreai-ane",
     "draft-vocabulary",
     "package-bonsai-ane",
+    "package-inkling-ane-vision",
     "package-qwen-ane-drafter",
     "package-qwen-ane-prefill",
     "package-qwen-ane-vision",
@@ -91,6 +92,7 @@ const FORWARDED_HELP_SECTIONS: &[HelpSection] = &[
                 "package-qwen-ane-prefill",
                 "Package Qwen ANE prefill sidecar",
             ),
+            ("package-inkling-ane-vision", "Package Inkling-2 ANE vision encoder"),
             ("package-qwen-ane-vision", "Package Qwen ANE vision encoder"),
             (
                 "replay-expert-misses",

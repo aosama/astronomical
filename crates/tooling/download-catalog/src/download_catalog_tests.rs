@@ -195,6 +195,50 @@ fn should_ship_qwen3_8_27b_dflash2_and_ternary_models_with_expected_footprints()
 }
 
 #[test]
+fn should_ship_inkling2_mini_optiq_4bit_mlx_ane_vision_dflash2_with_sidecars_and_streaming_floor() {
+    let download_catalog =
+        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
+    let inkling_entry = shipped_entry(
+        &download_catalog,
+        "ahmedihamdy/Inkling-2-Mini-OptiQ-4bit-MLX-ANE-vision-DFLASH2",
+    );
+    assert_eq!(inkling_entry.family().as_str(), "inkling2_loop");
+    assert_eq!(
+        inkling_entry.revision(),
+        "22f79fbd19e648580e5f00f8c3bde4b23daf6cb0"
+    );
+    assert_eq!(inkling_entry.role(), DownloadCatalogRole::Chat);
+    assert!(!inkling_entry.experimental());
+    assert!(inkling_entry.capabilities().supports_reasoning);
+    assert!(inkling_entry.capabilities().supports_vision);
+    assert!(inkling_entry.capabilities().supports_tool_calls);
+    assert_eq!(inkling_entry.capabilities().context_window, Some(1_048_576));
+    assert_eq!(inkling_entry.upstream_license(), Some("Apache-2.0"));
+    assert_eq!(inkling_entry.approximate_size_bytes(), 18_788_845_654);
+    assert_eq!(inkling_entry.approximate_memory_bytes(), 19_824_520_104);
+    assert_eq!(inkling_entry.minimum_memory_bytes(), Some(5_205_121_960));
+    assert!(
+        inkling_entry
+            .minimum_memory_bytes()
+            .is_some_and(|floor| floor < inkling_entry.approximate_memory_bytes())
+    );
+    let selection = inkling_entry.download_path_selection();
+    for expected_path in [
+        "model-00001-of-00004.safetensors",
+        "model-00004-of-00004.safetensors",
+        "optiq/metadata.json",
+        "drafter/config.json",
+        "drafter/model.safetensors",
+        "astronomical-ane-vision.json",
+        "vision_pos_embed.bin",
+        "vision_tower.mlpackage/Manifest.json",
+        "vision_tower.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+    ] {
+        assert!(selection.includes(expected_path), "{expected_path}");
+    }
+}
+
+#[test]
 fn should_ship_ornith_dflash2_packages_and_streaming_atlas_with_matching_contracts() {
     const DRAFTER_WEIGHTS_BYTES: u64 = 1_052_513_488;
     let download_catalog =

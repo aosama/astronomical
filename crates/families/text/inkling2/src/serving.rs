@@ -16,6 +16,8 @@
 //!   the four things the loop asks an engine to do, in the order it asks.
 //! - `unused_loop_hooks`: the hooks this family has nothing to do in yet.
 
+#[cfg(target_os = "macos")]
+mod ane_picture_tower;
 mod engine;
 mod loaded_model;
 mod memory_budget;
@@ -25,6 +27,7 @@ mod picture_tower;
 mod prompt_reading;
 mod reply_writing;
 mod request_start;
+mod speculative_drafting;
 mod startup;
 mod unused_loop_hooks;
 

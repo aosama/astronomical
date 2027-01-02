@@ -68,6 +68,7 @@ pub fn build_hybrid_target_pairing(config: HybridLayerConfig) -> DrafterPairing 
         target_vocabulary_size: config.vocabulary_size as i32,
         target_residual_lane_count: 1,
         supports_multi_lane_single_stream_taps: false,
+        supports_final_norm_tap: false,
     }
 }
 

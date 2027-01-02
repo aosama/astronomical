@@ -16,9 +16,10 @@ use serde_json::Value;
 use thiserror::Error;
 
 use super::drafter_configuration_fields::{
-    SPECULATORS_DFLASH_ALGORITHM, SPECULATORS_DFLASH2_ALGORITHM, integer, integer_list,
-    is_dflash_configuration_document, layer_attention, number, optional_integer, read_generation,
-    refuse_unimplemented_fields, rope_theta, speculators_algorithm,
+    SPECULATORS_DFLASH_ALGORITHM, SPECULATORS_DFLASH2_ALGORITHM, final_logit_softcapping, integer,
+    integer_list, is_dflash_configuration_document, layer_attention, number, optional_integer,
+    read_generation, refuse_unimplemented_fields, rope_theta, selector_softcap_mode,
+    speculators_algorithm,
 };
 
 /// Candidates a drafter without a selector keeps at each slot for the draft
@@ -66,6 +67,18 @@ pub struct CandidateSelectorShape {
     pub rank: i32,
     /// Candidates kept per proposal position before the selector walks a path.
     pub candidate_count: i32,
+}
+
+/// Where `final_logit_softcapping` (`cap * tanh(x / cap)`) is applied in the
+/// candidate selector relative to the bilinear edge correction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectorSoftcapMode {
+    /// Softcap unary head logits before adding selector edge scores (SGLang default).
+    #[default]
+    BeforeCorrection,
+    /// Keep unary head logits raw, add selector edge scores, then softcap the sum
+    /// (used by `incoai/Inkling-2-Mini-DFlash2`).
+    AfterCorrection,
 }
 
 /// Which boundary `target_tap_layer_ids` index on a multi-lane (Qwen4 / Flash-Next)
@@ -122,6 +135,11 @@ pub struct DFlashDrafterConfiguration {
     pub convolution: Option<GroupedConvolutionShape>,
     /// Present for DFlash2 only.
     pub candidate_selector: Option<CandidateSelectorShape>,
+    /// Positive logit softcap (`cap * tanh(x / cap)`), or `None` when disabled.
+    pub final_logit_softcapping: Option<f32>,
+    /// Whether `final_logit_softcapping` applies before or after the selector's
+    /// edge correction.
+    pub selector_softcap_mode: SelectorSoftcapMode,
 }
 
 /// Why a drafter configuration was refused.
@@ -184,6 +202,35 @@ impl DFlashDrafterConfiguration {
             target_layer_count: model_shape.target_layer_count,
             convolution: second_generation_parts.convolution,
             candidate_selector: second_generation_parts.candidate_selector,
+            final_logit_softcapping: drafting_shape.final_logit_softcapping,
+            selector_softcap_mode: drafting_shape.selector_softcap_mode,
+        }
+    }
+
+    /// Logit softcap applied to unary head logits before edge scoring (or for a
+    /// head-only DFlash drafter without a selector).
+    #[must_use]
+    pub fn pre_edge_logit_softcap(&self) -> Option<f32> {
+        let cap = self.final_logit_softcapping?;
+        if self.candidate_selector.is_none()
+            || self.selector_softcap_mode == SelectorSoftcapMode::BeforeCorrection
+        {
+            Some(cap)
+        } else {
+            None
+        }
+    }
+
+    /// Logit softcap applied after adding selector edge scores (`AfterCorrection`).
+    #[must_use]
+    pub fn post_edge_logit_softcap(&self) -> Option<f64> {
+        let cap = self.final_logit_softcapping?;
+        if self.candidate_selector.is_some()
+            && self.selector_softcap_mode == SelectorSoftcapMode::AfterCorrection
+        {
+            Some(f64::from(cap))
+        } else {
+            None
         }
     }
 
@@ -334,16 +381,15 @@ impl DFlashDrafterConfiguration {
             return Some("target_layer_ids must be below i32::MAX");
         }
         if let Some(layer_count) = self.target_layer_count {
-            let out_of_range = match self.multi_lane_tap_indexing {
-                MultiLaneTapIndexing::PostLayer => self
-                    .target_tap_layer_ids
-                    .iter()
-                    .any(|layer_id| !(0..layer_count).contains(layer_id)),
-                MultiLaneTapIndexing::PreLayer => self
-                    .target_tap_layer_ids
-                    .iter()
-                    .any(|layer_id| !(0..=layer_count).contains(layer_id)),
-            };
+            // Allow `0..=layer_count` so checkpoints that capture the target's
+            // post-final-norm hidden state at `layer_count` (e.g. Inkling-2's
+            // `[5, 23, 41, 48]` with `num_target_layers = 48`) parse cleanly;
+            // `DrafterPairing::target_layers_match` gates whether the target
+            // actually supports that final-norm tap.
+            let out_of_range = self
+                .target_tap_layer_ids
+                .iter()
+                .any(|layer_id| !(0..=layer_count).contains(layer_id));
             if out_of_range {
                 return Some("target_layer_ids must be within num_target_layers");
             }
@@ -385,6 +431,13 @@ impl<'doc> ConfigLayout<'doc> {
         match self {
             Self::ZLab { .. } => "target_layer_ids",
             Self::Speculators { .. } => "aux_hidden_state_layer_ids",
+        }
+    }
+
+    fn multi_lane_tap_indexing(&self) -> MultiLaneTapIndexing {
+        match self {
+            Self::ZLab { .. } => MultiLaneTapIndexing::PostLayer,
+            Self::Speculators { .. } => MultiLaneTapIndexing::PreLayer,
         }
     }
 }
@@ -569,6 +622,8 @@ struct DraftingShape {
     target_tap_layer_ids: Vec<i32>,
     multi_lane_tap_indexing: MultiLaneTapIndexing,
     second_generation_parts: SecondGenerationParts,
+    final_logit_softcapping: Option<f32>,
+    selector_softcap_mode: SelectorSoftcapMode,
 }
 
 fn read_drafting_shape(
@@ -577,17 +632,39 @@ fn read_drafting_shape(
     hidden_size: i32,
 ) -> Result<DraftingShape, DFlashDrafterConfigurationError> {
     let drafting = layout.drafting_container();
-    let multi_lane_tap_indexing = match layout {
-        ConfigLayout::ZLab { .. } => MultiLaneTapIndexing::PostLayer,
-        ConfigLayout::Speculators { .. } => MultiLaneTapIndexing::PreLayer,
-    };
+    let (block_size, mask_token_id, target_tap_layer_ids) = read_drafting_targets(layout)?;
+    let second_generation_parts = read_second_generation_parts(generation, drafting, hidden_size)?;
+    let (final_logit_softcapping, selector_softcap_mode) = read_logit_softcap_settings(layout)?;
     Ok(DraftingShape {
-        block_size: integer(drafting, "block_size")?,
-        mask_token_id: integer(drafting, "mask_token_id")? as u32,
-        target_tap_layer_ids: integer_list(drafting, layout.tap_layer_field())?,
-        multi_lane_tap_indexing,
-        second_generation_parts: read_second_generation_parts(generation, drafting, hidden_size)?,
+        block_size,
+        mask_token_id,
+        target_tap_layer_ids,
+        multi_lane_tap_indexing: layout.multi_lane_tap_indexing(),
+        second_generation_parts,
+        final_logit_softcapping,
+        selector_softcap_mode,
     })
+}
+
+fn read_drafting_targets(
+    layout: &ConfigLayout<'_>,
+) -> Result<(i32, u32, Vec<i32>), DFlashDrafterConfigurationError> {
+    let drafting = layout.drafting_container();
+    Ok((
+        integer(drafting, "block_size")?,
+        integer(drafting, "mask_token_id")? as u32,
+        integer_list(drafting, layout.tap_layer_field())?,
+    ))
+}
+
+fn read_logit_softcap_settings(
+    layout: &ConfigLayout<'_>,
+) -> Result<(Option<f32>, SelectorSoftcapMode), DFlashDrafterConfigurationError> {
+    let drafting = layout.drafting_container();
+    Ok((
+        final_logit_softcapping(layout.model_container(), drafting)?,
+        selector_softcap_mode(drafting)?,
+    ))
 }
 
 /// DFlash2's convolutions and selector; both absent for DFlash, whose

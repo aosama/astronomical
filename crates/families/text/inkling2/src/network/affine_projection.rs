@@ -5,7 +5,7 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::tensors::TensorScope;
 use super::weight_arrays::WeightArrays;
-use crate::pack::AffinePacking;
+use crate::pack::{AffinePacking, PackDescription};
 
 pub(crate) struct AffineProjection {
     quantized_weights: MlxArray,
@@ -17,8 +17,9 @@ pub(crate) struct AffineProjection {
 impl AffineProjection {
     pub(crate) fn load(
         tensors: &TensorScope<'_, '_>,
-        packing: AffinePacking,
+        description: &PackDescription,
     ) -> Result<Self, MlxRuntimeError> {
+        let packing = description.affine_packing_for(tensors.prefix());
         Ok(Self {
             quantized_weights: tensors.required("weight")?,
             scales: tensors.required("scales")?,

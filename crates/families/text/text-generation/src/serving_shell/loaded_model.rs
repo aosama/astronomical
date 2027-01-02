@@ -29,7 +29,6 @@ use crate::layers::hybrid_model::{
 use crate::model::TextServingModel;
 use crate::model::memory_breakdown::TextModelMemoryOwnership;
 use crate::model::text_model::TextModel;
-use crate::speculative::draft_policy_runtime::{max_verify_rows_for_target, target_cost_profile};
 use crate::speculative::engine_draft_runtime::SpeculativeDraftRuntime;
 
 /// Loaded model owner stored inside [`crate::generation_loop::execution_core::TextExecutionCore`].
@@ -70,23 +69,6 @@ impl<B: HybridServingBackend> HybridLoadedModel<B> {
     pub fn is_streamed_moe(&self) -> bool {
         B::expert_count(&self.model) > 0
             && B::expert_memory_mode(&self.model) != ExpertMemoryMode::Resident
-    }
-
-    /// Lazily initializes or re-targets `DraftPolicy` when expert residency
-    /// changes between resident and streamed MoE modes.
-    pub fn ensure_draft_policy(&self) {
-        let expert_count = B::expert_count(&self.model);
-        let desired_profile = target_cost_profile(expert_count, self.is_streamed_moe());
-        let node_budget = self
-            .draft_runtime
-            .as_ref()
-            .map(|draft_rt| draft_rt.tree_options.node_budget);
-        let max_verify_rows = max_verify_rows_for_target(node_budget, expert_count);
-        let mut policy_slot = self.draft_policy.borrow_mut();
-        match policy_slot.as_mut() {
-            Some(existing) => existing.update_profile_if_changed(desired_profile),
-            None => *policy_slot = Some(DraftPolicy::new(desired_profile, max_verify_rows)),
-        }
     }
 
     /// Embeds `stretch_token_ids` and splices any pending multimodal visual

@@ -52,17 +52,31 @@ const TOWER_WORKING_BYTES_PER_SUB_PATCH: u64 = 64 * 1_024;
 
 /// What a request's pictures add to its memory: while the tower runs, its
 /// weights and its working memory for the largest picture; after it, the
-/// rows the prompt reads in place of image tokens.
+/// rows the prompt reads in place of image tokens. When a pre-baked Apple
+/// Neural Engine sidecar handles pictures up to `ane_max_patch_count`, those
+/// pictures use zero MLX GPU tower memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PictureMemoryCost {
     tower_weight_bytes: u64,
     sub_patches_per_region: u64,
     /// One row of the language model's width, in its activation type.
     bytes_per_picture_row: u64,
+    /// Maximum sub-patch count handled on the Apple Neural Engine, or `0`
+    /// when all pictures run on the GPU tower.
+    ane_max_patch_count: u64,
 }
 
 impl PictureMemoryCost {
+    #[cfg(test)]
     pub(super) fn of(description: &PackDescription, tower_weight_bytes: u64) -> Option<Self> {
+        Self::of_with_ane_limit(description, tower_weight_bytes, 0)
+    }
+
+    pub(super) fn of_with_ane_limit(
+        description: &PackDescription,
+        tower_weight_bytes: u64,
+        ane_max_patch_count: u64,
+    ) -> Option<Self> {
         let vision = description.vision?;
         Some(Self {
             tower_weight_bytes,
@@ -70,22 +84,29 @@ impl PictureMemoryCost {
             bytes_per_picture_row: u64::try_from(description.hidden_size)
                 .unwrap_or(0)
                 .saturating_mul(description.activation_element_bytes),
+            ane_max_patch_count,
         })
     }
 
-    /// The tower's weights and working memory while the largest picture runs.
+    /// The GPU tower's weights and working memory while the largest GPU-bound
+    /// picture runs (`0` when every picture fits on the Neural Engine).
     fn tower_bytes(self, processed_images: &[ProcessedImage]) -> u64 {
-        let mut largest_region_count = 0_u64;
+        let mut largest_gpu_sub_patch_count = 0_u64;
         for processed_image in processed_images {
-            largest_region_count = largest_region_count
-                .max(processed_image.image_token_count_after_spatial_merge as u64);
+            let sub_patches = (processed_image.image_token_count_after_spatial_merge as u64)
+                .saturating_mul(self.sub_patches_per_region);
+            if self.ane_max_patch_count > 0 && sub_patches <= self.ane_max_patch_count {
+                continue;
+            }
+            largest_gpu_sub_patch_count = largest_gpu_sub_patch_count.max(sub_patches);
         }
-        let largest_sub_patch_count =
-            largest_region_count.saturating_mul(self.sub_patches_per_region);
+        if largest_gpu_sub_patch_count == 0 {
+            return 0;
+        }
         self.tower_weight_bytes
             .saturating_add(TOWER_WORKING_BYTES_FIXED)
             .saturating_add(
-                TOWER_WORKING_BYTES_PER_SUB_PATCH.saturating_mul(largest_sub_patch_count),
+                TOWER_WORKING_BYTES_PER_SUB_PATCH.saturating_mul(largest_gpu_sub_patch_count),
             )
     }
 

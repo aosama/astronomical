@@ -17,6 +17,7 @@ const TARGET_27B: DrafterPairing = DrafterPairing {
     target_vocabulary_size: 248_320,
     target_residual_lane_count: 1,
     supports_multi_lane_single_stream_taps: false,
+    supports_final_norm_tap: false,
 };
 
 /// A DFlash2 drafter configuration for a target with `target_layer_count` layers.
@@ -254,6 +255,7 @@ fn should_discover_speculators_dflash2_and_pair_pre_layer_multi_lane_targets_up_
         target_vocabulary_size: 248_320,
         target_residual_lane_count: 4,
         supports_multi_lane_single_stream_taps: true,
+        supports_final_norm_tap: false,
     };
     for valid_last_tap in [39, 40] {
         qwen4_speculator["aux_hidden_state_layer_ids"] = json!([0, 3, 28, 35, valid_last_tap]);
@@ -306,6 +308,7 @@ fn should_enforce_multi_lane_tap_support_and_post_layer_bounds_for_null_target_c
         target_vocabulary_size: 248_320,
         target_residual_lane_count: 4,
         supports_multi_lane_single_stream_taps: false,
+        supports_final_norm_tap: false,
     };
     assert!(
         paired_drafter_directory(&target, &unsupported_multi_lane)
@@ -340,4 +343,44 @@ fn should_enforce_multi_lane_tap_support_and_post_layer_bounds_for_null_target_c
             .expect("lists")
             .is_none()
     );
+}
+
+#[test]
+fn should_gate_final_norm_tap_pairing_for_single_stream_targets() {
+    let library_root = tempfile::tempdir().expect("a temporary directory");
+    let target = library_root.path().join("acme").join("inkling2-mini");
+    write_config(&target, &json!({"model_type": "inkling2_loop"}));
+    let mut drafter = drafter_document(48);
+    drafter["hidden_size"] = json!(2304);
+    drafter["vocab_size"] = json!(201_024);
+    drafter["dflash_config"]["mask_token_id"] = json!(200_056);
+    drafter["dflash_config"]["target_layer_ids"] = json!([5, 23, 41, 48]);
+    drafter["dflash_config"]["final_logit_softcapping"] = json!(30.0);
+    drafter["dflash_config"]["selector_softcap_mode"] = json!("after_correction");
+    let bundled_dir = target.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
+    write_config(&bundled_dir, &drafter);
+
+    let without_final_norm_tap = DrafterPairing {
+        target_layer_count: 48,
+        target_hidden_size: 2304,
+        target_vocabulary_size: 201_024,
+        target_residual_lane_count: 1,
+        supports_multi_lane_single_stream_taps: false,
+        supports_final_norm_tap: false,
+    };
+    assert!(
+        paired_drafter_directory(&target, &without_final_norm_tap)
+            .expect("lists")
+            .is_none()
+    );
+
+    let with_final_norm_tap = DrafterPairing {
+        supports_final_norm_tap: true,
+        ..without_final_norm_tap
+    };
+    let (found_dir, found_config) = paired_drafter_directory(&target, &with_final_norm_tap)
+        .expect("lists")
+        .expect("Inkling-2 drafter pairs when final-norm tap is supported");
+    assert_eq!(found_dir, bundled_dir);
+    assert_eq!(found_config.post_edge_logit_softcap(), Some(30.0));
 }

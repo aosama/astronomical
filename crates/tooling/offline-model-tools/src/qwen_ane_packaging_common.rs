@@ -5,10 +5,12 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use model_discovery::families::qwen4_hybrid::discover_qwen4_hybrid_model;
+use model_discovery::families::qwen4_hybrid::{
+    QwenAneVisionAttentionTiling, QwenAneVisionWeightEncoding, discover_qwen4_hybrid_model,
+};
 use neural_engine::core_ml::compile_model_to;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -245,4 +247,382 @@ where
         let _ = fs::remove_dir_all(&compiled_path);
         Ok(None)
     }
+}
+
+/// Converts a serialized ANE vision weight encoding into the Core ML MIL
+/// projection encoding shared by `package-qwen-ane-vision` and
+/// `package-inkling-ane-vision`.
+pub(crate) fn to_mil_vision_projection_encoding(
+    encoding: model_discovery::families::qwen4_hybrid::QwenAneVisionWeightEncoding,
+) -> neural_engine::documents::vision_tower_projection::VisionProjectionEncoding {
+    use model_discovery::families::qwen4_hybrid::QwenAneVisionWeightEncoding;
+    use neural_engine::documents::vision_tower_projection::VisionProjectionEncoding;
+    match encoding {
+        QwenAneVisionWeightEncoding::Fp16 => VisionProjectionEncoding::DenseFp16,
+        QwenAneVisionWeightEncoding::DynW8 => VisionProjectionEncoding::DynamicW8A8,
+        QwenAneVisionWeightEncoding::Fp16AttnDynW8Mlp => {
+            VisionProjectionEncoding::Fp16AttentionDynamicW8A8Mlp
+        }
+        QwenAneVisionWeightEncoding::Lut4 => VisionProjectionEncoding::lut4_default(),
+        QwenAneVisionWeightEncoding::Fp16AttnLut4Mlp => {
+            VisionProjectionEncoding::fp16_attention_lut4_mlp_default()
+        }
+    }
+}
+
+/// Converts a serialized ANE vision attention tiling strategy into the Core ML
+/// MIL tiling strategy shared across vision packagers.
+pub(crate) fn to_mil_vision_attention_tiling(
+    tiling: model_discovery::families::qwen4_hybrid::QwenAneVisionAttentionTiling,
+) -> neural_engine::documents::vision_tower_attention::VisionAttentionTiling {
+    use model_discovery::families::qwen4_hybrid::QwenAneVisionAttentionTiling;
+    use neural_engine::documents::vision_tower_attention::VisionAttentionTiling;
+    match tiling {
+        QwenAneVisionAttentionTiling::AdaptiveSram => VisionAttentionTiling::AdaptiveSramTiled,
+        QwenAneVisionAttentionTiling::QueryTiled => VisionAttentionTiling::default(),
+        QwenAneVisionAttentionTiling::SplitHead4d => VisionAttentionTiling::SplitHead4D,
+        QwenAneVisionAttentionTiling::Untiled => VisionAttentionTiling::Untiled,
+        QwenAneVisionAttentionTiling::SplitHead4dQueryTiled => {
+            VisionAttentionTiling::split_head_4d_query_tiled_default()
+        }
+    }
+}
+
+/// Options for building, writing, and optionally verifying a multifunction ANE
+/// vision `.mlpackage` sidecar (`vision_tower.mlpackage` + `vision_pos_embed.bin`).
+pub(crate) struct VisionPackageBuildRequest<'a> {
+    pub(crate) tool_tag: &'a str,
+    pub(crate) args: &'a PackageAneVisionArguments,
+    pub(crate) pos_embed_path: &'a Path,
+    pub(crate) shape: neural_engine::documents::vision_tower::VisionTowerShape,
+    pub(crate) weights:
+        &'a neural_engine::documents::vision_tower_weights::OwnedVisionTowerWeights,
+    pub(crate) started: Instant,
+}
+
+/// Output metadata from [`build_and_optionally_verify_vision_package`].
+pub(crate) struct BuiltVisionSidecar {
+    pub(crate) compiled_vision_tower_file: Option<String>,
+    pub(crate) content_sha256: String,
+    pub(crate) weight_blob_bytes: usize,
+}
+
+/// Builds `vision_tower.mlpackage`, hashes its payload together with
+/// `vision_pos_embed.bin`, and optionally compiles + verifies ANE placement.
+pub(crate) fn build_and_optionally_verify_vision_package(
+    request: VisionPackageBuildRequest<'_>,
+) -> Result<BuiltVisionSidecar, String> {
+    use crate::package_bonsai_ane::vision_encoder::verify_vision_buckets_on_ane;
+    use neural_engine::documents::package_layout::write_named_ml_package;
+    use neural_engine::documents::vision_tower::vision_tower_multifunction_document_with_options;
+    use neural_engine::documents::vision_tower_projection::VisionTowerBuildOptions;
+
+    let args = request.args;
+    println!(
+        "[{}] stage=build-mil-package elapsed={:.1}s buckets={}",
+        request.tool_tag,
+        request.started.elapsed().as_secs_f64(),
+        args.patch_buckets.len()
+    );
+    let build_options = VisionTowerBuildOptions {
+        attention_tiling: to_mil_vision_attention_tiling(args.attention_tiling),
+        projection_encoding: to_mil_vision_projection_encoding(args.weight_encoding),
+        contraction_part_width: args.contraction_part_width,
+    };
+    let (_interfaces, package_contents) = vision_tower_multifunction_document_with_options(
+        request.shape,
+        &request.weights.as_borrowed(),
+        &args.patch_buckets,
+        build_options,
+    )
+    .map_err(|error| format!("failed to build ANE vision MIL document: {error}"))?;
+    let package_path =
+        write_named_ml_package(&args.output_directory, "vision_tower", &package_contents)
+            .map_err(|error| format!("failed to write vision_tower.mlpackage: {error}"))?;
+    let pos_embed_bytes = fs::read(request.pos_embed_path)
+        .map_err(|error| format!("failed to hash vision_pos_embed.bin: {error}"))?;
+    let content_sha256 = compute_ml_package_sha256(&package_contents, &[&pos_embed_bytes]);
+    let compiled_vision_tower_file = compile_package_and_optionally_verify(
+        PackageCompileOptions {
+            tool_tag: request.tool_tag,
+            output_directory: &args.output_directory,
+            package_path: &package_path,
+            compiled_file_name: "vision_tower.mlmodelc",
+            compile_for_host: args.compile_for_host,
+            verify_placement: args.verify_placement,
+            started: request.started,
+        },
+        |compiled_path| {
+            verify_vision_buckets_on_ane(
+                compiled_path,
+                request.pos_embed_path,
+                request.shape,
+                &args.patch_buckets,
+                request.tool_tag,
+                request.started,
+            )
+        },
+    )?;
+    Ok(BuiltVisionSidecar {
+        compiled_vision_tower_file,
+        content_sha256,
+        weight_blob_bytes: package_contents.weight_blob_file.len(),
+    })
+}
+
+/// Shared parsed CLI options for `package-qwen-ane-vision` and
+/// `package-inkling-ane-vision`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PackageAneVisionArguments {
+    pub(crate) source_directory: PathBuf,
+    pub(crate) output_directory: PathBuf,
+    pub(crate) weight_encoding: QwenAneVisionWeightEncoding,
+    pub(crate) patch_buckets: Vec<usize>,
+    pub(crate) attention_tiling: QwenAneVisionAttentionTiling,
+    pub(crate) contraction_part_width: usize,
+    pub(crate) compile_for_host: bool,
+    pub(crate) verify_placement: bool,
+}
+
+impl PackageAneVisionArguments {
+    pub(crate) fn parse(
+        raw_arguments: &[String],
+        usage: &str,
+        require_distinct_output: bool,
+    ) -> Result<Self, String> {
+        use model_discovery::families::qwen4_hybrid::DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS;
+        use neural_engine::documents::vision_tower_projection::DEFAULT_VISION_CONTRACTION_PART_WIDTH;
+
+        let mut raw = RawAneVisionArguments {
+            source_directory: None,
+            output_directory: None,
+            weight_encoding: QwenAneVisionWeightEncoding::Fp16,
+            patch_buckets: DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS.to_vec(),
+            attention_tiling: QwenAneVisionAttentionTiling::SplitHead4dQueryTiled,
+            contraction_part_width: DEFAULT_VISION_CONTRACTION_PART_WIDTH,
+            compile_for_host: false,
+            verify_placement: false,
+        };
+        let mut index = 0;
+        while index < raw_arguments.len() {
+            apply_ane_vision_flag(raw_arguments, &mut index, usage, &mut raw)?;
+            index += 1;
+        }
+        finalize_ane_vision_arguments(raw, usage, require_distinct_output)
+    }
+}
+
+struct RawAneVisionArguments {
+    source_directory: Option<PathBuf>,
+    output_directory: Option<PathBuf>,
+    weight_encoding: QwenAneVisionWeightEncoding,
+    patch_buckets: Vec<usize>,
+    attention_tiling: QwenAneVisionAttentionTiling,
+    contraction_part_width: usize,
+    compile_for_host: bool,
+    verify_placement: bool,
+}
+
+fn apply_ane_vision_flag(
+    raw_arguments: &[String],
+    index: &mut usize,
+    usage: &str,
+    raw: &mut RawAneVisionArguments,
+) -> Result<(), String> {
+    if try_apply_vision_path_or_toggle_flag(raw_arguments, index, usage, raw)? {
+        return Ok(());
+    }
+    apply_vision_build_option_flag(raw_arguments, index, usage, raw)
+}
+
+fn try_apply_vision_path_or_toggle_flag(
+    raw_arguments: &[String],
+    index: &mut usize,
+    usage: &str,
+    raw: &mut RawAneVisionArguments,
+) -> Result<bool, String> {
+    match raw_arguments[*index].as_str() {
+        "--source" => {
+            let value = next_cli_flag_value(raw_arguments, index, "--source", usage)?;
+            raw.source_directory = Some(PathBuf::from(value));
+            Ok(true)
+        }
+        "--output" => {
+            let value = next_cli_flag_value(raw_arguments, index, "--output", usage)?;
+            raw.output_directory = Some(PathBuf::from(value));
+            Ok(true)
+        }
+        "--compile-for-host" => {
+            raw.compile_for_host = true;
+            Ok(true)
+        }
+        "--verify-placement" => {
+            raw.verify_placement = true;
+            Ok(true)
+        }
+        "--help" | "-h" => Err(usage.to_owned()),
+        _ => Ok(false),
+    }
+}
+
+fn apply_vision_build_option_flag(
+    raw_arguments: &[String],
+    index: &mut usize,
+    usage: &str,
+    raw: &mut RawAneVisionArguments,
+) -> Result<(), String> {
+    match raw_arguments[*index].as_str() {
+        "--encoding" => {
+            let value = next_cli_flag_value(raw_arguments, index, "--encoding", usage)?;
+            raw.weight_encoding = parse_vision_weight_encoding(&value)?;
+        }
+        "--buckets" => {
+            let value = next_cli_flag_value(raw_arguments, index, "--buckets", usage)?;
+            raw.patch_buckets = parse_vision_patch_buckets(&value)?;
+        }
+        "--tiling" => {
+            let value = next_cli_flag_value(raw_arguments, index, "--tiling", usage)?;
+            raw.attention_tiling = parse_vision_attention_tiling(&value)?;
+        }
+        "--contraction-part-width" => {
+            let value =
+                next_cli_flag_value(raw_arguments, index, "--contraction-part-width", usage)?;
+            raw.contraction_part_width =
+                parse_positive_usize_flag(&value, "--contraction-part-width")?;
+        }
+        other => return Err(format!("unknown flag `{other}`\n{usage}")),
+    }
+    Ok(())
+}
+
+fn finalize_ane_vision_arguments(
+    raw: RawAneVisionArguments,
+    usage: &str,
+    require_distinct_output: bool,
+) -> Result<PackageAneVisionArguments, String> {
+    let source_directory = raw
+        .source_directory
+        .ok_or_else(|| format!("missing required --source\n{usage}"))?;
+    let output_directory = if require_distinct_output {
+        let output = raw
+            .output_directory
+            .ok_or_else(|| format!("missing required --output\n{usage}"))?;
+        if source_directory == output {
+            return Err("--source and --output must be distinct directories".to_owned());
+        }
+        output
+    } else {
+        raw.output_directory
+            .unwrap_or_else(|| source_directory.clone())
+    };
+    Ok(PackageAneVisionArguments {
+        source_directory,
+        output_directory,
+        weight_encoding: raw.weight_encoding,
+        patch_buckets: raw.patch_buckets,
+        attention_tiling: raw.attention_tiling,
+        contraction_part_width: raw.contraction_part_width,
+        compile_for_host: raw.compile_for_host,
+        verify_placement: raw.verify_placement,
+    })
+}
+
+/// Geometry fields shared when emitting `astronomical-ane-vision.json`.
+pub(crate) struct VisionManifestGeometry {
+    pub(crate) depth: usize,
+    pub(crate) hidden_channels: usize,
+    pub(crate) head_count: usize,
+    pub(crate) logical_intermediate_channels: usize,
+    pub(crate) padded_intermediate_channels: usize,
+    pub(crate) output_channels: usize,
+    pub(crate) layer_norm_epsilon: f32,
+    pub(crate) position_embedding_grid_side: usize,
+    pub(crate) patch_size: usize,
+    pub(crate) temporal_patch_size: usize,
+    pub(crate) spatial_merge_size: usize,
+    pub(crate) in_channels: usize,
+}
+
+pub(crate) fn build_vision_sidecar_manifest(
+    args: &PackageAneVisionArguments,
+    geometry: VisionManifestGeometry,
+    source_revision: String,
+    built: &BuiltVisionSidecar,
+) -> model_discovery::families::qwen4_hybrid::QwenAneVisionManifest {
+    use model_discovery::families::qwen4_hybrid::{
+        QWEN_ANE_VISION_FORMAT_VERSION, QwenAneVisionManifest,
+    };
+    QwenAneVisionManifest {
+        format_version: QWEN_ANE_VISION_FORMAT_VERSION,
+        source_revision,
+        vision_package_file: "vision_tower.mlpackage".to_owned(),
+        compiled_vision_tower_file: built.compiled_vision_tower_file.clone(),
+        pos_embed_file: "vision_pos_embed.bin".to_owned(),
+        depth: geometry.depth,
+        hidden_channels: geometry.hidden_channels,
+        head_count: geometry.head_count,
+        logical_intermediate_channels: geometry.logical_intermediate_channels,
+        padded_intermediate_channels: geometry.padded_intermediate_channels,
+        output_channels: geometry.output_channels,
+        layer_norm_epsilon: geometry.layer_norm_epsilon,
+        position_embedding_grid_side: geometry.position_embedding_grid_side,
+        patch_size: geometry.patch_size,
+        temporal_patch_size: geometry.temporal_patch_size,
+        spatial_merge_size: geometry.spatial_merge_size,
+        in_channels: geometry.in_channels,
+        patch_buckets: args.patch_buckets.clone(),
+        weight_encoding: args.weight_encoding,
+        attention_tiling: args.attention_tiling,
+        contraction_part_width: args.contraction_part_width,
+        content_sha256: built.content_sha256.clone(),
+    }
+}
+
+fn parse_vision_weight_encoding(raw: &str) -> Result<QwenAneVisionWeightEncoding, String> {
+    match raw {
+        "fp16" => Ok(QwenAneVisionWeightEncoding::Fp16),
+        "dyn-w8" | "dyn_w8" | "w8a8" => Ok(QwenAneVisionWeightEncoding::DynW8),
+        "fp16-attn-dyn-w8-mlp" | "fp16_attn_dyn_w8_mlp" => {
+            Ok(QwenAneVisionWeightEncoding::Fp16AttnDynW8Mlp)
+        }
+        "lut4" => Ok(QwenAneVisionWeightEncoding::Lut4),
+        "fp16-attn-lut4-mlp" | "fp16_attn_lut4_mlp" => {
+            Ok(QwenAneVisionWeightEncoding::Fp16AttnLut4Mlp)
+        }
+        other => Err(format!(
+            "unsupported --encoding `{other}` (expected fp16, dyn-w8, fp16-attn-dyn-w8-mlp, lut4, or fp16-attn-lut4-mlp)"
+        )),
+    }
+}
+
+fn parse_vision_attention_tiling(raw: &str) -> Result<QwenAneVisionAttentionTiling, String> {
+    match raw {
+        "adaptive" | "adaptive-sram" => Ok(QwenAneVisionAttentionTiling::AdaptiveSram),
+        "query-tiled" => Ok(QwenAneVisionAttentionTiling::QueryTiled),
+        "split-head" | "split-head-4d" => Ok(QwenAneVisionAttentionTiling::SplitHead4d),
+        "split-head-query-tiled" | "split-head-4d-query-tiled" => {
+            Ok(QwenAneVisionAttentionTiling::SplitHead4dQueryTiled)
+        }
+        "untiled" => Ok(QwenAneVisionAttentionTiling::Untiled),
+        other => Err(format!(
+            "unsupported --tiling `{other}` (expected split-head-query-tiled, query-tiled, adaptive, split-head, or untiled)"
+        )),
+    }
+}
+
+fn parse_vision_patch_buckets(raw: &str) -> Result<Vec<usize>, String> {
+    let mut buckets = Vec::new();
+    for token in raw.split(',') {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Err("--buckets contains an empty entry".to_owned());
+        }
+        buckets.push(parse_positive_usize_flag(trimmed, "--buckets")?);
+    }
+    if buckets.is_empty() {
+        return Err("--buckets must declare at least one positive patch count".to_owned());
+    }
+    buckets.sort_unstable();
+    buckets.dedup();
+    Ok(buckets)
 }

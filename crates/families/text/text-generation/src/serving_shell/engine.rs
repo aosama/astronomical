@@ -1,14 +1,10 @@
 //! Owner-thread [`HybridTextInferenceExecution`] state, per-request speculative
 //! drafting extension, and [`MlxInferenceExecution`] bridge.
 
-use std::collections::VecDeque;
-use std::time::Duration;
-
 use engine_core::inference_engine::{
     EngineGenerationStart, InferenceEngineError, LoadProgressReporter, MlxInferenceExecution,
 };
-use engine_core::speculative_decoding::draft_policy::DenseBlockWidener;
-use ipc_protocol::{DraftingSkipReason, PromptProcessingChunkReport, RequestDraftingStatistics};
+use ipc_protocol::PromptProcessingChunkReport;
 
 use super::backend::{HybridEngineSettings, HybridServingBackend};
 use super::loaded_model::HybridLoadedModel;
@@ -16,41 +12,10 @@ use crate::engine_request::TextEngineRequest;
 use crate::generation_loop::engine_construction::TextEngineConstruction;
 use crate::generation_loop::execution_core::{TextExecutionCore, TextExecutionCoreOwner};
 use crate::request::TextInferenceRequest;
-use crate::speculative::context_copy_proposer::ContextCopyProposer;
-use crate::speculative::draft_round_payoff::DraftRoundPayoff;
-use crate::speculative::draft_session::DraftSession;
-
-/// Active per-reply DFlash2 + context-copy drafting state.
-pub struct HybridReplyDrafting {
-    pub session: DraftSession,
-    pub emission_queue: VecDeque<u32>,
-    pub payoff: DraftRoundPayoff,
-    pub tokens_decided_by_last_step: u32,
-    pub last_round_elapsed: Option<Duration>,
-    pub context_copy: ContextCopyProposer,
-    pub dense_block_widener: DenseBlockWidener,
-    pub has_indexed_first_reply_token: bool,
-}
-
-impl HybridReplyDrafting {
-    #[must_use]
-    pub fn undelivered_token_count(&self) -> usize {
-        self.emission_queue.len()
-    }
-
-    #[must_use]
-    pub fn is_cooling_down(&self) -> bool {
-        self.payoff.is_cooling_down()
-    }
-}
-
-/// Request extension stored on [`TextEngineRequest`] for 1-lane hybrid engines.
-#[derive(Default)]
-pub struct HybridRequestExtension {
-    pub drafting: Option<HybridReplyDrafting>,
-    pub drafting_skip_reason: Option<DraftingSkipReason>,
-    pub drafting_statistics: RequestDraftingStatistics,
-}
+pub use crate::speculative::speculative_decode_driver::{
+    ReplyDraftingState as HybridReplyDrafting,
+    SpeculativeRequestExtension as HybridRequestExtension,
+};
 
 pub type HybridExecutionCore<B> = TextExecutionCore<
     HybridLoadedModel<B>,

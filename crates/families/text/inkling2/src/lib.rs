@@ -14,6 +14,8 @@
 
 mod chat;
 #[cfg(feature = "direct-mlx")]
+mod metal_kernels;
+#[cfg(feature = "direct-mlx")]
 mod network;
 // Pure data that needs no MLX. Only the MLX modules read them, so they
 // are compiled with those modules.

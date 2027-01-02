@@ -9,7 +9,7 @@ use neural_engine::decoder_run::vision_encoder_runner::VisionEncoderRunner;
 use neural_engine::decoder_run::vision_position_table::VisionPositionTable;
 use neural_engine::documents::package_layout::write_named_ml_package;
 use neural_engine::documents::vision_tower::{
-    VisionTowerShape, vision_tower_multifunction_document,
+    VisionTowerShape, VisionTowerVariant, vision_tower_multifunction_document,
 };
 use neural_engine::documents::vision_tower_weights::OwnedVisionTowerWeights;
 use neural_engine::weights::half_precision::{f16_bits_slice_to_f32, f32_to_f16_bits};
@@ -23,6 +23,7 @@ fn synthetic_vision_shape() -> VisionTowerShape {
         spatial_merge_size: 2,
         output_channels: 48,
         layer_norm_epsilon: 1.0e-6,
+        variant: VisionTowerVariant::Qwen3_5,
     }
 }
 

@@ -337,6 +337,74 @@ fn assert_pictures_and_refusals(runtime: &MlxRuntime, model: &LanguageModel) {
     assert!(load_err.unwrap().to_string().contains("q_message_gate"));
 }
 
+fn assert_linear_verify_rewind_and_tap_capture(runtime: &MlxRuntime, model: &LanguageModel) {
+    let token_ids = sequence_token_ids();
+    // Test both unfilled sliding window (prefix=4) and wrapped sliding window (prefix=12 > 8).
+    for prefix_len in [4_usize, 12_usize] {
+        let verify_len = 5_usize;
+        for kept_len in [1_usize, 3_usize, verify_len] {
+            let mut reference_memory = model.empty_request_memory(8).expect("memory");
+            output_rows(
+                runtime,
+                model,
+                &mut reference_memory,
+                &token_ids[..prefix_len + kept_len],
+                &[prefix_len, kept_len],
+            );
+            let follow_up = &token_ids[prefix_len + kept_len..prefix_len + kept_len + 3];
+            let expected_after =
+                output_rows(runtime, model, &mut reference_memory, follow_up, &[1, 1, 1]);
+
+            let mut verify_memory = model.empty_request_memory(8).expect("memory");
+            output_rows(
+                runtime,
+                model,
+                &mut verify_memory,
+                &token_ids[..prefix_len],
+                &[prefix_len],
+            );
+            let verify_tokens = &token_ids[prefix_len..prefix_len + verify_len];
+            let verify_embeddings = model.embed_tokens(runtime, verify_tokens).expect("embed");
+            let visit_count = model.layer_visit_count() as i32;
+            let tap_ids = [0_i32, visit_count - 1, visit_count];
+            verify_memory.begin_linear_verify();
+            let output = model
+                .forward_chunk_with_taps(
+                    runtime,
+                    &verify_embeddings,
+                    &mut verify_memory,
+                    GraphEvaluation::Deferred,
+                    &tap_ids,
+                    &mut PerformanceAttribution::disabled(),
+                )
+                .expect("verify forward with taps");
+            assert_eq!(output.hidden_state_taps.len(), tap_ids.len());
+            for tap in &output.hidden_state_taps {
+                assert_eq!(tap.shape(), vec![1, verify_len as i32, HIDDEN_SIZE]);
+            }
+            let commit = verify_memory
+                .take_linear_verify_commit()
+                .expect("take verify commit");
+            let mut eval_roots: Vec<&MlxArray> = vec![&output.final_rows];
+            eval_roots.extend(output.hidden_state_taps.iter());
+            verify_memory.append_evaluation_arrays(&mut eval_roots);
+            commit.append_evaluation_arrays(&mut eval_roots);
+            runtime.evaluate_arrays(&eval_roots).expect("eval verify");
+            verify_memory
+                .commit_linear_verify(runtime, commit, kept_len as i32)
+                .expect("commit kept prefix");
+
+            let actual_after =
+                output_rows(runtime, model, &mut verify_memory, follow_up, &[1, 1, 1]);
+            assert_same_rows(
+                &expected_after,
+                &actual_after,
+                &format!("linear verify rewind prefix={prefix_len} kept={kept_len}/{verify_len}"),
+            );
+        }
+    }
+}
+
 #[test]
 #[file_serial]
 #[cfg_attr(
@@ -348,6 +416,7 @@ fn should_preserve_inkling2_rows_across_chunking_pictures_snapshots_and_refusals
     let looped_model = loaded(&runtime, &looped_shape(), "looped");
     assert_feeding_and_history(&runtime, &looped_model, true);
     assert_snapshot_and_restores(&runtime, &looped_model);
+    assert_linear_verify_rewind_and_tap_capture(&runtime, &looped_model);
     assert_pictures_and_refusals(&runtime, &looped_model);
 
     let unlooped_model = loaded(&runtime, &unlooped_shape(), "unlooped");

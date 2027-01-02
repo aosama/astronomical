@@ -71,6 +71,10 @@ pub struct DraftTreeOptions {
     pub noise_weight: f64,
     /// The request's sampling temperature, applied only with noise.
     pub sampling_temperature: f64,
+    /// Optional positive logit softcap (`cap * tanh(score / cap)`) applied
+    /// after adding the selector edge correction (`selector_softcap_mode ==
+    /// "after_correction"`).
+    pub post_edge_logit_softcap: Option<f64>,
 }
 
 /// Default selector parameters for dense branching trees (`children = 16`).
@@ -107,6 +111,7 @@ impl DraftTreeOptions {
             edge_weight: DENSE_BRANCHING_TREE_EDGE_WEIGHT,
             noise_weight: DENSE_BRANCHING_TREE_NOISE_WEIGHT,
             sampling_temperature: 1.0,
+            post_edge_logit_softcap: None,
         }
     }
 
@@ -124,6 +129,7 @@ impl DraftTreeOptions {
             edge_weight: LINEAR_CAUSAL_CHAIN_EDGE_WEIGHT,
             noise_weight: LINEAR_CAUSAL_CHAIN_NOISE_WEIGHT,
             sampling_temperature: 1.0,
+            post_edge_logit_softcap: None,
         }
     }
 
@@ -140,15 +146,18 @@ impl DraftTreeOptions {
             edge_weight: DENSE_BRANCHING_TREE_EDGE_WEIGHT,
             noise_weight: DENSE_BRANCHING_TREE_NOISE_WEIGHT,
             sampling_temperature: 1.0,
+            post_edge_logit_softcap: None,
         }
     }
 
     /// Converts these options to the linear causal-chain search profile while
-    /// preserving the current `node_budget` and `sampling_temperature`.
+    /// preserving the current `node_budget`, `sampling_temperature`, and
+    /// `post_edge_logit_softcap`.
     #[must_use]
     pub const fn as_linear_causal_chain(self) -> Self {
         Self {
             sampling_temperature: self.sampling_temperature,
+            post_edge_logit_softcap: self.post_edge_logit_softcap,
             ..Self::linear_causal_chain(self.node_budget)
         }
     }
@@ -617,7 +626,9 @@ impl SlotScorer<'_> {
         for candidate_index in 0..candidate_count {
             let unary = f64::from(self.lattice.unary_scores[row_start + candidate_index]);
             let edge = self.edge_score(point, candidate_index);
-            let mut score = unary / temperature + self.options.edge_weight * edge / temperature;
+            let combined = unary + self.options.edge_weight * edge;
+            let capped = apply_optional_softcap(combined, self.options.post_edge_logit_softcap);
+            let mut score = capped / temperature;
             if let Some(keyed_noise) = self.keyed_noise {
                 let candidate_position = self.anchor_position + 1 + point.depth as u64;
                 let token_id = self.lattice.candidate_ids[row_start + candidate_index];
@@ -640,6 +651,13 @@ impl SlotScorer<'_> {
             }
         };
         f64::from(edge)
+    }
+}
+
+pub(super) fn apply_optional_softcap(score: f64, cap: Option<f64>) -> f64 {
+    match cap {
+        Some(cap) => cap * (score / cap).tanh(),
+        None => score,
     }
 }
 

@@ -21,6 +21,7 @@ fn small_qwen4_like_shape(intermediate_channels: usize) -> VisionTowerShape {
         spatial_merge_size: 2,
         output_channels: 32,
         layer_norm_epsilon: 1.0e-6,
+        variant: crate::documents::vision_tower::VisionTowerVariant::Qwen3_5,
     }
 }
 

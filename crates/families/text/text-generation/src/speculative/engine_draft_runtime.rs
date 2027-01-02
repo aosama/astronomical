@@ -136,6 +136,7 @@ impl SpeculativeDraftRuntime {
         let drafter_block_size = u32::try_from(drafter_configuration.block_size).unwrap_or(0);
         let tree_shape = model.target_tree_shape(drafter_block_size);
         let mut tree_options = draft_tree_options_for_target(tree_shape);
+        tree_options.post_edge_logit_softcap = drafter_configuration.post_edge_logit_softcap();
         if let Some(override_budget) = node_budget_override {
             tree_options.node_budget = override_budget.max(1);
         }

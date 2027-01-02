@@ -35,20 +35,22 @@ const REFERENCE_FIXTURE_JSON: &str = include_str!("../../fixtures/inkling2_loop_
 const PLAY_TEXT: &str =
     include_str!("../../fixtures/model_metrics_5000_tokens_romeo_and_juliet.txt");
 /// The picture the reference's picture question is asked about.
-const REFERENCE_PICTURE: &[u8] = include_bytes!("../../fixtures/inkling2_picture.png");
+pub(super) const REFERENCE_PICTURE: &[u8] = include_bytes!("../../fixtures/inkling2_picture.png");
 const JOURNEY_BUDGET: Duration = Duration::from_secs(240);
-const MLX_MEMORY_LIMIT_BYTES: usize = 34 * 1_073_741_824;
-const MLX_BUFFER_CACHE_LIMIT_BYTES: usize = 1_073_741_824;
+pub(super) const MLX_MEMORY_LIMIT_BYTES: usize = 34 * 1_073_741_824;
+pub(super) const MLX_BUFFER_CACHE_LIMIT_BYTES: usize = 1_073_741_824;
 const MODEL_ID: &str = "Inkling-2-Mini-4bit";
 
 /// What the engine reported while answering one request.
-struct EngineReply {
+pub(super) struct EngineReply {
     /// How many prompt tokens the request's start put back from the
     /// `astro_ssd_prompt_cache` instead of reading.
     restored_prompt_token_count: u32,
-    reply_token_ids: Vec<u32>,
+    pub(super) reply_token_ids: Vec<u32>,
     prompt_chunk_token_counts: Vec<u32>,
     was_finalized: bool,
+    pub(super) drafting_statistics: Option<ipc_protocol::RequestDraftingStatistics>,
+    pub(super) decode_elapsed: Duration,
 }
 
 #[tokio::test]
@@ -326,7 +328,7 @@ async fn assert_a_tool_call_round_trips(
     );
 }
 
-fn has_text(outputs: &[ChatGenerationOutput]) -> bool {
+pub(super) fn has_text(outputs: &[ChatGenerationOutput]) -> bool {
     for output in outputs {
         if let ChatGenerationOutput::Text { text } = output
             && !text.trim().is_empty()
@@ -349,7 +351,7 @@ fn first_tool_call(outputs: &[ChatGenerationOutput]) -> Option<&ChatGenerationOu
 /// Prepares a chat request with the family's own processor, answers it in
 /// the engine and reads every reply token back through the processor, as
 /// the worker does.
-async fn translated_reply(
+pub(super) async fn translated_reply(
     generation_processor: &inkling2::Inkling2GenerationProcessor,
     inference_engine: &mut inkling2::Inkling2TextEngine,
     chat_generation_command: &ChatGenerationCommand,
@@ -599,7 +601,7 @@ async fn assert_the_memory_limit_keeps_the_model_whole(
 }
 
 /// Starts a request and advances it until the engine finalizes it.
-async fn answered(
+pub(super) async fn answered(
     inference_engine: &mut inkling2::Inkling2TextEngine,
     inference_request: TextInferenceRequest,
 ) -> EngineReply {
@@ -613,7 +615,10 @@ async fn answered(
         reply_token_ids: Vec::new(),
         prompt_chunk_token_counts: Vec::new(),
         was_finalized: false,
+        drafting_statistics: None,
+        decode_elapsed: Duration::ZERO,
     };
+    let mut first_token_at: Option<std::time::Instant> = None;
     while !reply.was_finalized {
         let advance = inference_engine
             .decode_next_token_boxed(request_id)
@@ -625,8 +630,13 @@ async fn answered(
                 generation_finalization,
                 ..
             } => {
+                let first_at = *first_token_at.get_or_insert_with(std::time::Instant::now);
                 reply.reply_token_ids.push(token_id);
-                reply.was_finalized = generation_finalization.is_some();
+                if let Some(finalization) = generation_finalization {
+                    reply.decode_elapsed = first_at.elapsed();
+                    reply.drafting_statistics = finalization.drafting_statistics();
+                    reply.was_finalized = true;
+                }
             }
             GeneratedToken::PrefillProgress {
                 completed_prefill_chunk_tokens,

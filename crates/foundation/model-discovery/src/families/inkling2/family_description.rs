@@ -3,6 +3,8 @@
 use std::fs;
 use std::path::Path;
 
+use artifact_validation::qwen_ane_manifests::QwenAneVisionManifest;
+
 use crate::{
     ChatModelCapabilities, DiscoveredModel, ModelCapabilities, ModelFamily, ModelFamilyDescription,
     ModelKind, provenance_or_config_revision,
@@ -55,8 +57,10 @@ pub fn discover_inkling2_model(model_directory: &Path, model_id: &str) -> Option
     {
         return None;
     }
-    let (provider_model_id, revision) =
+    let (provider_model_id, base_revision) =
         provenance_or_config_revision(model_directory, &config_bytes);
+    let (revision, ane_vision_bytes, has_ane_vision) =
+        resolve_ane_vision_sidecar(model_directory, base_revision);
     let context_window = pack_context_length(&config_value)?;
     Some(DiscoveredModel {
         model_id: model_id.to_owned(),
@@ -68,15 +72,36 @@ pub fn discover_inkling2_model(model_directory: &Path, model_id: &str) -> Option
             context_window,
             max_input_tokens: context_window - 1,
             max_output_tokens: u32::from(u16::MAX),
-            supports_vision: INKLING2_CAPABILITIES.images && has_vision_tower(&config_value),
+            supports_vision: supports_inkling2_vision(&config_value, has_ane_vision),
             supports_reasoning: INKLING2_CAPABILITIES.reasoning,
             supports_tool_calls: INKLING2_CAPABILITIES.tool_calls,
             reasoning_efforts: Vec::new(),
             default_reasoning_effort: None,
         }),
         license: None,
-        model_size_bytes: model_weight_bytes(model_directory),
+        model_size_bytes: model_weight_bytes(model_directory).saturating_add(ane_vision_bytes),
     })
+}
+
+fn resolve_ane_vision_sidecar(model_directory: &Path, base_revision: String) -> (String, u64, bool) {
+    match QwenAneVisionManifest::read_optional_from_directory(model_directory)
+        .ok()
+        .flatten()
+    {
+        Some(sidecar) => (
+            QwenAneVisionManifest::revision_with_manifest_digest(
+                &base_revision,
+                &sidecar.manifest_sha256,
+            ),
+            sidecar.sidecar_payload_bytes,
+            true,
+        ),
+        None => (base_revision, 0, false),
+    }
+}
+
+fn supports_inkling2_vision(config_value: &serde_json::Value, has_ane_vision: bool) -> bool {
+    INKLING2_CAPABILITIES.images && (has_vision_tower(config_value) || has_ane_vision)
 }
 
 /// The bytes of the pack's weight files, which is what a person waits for
@@ -112,7 +137,8 @@ pub fn weight_file_sizes(model_directory: &Path) -> Vec<u64> {
 #[must_use]
 pub fn pack_revision(model_directory: &Path) -> String {
     let config_bytes = fs::read(model_directory.join("config.json")).unwrap_or_default();
-    provenance_or_config_revision(model_directory, &config_bytes).1
+    let base_revision = provenance_or_config_revision(model_directory, &config_bytes).1;
+    resolve_ane_vision_sidecar(model_directory, base_revision).0
 }
 
 /// Whether the pack carries a vision tower: a text-only pack takes no

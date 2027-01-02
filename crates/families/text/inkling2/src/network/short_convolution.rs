@@ -5,7 +5,6 @@
 //! read in chunks and a reply written a token at a time see exactly the
 //! rows one whole-sequence forward would.
 
-use engine_core::ConvolutionState;
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -13,7 +12,8 @@ use super::affine_projection::AffineProjection;
 use super::precision::{narrowed, wide_scalar, widened};
 use super::tensors::TensorScope;
 use super::weight_arrays::WeightArrays;
-use crate::pack::{AffinePacking, AttentionSpan};
+use crate::pack::{AttentionSpan, PackDescription};
+use crate::request_memory::{ConvolutionWindow, SlotMemory};
 
 /// A depthwise convolution with one fixed kernel per channel.
 pub(crate) struct FixedConvolution {
@@ -33,12 +33,13 @@ impl FixedConvolution {
         &self,
         runtime: &MlxRuntime,
         rows: &MlxArray,
-        preceding_rows: &mut ConvolutionState,
+        slot: &mut SlotMemory,
+        window: ConvolutionWindow,
     ) -> Result<MlxArray, MlxRuntimeError> {
         let token_count = rows.shape()[1];
         let channel_count = rows.shape()[2];
         let kernel_tokens = self.kernel.shape()[1];
-        let causal_window = preceding_rows.update(runtime, rows, token_count)?;
+        let causal_window = slot.update_convolution(window, runtime, rows, token_count)?;
         // The convolution itself runs in the kernel's compact type; only the
         // residual sum is wide.
         let convolved = runtime.conv1d(
@@ -74,11 +75,11 @@ pub(crate) struct ChosenTapConvolution {
 impl ChosenTapConvolution {
     fn load(
         tensors: &TensorScope<'_, '_>,
-        affine_packing: AffinePacking,
+        description: &PackDescription,
     ) -> Result<Self, MlxRuntimeError> {
         Ok(Self {
             fixed_kernel: tensors.required("static_weight")?,
-            tap_projection: AffineProjection::load(&tensors.scope("weight_proj"), affine_packing)?,
+            tap_projection: AffineProjection::load(&tensors.scope("weight_proj"), description)?,
         })
     }
 
@@ -90,14 +91,15 @@ impl ChosenTapConvolution {
         rows: &MlxArray,
         tap_source: &MlxArray,
         head_count: i32,
-        preceding_rows: &mut ConvolutionState,
+        slot: &mut SlotMemory,
+        window: ConvolutionWindow,
     ) -> Result<MlxArray, MlxRuntimeError> {
         let token_count = rows.shape()[1];
         let channel_count = rows.shape()[2];
         let kernel_tokens = self.fixed_kernel.shape()[0];
         let channels_per_head = channel_count / head_count;
         let taps = self.taps(runtime, tap_source, head_count)?;
-        let causal_window = preceding_rows.update(runtime, rows, token_count)?;
+        let causal_window = slot.update_convolution(window, runtime, rows, token_count)?;
         let lagged_rows = lagged_rows(runtime, &causal_window, token_count, kernel_tokens)?;
         let lagged_rows = runtime.reshape(
             &lagged_rows,
@@ -168,12 +170,12 @@ impl KeyValueConvolution {
     pub(crate) fn load(
         tensors: &TensorScope<'_, '_>,
         attention_span: AttentionSpan,
-        affine_packing: AffinePacking,
+        description: &PackDescription,
     ) -> Result<Self, MlxRuntimeError> {
         Ok(match attention_span {
             AttentionSpan::SlidingWindow => Self::Fixed(FixedConvolution::load(tensors)?),
             AttentionSpan::WholeContext => {
-                Self::ChosenTaps(ChosenTapConvolution::load(tensors, affine_packing)?)
+                Self::ChosenTaps(ChosenTapConvolution::load(tensors, description)?)
             }
         })
     }
@@ -186,12 +188,13 @@ impl KeyValueConvolution {
         rows: &MlxArray,
         stream: &MlxArray,
         head_count: i32,
-        preceding_rows: &mut ConvolutionState,
+        slot: &mut SlotMemory,
+        window: ConvolutionWindow,
     ) -> Result<MlxArray, MlxRuntimeError> {
         match self {
-            Self::Fixed(convolution) => convolution.apply(runtime, rows, preceding_rows),
+            Self::Fixed(convolution) => convolution.apply(runtime, rows, slot, window),
             Self::ChosenTaps(convolution) => {
-                convolution.apply(runtime, rows, stream, head_count, preceding_rows)
+                convolution.apply(runtime, rows, stream, head_count, slot, window)
             }
         }
     }

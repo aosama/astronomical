@@ -92,6 +92,10 @@ impl<'runtime> TensorScope<'_, 'runtime> {
         self.tensors.runtime
     }
 
+    pub(crate) fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
     /// The scope one level down.
     pub(crate) fn scope(&self, name: &str) -> Self {
         Self {

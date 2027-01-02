@@ -14,7 +14,7 @@
 //! Neural Engine runs a 2,048-deep contraction at 18.6 TFLOP/s and a 4,096-deep
 //! one at 9.7 (shape sweep, issue #161).
 
-use crate::documents::mil_graph::MilGraph;
+use crate::documents::mil_graph::{GraphValue, MilGraph};
 use crate::documents::mlp_stages::{
     ProjectionStage, StageWeightEncoding, encode_projection_stage, encode_silu_gating,
     validated_stage_shape,
@@ -71,6 +71,24 @@ pub fn encode_ml_program_mlp_with_encoding(
     contraction_part_width: usize,
     weight_encoding: StageWeightEncoding,
 ) -> Result<MlProgramPackageContents, ModelDocumentError> {
+    encode_mlp_with_gated_transform(
+        shape,
+        intermediate_channels,
+        weights,
+        contraction_part_width,
+        weight_encoding,
+        |_graph, gated| gated,
+    )
+}
+
+pub(crate) fn encode_mlp_with_gated_transform(
+    shape: ProgramShape,
+    intermediate_channels: usize,
+    weights: MlpFp16Weights<'_>,
+    contraction_part_width: usize,
+    weight_encoding: StageWeightEncoding,
+    transform_gated: impl FnOnce(&mut MilGraph, GraphValue) -> GraphValue,
+) -> Result<MlProgramPackageContents, ModelDocumentError> {
     let hidden_channels = shape.input_channels();
     let gate_and_up_shape = validated_stage_shape(
         hidden_channels,
@@ -105,9 +123,10 @@ pub fn encode_ml_program_mlp_with_encoding(
         },
     )?;
     let gated = encode_silu_gating(&mut graph, &gate_and_up);
+    let down_input = transform_gated(&mut graph, gated);
     let projected = encode_projection_stage(
         &mut graph,
-        &gated,
+        &down_input,
         &ProjectionStage {
             shape: down_shape,
             fp16_weights: weights.down,

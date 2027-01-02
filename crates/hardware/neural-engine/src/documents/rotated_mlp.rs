@@ -21,15 +21,10 @@
 
 use crate::documents::mil_graph::{GraphValue, MilGraph};
 use crate::documents::mil_graph_operations::BinaryOperation;
-use crate::documents::mlp_stages::{
-    ProjectionStage, StageWeightEncoding, encode_projection_stage, encode_silu_gating,
-    validated_stage_shape,
-};
-use crate::documents::model_interface::{
-    ACTIVATIONS_FEATURE_NAME, ModelDocumentError, PROJECTED_FEATURE_NAME,
-};
+use crate::documents::mlp::{MlpFp16Weights, encode_mlp_with_gated_transform};
+use crate::documents::mlp_stages::StageWeightEncoding;
+use crate::documents::model_interface::ModelDocumentError;
 use crate::documents::package_layout::MlProgramPackageContents;
-use crate::graph_interface::GraphFeature;
 use crate::program_shape::ProgramShape;
 use crate::weights::half_precision::f32_to_f16_bits;
 
@@ -82,60 +77,18 @@ pub fn encode_ml_program_rotated_mlp(
     layout: RotatedMlpLayout,
     weights: RotatedMlpWeights<'_>,
 ) -> Result<MlProgramPackageContents, ModelDocumentError> {
-    let token_count = layout.shape.token_count();
-    let hidden_channels = layout.shape.input_channels();
-    let intermediate_channels = layout.intermediate_channels;
-    let part_width = layout.contraction_part_width;
     validate_rotation(layout, weights.intermediate_signs.len())?;
-    let gate_and_up_shape = validated_stage_shape(
-        hidden_channels,
-        2 * intermediate_channels,
-        token_count,
-        weights.gate_and_up,
-        part_width,
-    )?;
-    let down_shape = validated_stage_shape(
-        intermediate_channels,
-        layout.shape.output_channels(),
-        token_count,
-        weights.down,
-        part_width,
-    )?;
-    let mut graph = MilGraph::new();
-    let activations_feature =
-        GraphFeature::new(ACTIVATIONS_FEATURE_NAME, hidden_channels, token_count)
-            .expect("ProgramShape guarantees positive dimensions that fit Core ML");
-    let activations = graph.input(activations_feature);
-    let gate_and_up = encode_projection_stage(
-        &mut graph,
-        &activations,
-        &ProjectionStage {
-            shape: gate_and_up_shape,
-            fp16_weights: weights.gate_and_up,
-            part_count: hidden_channels / part_width,
-            weight_encoding: layout.weight_encoding,
+    encode_mlp_with_gated_transform(
+        layout.shape,
+        layout.intermediate_channels,
+        MlpFp16Weights {
+            gate_and_up: weights.gate_and_up,
+            down: weights.down,
         },
-    )?;
-    let gated = encode_silu_gating(&mut graph, &gate_and_up);
-    let rotated_gated =
-        encode_rotation_stage(&mut graph, &gated, layout, weights.intermediate_signs);
-    let projected = encode_projection_stage(
-        &mut graph,
-        &rotated_gated,
-        &ProjectionStage {
-            shape: down_shape,
-            fp16_weights: weights.down,
-            part_count: intermediate_channels / part_width,
-            weight_encoding: layout.weight_encoding,
-        },
-    )?;
-    graph
-        .output(PROJECTED_FEATURE_NAME, &projected)
-        .expect("rotated MLP output matches the declared feature shape");
-    let (_interface, package_contents) = graph
-        .finish()
-        .expect("validated rotated MLP graph produces a valid ML Program");
-    Ok(package_contents)
+        layout.contraction_part_width,
+        layout.weight_encoding,
+        |graph, gated| encode_rotation_stage(graph, &gated, layout, weights.intermediate_signs),
+    )
 }
 
 fn validate_rotation(

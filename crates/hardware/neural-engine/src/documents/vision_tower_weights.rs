@@ -3,7 +3,7 @@
 
 use super::vision_tower::{
     VisionAffineWeights, VisionBlockWeights, VisionLayerNormWeights, VisionTowerError,
-    VisionTowerShape, VisionTowerWeights,
+    VisionTowerShape, VisionTowerVariant, VisionTowerWeights,
 };
 
 const ANE_CHANNEL_ALIGNMENT: usize = 64;
@@ -58,6 +58,8 @@ pub fn align_intermediate_channels_to_multiple_of_64(
     };
     let aligned_weights = OwnedVisionTowerWeights {
         patch_embed: weights.patch_embed.clone(),
+        class_token_fp16: weights.class_token_fp16.clone(),
+        pre_norm: weights.pre_norm.clone(),
         blocks: aligned_blocks,
         merger_norm: weights.merger_norm.clone(),
         merger_fc1: weights.merger_fc1.clone(),
@@ -183,12 +185,14 @@ impl OwnedVisionBlock {
     }
 }
 
-/// Owned fp16 weights for an entire Qwen3.5 vision tower.
+/// Owned fp16 weights for an entire Vision Transformer tower.
 #[derive(Clone, Debug)]
 pub struct OwnedVisionTowerWeights {
     pub patch_embed: OwnedVisionAffine,
+    pub class_token_fp16: Option<Vec<u16>>,
+    pub pre_norm: Option<OwnedVisionLayerNorm>,
     pub blocks: Vec<OwnedVisionBlock>,
-    pub merger_norm: OwnedVisionLayerNorm,
+    pub merger_norm: Option<OwnedVisionLayerNorm>,
     pub merger_fc1: OwnedVisionAffine,
     pub merger_fc2: OwnedVisionAffine,
 }
@@ -202,8 +206,13 @@ impl OwnedVisionTowerWeights {
         }
         VisionTowerWeights {
             patch_embed: self.patch_embed.as_borrowed(),
+            class_token_fp16: self.class_token_fp16.as_deref(),
+            pre_norm: self.pre_norm.as_ref().map(OwnedVisionLayerNorm::as_borrowed),
             blocks: borrowed_blocks,
-            merger_norm: self.merger_norm.as_borrowed(),
+            merger_norm: self
+                .merger_norm
+                .as_ref()
+                .map(OwnedVisionLayerNorm::as_borrowed),
             merger_fc1: self.merger_fc1.as_borrowed(),
             merger_fc2: self.merger_fc2.as_borrowed(),
         }
@@ -215,47 +224,24 @@ impl OwnedVisionTowerWeights {
     pub fn synthetic(shape: VisionTowerShape, block_count: usize) -> Self {
         let merger_in = shape.merger_input_channels();
         let one_fp16 = 0x3c00_u16;
-        let block = OwnedVisionBlock {
-            norm1: OwnedVisionLayerNorm {
-                weight_fp16: vec![one_fp16; shape.hidden_channels],
-                bias_fp16: deterministic_fp16(shape.hidden_channels, 3, 0.05),
-            },
-            qkv: OwnedVisionAffine {
-                weight_fp16: deterministic_fp16(
-                    shape.hidden_channels * 3 * shape.hidden_channels,
-                    4,
-                    0.2,
-                ),
-                bias_fp16: deterministic_fp16(shape.hidden_channels * 3, 5, 0.05),
-            },
-            attn_proj: OwnedVisionAffine {
-                weight_fp16: deterministic_fp16(
-                    shape.hidden_channels * shape.hidden_channels,
-                    6,
-                    0.2,
-                ),
-                bias_fp16: deterministic_fp16(shape.hidden_channels, 7, 0.05),
-            },
-            norm2: OwnedVisionLayerNorm {
-                weight_fp16: vec![one_fp16; shape.hidden_channels],
-                bias_fp16: deterministic_fp16(shape.hidden_channels, 8, 0.05),
-            },
-            mlp_fc1: OwnedVisionAffine {
-                weight_fp16: deterministic_fp16(
-                    shape.intermediate_channels * shape.hidden_channels,
-                    9,
-                    0.2,
-                ),
-                bias_fp16: deterministic_fp16(shape.intermediate_channels, 10, 0.05),
-            },
-            mlp_fc2: OwnedVisionAffine {
-                weight_fp16: deterministic_fp16(
-                    shape.hidden_channels * shape.intermediate_channels,
-                    11,
-                    0.2,
-                ),
-                bias_fp16: deterministic_fp16(shape.hidden_channels, 12, 0.05),
-            },
+        let block = synthetic_vision_block(shape, one_fp16);
+        let (class_token_fp16, pre_norm, merger_norm) = match shape.variant {
+            VisionTowerVariant::Qwen3_5 => (
+                None,
+                None,
+                Some(OwnedVisionLayerNorm {
+                    weight_fp16: vec![one_fp16; shape.hidden_channels],
+                    bias_fp16: deterministic_fp16(shape.hidden_channels, 13, 0.05),
+                }),
+            ),
+            VisionTowerVariant::Inkling2 => (
+                Some(deterministic_fp16(shape.hidden_channels, 18, 0.1)),
+                Some(OwnedVisionLayerNorm {
+                    weight_fp16: vec![one_fp16; shape.hidden_channels],
+                    bias_fp16: deterministic_fp16(shape.hidden_channels, 19, 0.05),
+                }),
+                None,
+            ),
         };
         Self {
             patch_embed: OwnedVisionAffine {
@@ -266,11 +252,10 @@ impl OwnedVisionTowerWeights {
                 ),
                 bias_fp16: deterministic_fp16(shape.hidden_channels, 2, 0.1),
             },
+            class_token_fp16,
+            pre_norm,
             blocks: vec![block; block_count],
-            merger_norm: OwnedVisionLayerNorm {
-                weight_fp16: vec![one_fp16; shape.hidden_channels],
-                bias_fp16: deterministic_fp16(shape.hidden_channels, 13, 0.05),
-            },
+            merger_norm,
             merger_fc1: OwnedVisionAffine {
                 weight_fp16: deterministic_fp16(merger_in * merger_in, 14, 0.15),
                 bias_fp16: deterministic_fp16(merger_in, 15, 0.05),
@@ -280,6 +265,47 @@ impl OwnedVisionTowerWeights {
                 bias_fp16: deterministic_fp16(shape.output_channels, 17, 0.05),
             },
         }
+    }
+}
+
+fn synthetic_vision_block(shape: VisionTowerShape, one_fp16: u16) -> OwnedVisionBlock {
+    OwnedVisionBlock {
+        norm1: OwnedVisionLayerNorm {
+            weight_fp16: vec![one_fp16; shape.hidden_channels],
+            bias_fp16: deterministic_fp16(shape.hidden_channels, 3, 0.05),
+        },
+        qkv: OwnedVisionAffine {
+            weight_fp16: deterministic_fp16(
+                shape.hidden_channels * 3 * shape.hidden_channels,
+                4,
+                0.2,
+            ),
+            bias_fp16: deterministic_fp16(shape.hidden_channels * 3, 5, 0.05),
+        },
+        attn_proj: OwnedVisionAffine {
+            weight_fp16: deterministic_fp16(shape.hidden_channels * shape.hidden_channels, 6, 0.2),
+            bias_fp16: deterministic_fp16(shape.hidden_channels, 7, 0.05),
+        },
+        norm2: OwnedVisionLayerNorm {
+            weight_fp16: vec![one_fp16; shape.hidden_channels],
+            bias_fp16: deterministic_fp16(shape.hidden_channels, 8, 0.05),
+        },
+        mlp_fc1: OwnedVisionAffine {
+            weight_fp16: deterministic_fp16(
+                shape.intermediate_channels * shape.hidden_channels,
+                9,
+                0.2,
+            ),
+            bias_fp16: deterministic_fp16(shape.intermediate_channels, 10, 0.05),
+        },
+        mlp_fc2: OwnedVisionAffine {
+            weight_fp16: deterministic_fp16(
+                shape.hidden_channels * shape.intermediate_channels,
+                11,
+                0.2,
+            ),
+            bias_fp16: deterministic_fp16(shape.hidden_channels, 12, 0.05),
+        },
     }
 }
 

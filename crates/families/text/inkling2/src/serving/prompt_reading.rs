@@ -116,15 +116,45 @@ impl Inkling2InferenceExecution {
         let stretch_token_ids = active_request.input_token_ids
             [read_stretch.prefill_start..read_stretch.prefill_end]
             .to_vec();
-        if read_stretch.prefill_end < prompt_token_count {
-            return model.read_prompt_chunk(active_request, &stretch_token_ids);
+        let tap_layer_ids =
+            text_generation::speculative::speculative_decode_driver::prepare_prompt_stretch_tap_capture(
+                model,
+                active_request,
+                read_stretch.prefill_start,
+                read_stretch.token_count(),
+                prompt_token_count,
+                super::speculative_drafting::MAX_PROMPT_TAP_HORIZON_ROWS,
+            )
+            .map(|(ids, _)| ids)
+            .unwrap_or_default();
+        let first_tap_position = i32::try_from(active_request.next_position_tokens).unwrap_or(0);
+        let captured_taps = if read_stretch.prefill_end < prompt_token_count {
+            model.read_prompt_chunk_with_taps(active_request, &stretch_token_ids, &tap_layer_ids)?
+        } else {
+            let (final_logits, taps) = model.next_token_logits_with_taps(
+                active_request,
+                &stretch_token_ids,
+                &tap_layer_ids,
+            )?;
+            let first_reply_token = active_request.build_generated_token(model, &final_logits)?;
+            model
+                .async_evaluate_generation(
+                    &first_reply_token,
+                    &active_request.request_decoder_state,
+                )
+                .map_err(InferenceEngineError::from)?;
+            active_request.set_pending_generated_token(first_reply_token);
+            taps
+        };
+        if !tap_layer_ids.is_empty() {
+            text_generation::speculative::speculative_decode_driver::append_prompt_stretch_taps(
+                model,
+                active_request,
+                &captured_taps,
+                first_tap_position,
+                super::speculative_drafting::MAX_PROMPT_TAP_HORIZON_ROWS,
+            );
         }
-        let final_logits = model.next_token_logits(active_request, &stretch_token_ids)?;
-        let first_reply_token = active_request.build_generated_token(model, &final_logits)?;
-        model
-            .async_evaluate_generation(&first_reply_token, &active_request.request_decoder_state)
-            .map_err(InferenceEngineError::from)?;
-        active_request.set_pending_generated_token(first_reply_token);
         Ok(())
     }
 }

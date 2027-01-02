@@ -4,9 +4,14 @@
 //! budget's. This type joins them to the MLX runtime and answers the
 //! loop's questions about the model.
 
+use std::cell::RefCell;
+
 use engine_core::memory::MemoryReserveSnapshot;
+use engine_core::speculative_decoding::draft_policy::DraftPolicy;
 use engine_core::{AstroDecoderStateCacheLayout, InferenceEngineError};
-use ipc_protocol::{ExpertLayerSeatingCounts, ExpertMemoryMode};
+use ipc_protocol::{
+    DraftModelStatus, DraftingSkipReason, ExpertLayerSeatingCounts, ExpertMemoryMode,
+};
 use memory_policy::ledger::LedgerReading;
 use memory_policy::telemetry::{ExpertResidencyTelemetry, MlxActiveMemoryBreakdown};
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs};
@@ -17,6 +22,10 @@ use text_generation::execution_error::TextExecutionError;
 use text_generation::model::TextServingModel;
 use text_generation::model::memory_breakdown::TextModelMemoryOwnership;
 use text_generation::model::text_model::TextModel;
+use text_generation::serving_shell::draft_cost_ledger::HybridDraftRoundCostLedger;
+use text_generation::speculative::draft_round_target::DrafterRoomDecision;
+use text_generation::speculative::engine_draft_runtime::SpeculativeDraftRuntime;
+use text_generation::speculative::speculative_decode_driver::SpeculativeDecodeModel;
 use text_generation::{RequestDecoderStateStack, TextInferenceRequest};
 
 use super::engine::Inkling2EngineRequest;
@@ -51,6 +60,12 @@ pub struct Inkling2LoadedModel {
     /// What that family state saves in the `astro_ssd_prompt_cache`: one
     /// entry per memory slot of the forward plan.
     persistence_layout: AstroDecoderStateCacheLayout,
+    /// Hosted DFlash2 speculative drafter, when one pairs and fits under the limit.
+    draft_runtime: Option<SpeculativeDraftRuntime>,
+    draft_model_status: DraftModelStatus,
+    draft_load_skip_reason: Option<DraftingSkipReason>,
+    draft_cost_ledger: HybridDraftRoundCostLedger,
+    draft_policy: RefCell<Option<DraftPolicy>>,
 }
 
 impl Inkling2LoadedModel {
@@ -69,9 +84,11 @@ impl Inkling2LoadedModel {
             request_cost: RequestMemoryCost::of(description, &ForwardPlan::for_pack(description)),
             prompt_chunk_tokens: prompt_chunk_tokens as u64,
             picture_cost: match picture_tower {
-                Some(picture_tower) => {
-                    PictureMemoryCost::of(description, picture_tower.payload_bytes())
-                }
+                Some(picture_tower) => PictureMemoryCost::of_with_ane_limit(
+                    description,
+                    picture_tower.payload_bytes(),
+                    picture_tower.ane_max_patch_count(),
+                ),
                 None => None,
             },
         }
@@ -101,7 +118,108 @@ impl Inkling2LoadedModel {
             runtime,
             model,
             picture_tower,
+            draft_runtime: None,
+            draft_model_status: DraftModelStatus::None,
+            draft_load_skip_reason: None,
+            draft_cost_ledger: HybridDraftRoundCostLedger::new(),
+            draft_policy: RefCell::new(None),
         })
+    }
+
+    pub(super) fn language_model(&self) -> &LanguageModel {
+        &self.model
+    }
+
+    pub(super) fn draft_runtime(&self) -> Option<&SpeculativeDraftRuntime> {
+        self.draft_runtime.as_ref()
+    }
+
+    pub(super) fn draft_model_status(&self) -> &DraftModelStatus {
+        &self.draft_model_status
+    }
+
+    pub(super) fn neural_engine_vision_status(
+        &self,
+    ) -> Option<ipc_protocol::NeuralEngineVisionStatus> {
+        self.picture_tower
+            .as_ref()
+            .and_then(PictureTower::neural_engine_vision_status)
+    }
+
+    pub(super) fn poll_changed_neural_engine_vision_status(
+        &mut self,
+    ) -> Option<ipc_protocol::NeuralEngineVisionStatus> {
+        self.picture_tower
+            .as_mut()
+            .and_then(PictureTower::poll_changed_neural_engine_vision_status)
+    }
+
+    pub(super) fn draft_load_skip_reason(&self) -> Option<DraftingSkipReason> {
+        self.draft_load_skip_reason
+    }
+
+    pub(super) fn draft_cost_ledger(&self) -> &HybridDraftRoundCostLedger {
+        &self.draft_cost_ledger
+    }
+
+    pub(super) fn draft_policy(&self) -> &RefCell<Option<DraftPolicy>> {
+        &self.draft_policy
+    }
+
+    pub(super) fn install_draft_runtime(
+        &mut self,
+        draft_runtime: Option<SpeculativeDraftRuntime>,
+        draft_model_status: DraftModelStatus,
+        draft_load_skip_reason: Option<DraftingSkipReason>,
+    ) {
+        self.draft_runtime = draft_runtime;
+        self.draft_model_status = draft_model_status;
+        self.draft_load_skip_reason = draft_load_skip_reason;
+        self.ensure_draft_policy();
+    }
+
+    pub(super) fn is_streamed_moe(&self) -> bool {
+        self.model.experts_per_layer() > 0
+            && self.expert_memory_mode() != ExpertMemoryMode::Resident
+    }
+
+    /// Reclaims streamed-expert cache headroom if needed so a paired DFlash2
+    /// drafter can load cleanly under the active memory limit.
+    pub(super) fn make_room_for_drafter(&mut self, required_bytes: u64) -> DrafterRoomDecision {
+        let limit_bytes = self.runtime.memory_limits().active_memory_limit_bytes() as u64;
+        let needed_with_drafter = self
+            .memory_budget
+            .floor_bytes()
+            .saturating_add(required_bytes);
+        if self.is_streamed_moe()
+            && self
+                .hold_experts_beside(needed_with_drafter, limit_bytes)
+                .is_ok()
+        {
+            let _ = self
+                .runtime
+                .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+        }
+        let Ok(snapshot) = self.runtime.memory_snapshot() else {
+            return DrafterRoomDecision::Unsupported;
+        };
+        let active_bytes = u64::try_from(snapshot.active_memory_bytes()).unwrap_or(0);
+        let free_bytes = limit_bytes.saturating_sub(active_bytes);
+        if free_bytes >= required_bytes {
+            DrafterRoomDecision::RoomSecured
+        } else {
+            DrafterRoomDecision::InsufficientRoom {
+                free_bytes,
+                required_bytes,
+            }
+        }
+    }
+
+    pub(super) fn embed_tokens_for_verify(
+        &self,
+        token_ids: &[u32],
+    ) -> Result<MlxArray, TextExecutionError> {
+        self.embedded(token_ids, None)
     }
 
     pub(super) fn memory_budget(&self) -> ResidentMemoryBudget {
@@ -226,22 +344,30 @@ impl Inkling2LoadedModel {
     }
 
     /// Reads one prompt chunk that is not the prompt's last, putting the
-    /// request's picture rows in place of the chunk's image tokens.
-    pub(super) fn read_prompt_chunk(
+    /// request's picture rows in place of the chunk's image tokens, and
+    /// optionally capturing DFlash2 hidden-state taps.
+    pub(super) fn read_prompt_chunk_with_taps(
         &self,
         request: &mut Inkling2EngineRequest,
         token_ids: &[u32],
-    ) -> Result<(), InferenceEngineError> {
-        self.forward_request_chunk(request, token_ids, ForwardOutput::Nothing)?;
-        Ok(())
+        tap_layer_ids: &[i32],
+    ) -> Result<Vec<MlxArray>, InferenceEngineError> {
+        let (_, taps) = self.forward_request_chunk_with_taps(
+            request,
+            token_ids,
+            ForwardOutput::Nothing,
+            tap_layer_ids,
+        )?;
+        Ok(taps)
     }
 
-    fn forward_request_chunk(
+    fn forward_request_chunk_with_taps(
         &self,
         request: &mut Inkling2EngineRequest,
         token_ids: &[u32],
         forward_output: ForwardOutput,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        tap_layer_ids: &[i32],
+    ) -> Result<(Option<MlxArray>, Vec<MlxArray>), TextExecutionError> {
         let picture_rows = match &request.visual_embeddings {
             Some(picture_rows) => Some(PictureRowCursor {
                 picture_rows,
@@ -250,24 +376,34 @@ impl Inkling2LoadedModel {
             }),
             None => None,
         };
-        self.forward(
+        self.forward_with_taps(
             token_ids,
             picture_rows,
             &mut request.request_decoder_state,
             forward_output,
+            tap_layer_ids,
             &mut request.performance_attribution,
         )
     }
 
     /// Reads `token_ids` on top of what the request remembers and returns
-    /// the scores for the token after them, still lazy.
-    pub(super) fn next_token_logits(
+    /// the scores for the token after them, still lazy, plus any requested
+    /// draft hidden-state taps.
+    pub(super) fn next_token_logits_with_taps(
         &self,
         request: &mut Inkling2EngineRequest,
         token_ids: &[u32],
-    ) -> Result<MlxArray, InferenceEngineError> {
-        self.forward_request_chunk(request, token_ids, ForwardOutput::NextTokenLogits)?
-            .ok_or_else(|| fatal_runtime_error("a forward asked for logits returned none"))
+        tap_layer_ids: &[i32],
+    ) -> Result<(MlxArray, Vec<MlxArray>), InferenceEngineError> {
+        let (logits, taps) = self.forward_request_chunk_with_taps(
+            request,
+            token_ids,
+            ForwardOutput::NextTokenLogits,
+            tap_layer_ids,
+        )?;
+        let logits = logits
+            .ok_or_else(|| fatal_runtime_error("a forward asked for logits returned none"))?;
+        Ok((logits, taps))
     }
 
     /// What a new request carries: the shell's stack with this family's
@@ -328,31 +464,56 @@ impl Inkling2LoadedModel {
         forward_output: ForwardOutput,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
+        Ok(self
+            .forward_with_taps(
+                token_ids,
+                picture_rows,
+                request_decoder_state,
+                forward_output,
+                &[],
+                performance_attribution,
+            )?
+            .0)
+    }
+
+    fn forward_with_taps(
+        &self,
+        token_ids: &[u32],
+        picture_rows: Option<PictureRowCursor<'_>>,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        forward_output: ForwardOutput,
+        tap_layer_ids: &[i32],
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<(Option<MlxArray>, Vec<MlxArray>), TextExecutionError> {
         let graph_evaluation = if token_ids.len() > 1 {
             GraphEvaluation::AfterEachLayer
         } else {
             GraphEvaluation::Deferred
         };
         let embeddings = self.embedded(token_ids, picture_rows)?;
-        let output_rows = self.model.forward_chunk(
+        let output = self.model.forward_chunk_with_taps(
             &self.runtime,
             &embeddings,
             Inkling2RequestMemory::of_request(request_decoder_state)?,
             graph_evaluation,
+            tap_layer_ids,
             performance_attribution,
         )?;
         if forward_output == ForwardOutput::Nothing {
-            return Ok(None);
+            return Ok((None, output.hidden_state_taps));
         }
-        let token_count = output_rows.shape()[1];
-        let hidden_size = output_rows.shape()[2];
+        let token_count = output.final_rows.shape()[1];
+        let hidden_size = output.final_rows.shape()[2];
         let last_row = self.runtime.slice(
-            &output_rows,
+            &output.final_rows,
             &[0, token_count - 1, 0],
             &[1, token_count, hidden_size],
             &[1, 1, 1],
         )?;
-        Ok(Some(self.model.scored_logits(&self.runtime, &last_row)?))
+        Ok((
+            Some(self.model.scored_logits(&self.runtime, &last_row)?),
+            output.hidden_state_taps,
+        ))
     }
 }
 

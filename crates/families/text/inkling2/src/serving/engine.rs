@@ -8,14 +8,14 @@ use text_generation::generation_loop::execution_core::{TextExecutionCore, TextEx
 
 use super::loaded_model::Inkling2LoadedModel;
 use super::pack_artifact::ValidatedInkling2Artifact;
+use super::speculative_drafting::Inkling2RequestExtension;
 
-/// The loop's core for this family. The two unit types are the request
-/// state and the start-up settings only this engine would keep; it keeps
-/// neither.
+/// The loop's core for this family.
 pub(super) type Inkling2ExecutionCore =
-    TextExecutionCore<Inkling2LoadedModel, (), ValidatedInkling2Artifact>;
+    TextExecutionCore<Inkling2LoadedModel, Inkling2RequestExtension, ValidatedInkling2Artifact>;
 
-pub(super) type Inkling2EngineRequest = text_generation::engine_request::TextEngineRequest<()>;
+pub(super) type Inkling2EngineRequest =
+    text_generation::engine_request::TextEngineRequest<Inkling2RequestExtension>;
 
 /// Everything the engine keeps between steps: the shared core holds the
 /// loaded model, the active request and the limits it started with.
@@ -29,7 +29,7 @@ pub type Inkling2TextEngine = MlxInferenceEngine<Inkling2InferenceExecution>;
 impl TextExecutionCoreOwner for Inkling2InferenceExecution {
     type Artifact = ValidatedInkling2Artifact;
     type Model = Inkling2LoadedModel;
-    type RequestExtension = ();
+    type RequestExtension = Inkling2RequestExtension;
 
     fn execution_core(&self) -> &Inkling2ExecutionCore {
         &self.core
@@ -50,6 +50,18 @@ impl TextEngineConstruction for Inkling2InferenceExecution {
 
 impl MlxInferenceExecution for Inkling2InferenceExecution {
     type Request = TextInferenceRequest;
+    const PREPARES_NEURAL_ENGINE_PROGRAMS: bool = true;
 
     text_generation::text_shared_inference_execution_methods!(Inkling2InferenceExecution);
+
+    fn poll_live_neural_engine_telemetry(
+        &mut self,
+    ) -> engine_core::inference_engine::contract::LiveNeuralEngineTelemetryUpdate {
+        let vision_status = self
+            .core
+            .model
+            .as_mut()
+            .and_then(Inkling2LoadedModel::poll_changed_neural_engine_vision_status);
+        (None, vision_status)
+    }
 }

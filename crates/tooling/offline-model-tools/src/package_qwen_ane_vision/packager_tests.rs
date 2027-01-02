@@ -8,7 +8,7 @@ use model_discovery::families::qwen4_hybrid::{
 };
 use serde_json::{Map, Value, json};
 
-use super::arguments::PackageQwenAneVisionArguments;
+use super::arguments::{PackageQwenAneVisionArguments, parse_qwen_ane_vision_arguments};
 use super::packager::package_hybrid_qwen_ane_vision;
 use super::safetensors_stripper::clone_language_model_without_gpu_vision;
 
@@ -230,16 +230,16 @@ fn build_synthetic_multimodal_qwen_source(directory: &Path, dedicated_vision_sha
 
 #[test]
 fn should_parse_arguments_and_reject_missing_or_identical_directories() {
-    assert!(PackageQwenAneVisionArguments::parse(&[]).is_err());
+    assert!(parse_qwen_ane_vision_arguments(&[]).is_err());
     let same_dir = vec![
         "--source".to_owned(),
         "/tmp/model".to_owned(),
         "--output".to_owned(),
         "/tmp/model".to_owned(),
     ];
-    assert!(PackageQwenAneVisionArguments::parse(&same_dir).is_err());
+    assert!(parse_qwen_ane_vision_arguments(&same_dir).is_err());
 
-    let defaults = PackageQwenAneVisionArguments::parse(&[
+    let defaults = parse_qwen_ane_vision_arguments(&[
         "--source".to_owned(),
         "/tmp/src".to_owned(),
         "--output".to_owned(),
@@ -252,7 +252,7 @@ fn should_parse_arguments_and_reject_missing_or_identical_directories() {
         QwenAneVisionAttentionTiling::SplitHead4dQueryTiled
     );
 
-    let valid = PackageQwenAneVisionArguments::parse(&[
+    let valid = parse_qwen_ane_vision_arguments(&[
         "--source".to_owned(),
         "/tmp/src".to_owned(),
         "--output".to_owned(),
@@ -290,7 +290,7 @@ fn should_parse_pure_ane_attention_tiling_flags_and_reject_unknown_values() {
         ("adaptive", QwenAneVisionAttentionTiling::AdaptiveSram),
         ("untiled", QwenAneVisionAttentionTiling::Untiled),
     ] {
-        let parsed = PackageQwenAneVisionArguments::parse(&[
+        let parsed = parse_qwen_ane_vision_arguments(&[
             "--source".to_owned(),
             "/tmp/src".to_owned(),
             "--output".to_owned(),
@@ -303,7 +303,7 @@ fn should_parse_pure_ane_attention_tiling_flags_and_reject_unknown_values() {
     }
 
     assert!(
-        PackageQwenAneVisionArguments::parse(&[
+        parse_qwen_ane_vision_arguments(&[
             "--source".to_owned(),
             "/tmp/src".to_owned(),
             "--output".to_owned(),
