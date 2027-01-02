@@ -24,8 +24,6 @@ const GRANDFATHERED_KERNEL_ALLOCA_BUDGETS: &[(&str, usize)] = &[
     ("astro_primitive_moe_decode_gate_up_topk", 688),
     ("astro_primitive_moe_decode_shared_down", 208),
     ("astro_primitive_moe_softmax_topk", 272),
-    ("astro_primitive_quantized_kv_prefill_sdpa", 416),
-    ("astro_primitive_quantized_kv_tree_attention_partials", 176),
     (
         "astro_primitive_row_exact_tree_attention_one_row_partials",
         256,

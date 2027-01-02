@@ -175,7 +175,6 @@ fn should_resolve_configured_and_derived_block_token_counts_and_reject_invalid_b
 #[test]
 fn should_size_fitting_user_blocks_and_grow_automatic_blocks_within_ssd_quota() {
     let astro_decoder_state_cache_layout = synthetic_hybrid_layout(8);
-    let format_tag = astro_decoder_state_cache_layout.kv_format().format_tag();
 
     let user_geometry = block_file_geometry_within_ssd_quota(
         16,
@@ -191,7 +190,6 @@ fn should_size_fitting_user_blocks_and_grow_automatic_blocks_within_ssd_quota() 
         user_geometry.sequence_state_file_bytes,
         exact_state_file_bytes(
             16,
-            format_tag,
             astro_decoder_state_cache_layout.sequence_tensor_layouts(),
         )
         .expect("sequence file size")
@@ -200,7 +198,6 @@ fn should_size_fitting_user_blocks_and_grow_automatic_blocks_within_ssd_quota() 
         user_geometry.boundary_state_file_bytes,
         exact_state_file_bytes(
             16,
-            format_tag,
             astro_decoder_state_cache_layout.boundary_tensor_layouts(),
         )
         .expect("boundary file size")

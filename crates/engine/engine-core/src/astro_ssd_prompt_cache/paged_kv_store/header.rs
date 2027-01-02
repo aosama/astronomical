@@ -9,14 +9,13 @@ use crate::async_storage_io::{STORAGE_PAGE_ALIGNMENT_BYTES, StorageIoError};
 /// `4096` and every subsequent slot aligns to an integer multiple of 4 KiB.
 pub const PAGED_KV_HEADER_BYTES: usize = STORAGE_PAGE_ALIGNMENT_BYTES;
 
-/// Binary format version for `PagedKvStore` block files (v2 adds `kv_format_id`).
-pub const PAGED_KV_FORMAT_VERSION: u32 = 2;
-
-const MAX_SUPPORTED_KV_FORMAT_ID: u32 = 3;
+/// Binary format version for `PagedKvStore` block files (v3 removes quantized
+/// `kv_format_id`, keeping `PagedKvStore` strictly lossless 16-bit).
+pub const PAGED_KV_FORMAT_VERSION: u32 = 3;
 
 const PAGED_KV_MAGIC: [u8; 8] = *b"ASPKV001";
-const HEADER_CRC_OFFSET: usize = 44;
-const HEADER_FIELD_BYTES: usize = 48;
+const HEADER_CRC_OFFSET: usize = 40;
+const HEADER_FIELD_BYTES: usize = 44;
 
 /// Rounds `payload_bytes` up to the next positive multiple of 4,096 bytes.
 #[must_use]
@@ -42,9 +41,6 @@ pub struct PagedKvStoreHeader {
     pub tokens_per_block: u32,
     pub head_dim: u32,
     pub element_bytes: u32,
-    /// Quantized KV format ID matching `AstroDecoderStateCacheKvFormat::metal_format_id()`
-    /// (`0 = Unquantized`, `1 = Int8`, `2 = K8V5`, `3 = Kv4`).
-    pub kv_format_id: u32,
 }
 
 /// Typed errors returned by `PagedKvStore` creation, validation, writing, and
@@ -107,17 +103,9 @@ impl PagedKvStoreHeader {
             tokens_per_block,
             head_dim,
             element_bytes,
-            kv_format_id: 0,
         };
         header.validate()?;
         Ok(header)
-    }
-
-    /// Returns this header tagged with an explicit quantized KV format ID.
-    #[must_use]
-    pub const fn with_kv_format_id(mut self, kv_format_id: u32) -> Self {
-        self.kv_format_id = kv_format_id;
-        self
     }
 
     /// Validates 4 KiB alignment and positive geometry invariants.
@@ -151,11 +139,6 @@ impl PagedKvStoreHeader {
                 description: "layer, head, block-token, head-dim, and element byte fields must be positive",
             });
         }
-        if self.kv_format_id > MAX_SUPPORTED_KV_FORMAT_ID {
-            return Err(PagedKvStoreError::InvalidHeader {
-                description: "kv_format_id must be 0 (unquantized), 1 (int8), 2 (k8v5), or 3 (kv4)",
-            });
-        }
         Ok(())
     }
 
@@ -182,7 +165,6 @@ impl PagedKvStoreHeader {
         page[28..32].copy_from_slice(&self.tokens_per_block.to_le_bytes());
         page[32..36].copy_from_slice(&self.head_dim.to_le_bytes());
         page[36..40].copy_from_slice(&self.element_bytes.to_le_bytes());
-        page[40..44].copy_from_slice(&self.kv_format_id.to_le_bytes());
         let crc = compute_header_crc32(&page[0..HEADER_CRC_OFFSET]);
         page[HEADER_CRC_OFFSET..HEADER_FIELD_BYTES].copy_from_slice(&crc.to_le_bytes());
         page
@@ -222,7 +204,6 @@ impl PagedKvStoreHeader {
             tokens_per_block: read_u32_le(page, 28),
             head_dim: read_u32_le(page, 32),
             element_bytes: read_u32_le(page, 36),
-            kv_format_id: read_u32_le(page, 40),
         };
         header.validate()?;
         Ok(header)

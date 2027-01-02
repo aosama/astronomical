@@ -152,23 +152,6 @@ impl Qwen3_5ModelBase {
         &self.config
     }
 
-    /// Returns the active `astro_decoder_state_cache` KV precision format.
-    #[must_use]
-    pub const fn active_kv_cache_format(
-        &self,
-    ) -> memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat {
-        self.astro_decoder_state_cache_layout.kv_format()
-    }
-
-    pub fn quantized_kv_kernels(
-        &self,
-    ) -> Option<&crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels>
-    {
-        self.optional_accelerators
-            .quantized_kv_attention_kernels
-            .as_ref()
-    }
-
     /// Returns the full-attention logit scale (`1 / sqrt(head_dim)` multiplied
     /// by YaRN `mscale^2` when target YaRN RoPE scaling is active).
     #[must_use]

@@ -184,15 +184,6 @@ fn should_reject_a_foreign_storage_contract_fingerprint_before_payload_use() {
 }
 
 #[test]
-fn should_reject_mismatched_kv_cache_format_header_before_payload_use() {
-    assert_rejected_after_metadata_override(
-        "mismatched-kv-format.safetensors",
-        "kv_cache_format",
-        "k8v5".to_owned(),
-    );
-}
-
-#[test]
 fn should_reject_a_previous_disposable_format_version() {
     let astro_ssd_prompt_cache_model_contract =
         qwen3_5_moe::astro_ssd_prompt_cache_model_contract();
@@ -205,7 +196,7 @@ fn should_reject_a_previous_disposable_format_version() {
         None,
         None,
     );
-    replace_metadata_value(&sequence_state_file_path, "format_version", "12".to_owned());
+    replace_metadata_value(&sequence_state_file_path, "format_version", "14".to_owned());
 
     let sequence_state_file =
         File::open(&sequence_state_file_path).expect("the generated old-format file should reopen");
@@ -216,7 +207,7 @@ fn should_reject_a_previous_disposable_format_version() {
     )
     .expect_err("the old disposable format must be rejected");
 
-    assert!(rejection.to_string().contains("expected 14"));
+    assert!(rejection.to_string().contains("expected 15"));
 }
 
 fn write_contract_generated_file(
@@ -284,13 +275,9 @@ fn write_contract_generated_file(
     header_entries.insert(
         "__metadata__".to_owned(),
         json!({
-            "format_version": "14",
+            "format_version": "15",
             "block_token_count": astro_ssd_prompt_cache_model_contract.block_token_count().to_string(),
             "storage_contract_fingerprint": astro_ssd_prompt_cache_model_contract.storage_contract_fingerprint_hex(),
-            "kv_cache_format": astro_ssd_prompt_cache_model_contract
-                .astro_decoder_state_cache_layout()
-                .kv_format()
-                .format_tag(),
         }),
     );
     let header_bytes = serde_json::to_vec(&Value::Object(header_entries))

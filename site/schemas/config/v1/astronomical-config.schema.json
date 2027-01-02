@@ -19,7 +19,7 @@
     "tuning": [
         {"title": "Generation", "description": "How this model writes when a request does not say. A request's own values always win.", "settings": ["generation_defaults.temperature", "generation_defaults.top_p", "generation_defaults.repetition_penalty", "generation_defaults.maximum_output_tokens"]},
         {"title": "Limits", "description": "Ceilings for this model that sit below what the model file allows.", "settings": ["limits.maximum_context_tokens"]},
-        {"title": "Prompt processing", "description": "How a prompt is split into pieces while the model reads it. These trade memory for speed.", "tier": "advanced", "settings": ["chunking.prompt_processing_chunk_size_tokens", "chunking.fixed_ssd_streaming_prompt_processing_chunk_size_tokens", "chunking.prefill_graph_submission_layer_interval", "chunking.full_attention_key_value_growth_tokens", "chunking.kv_cache_format", "chunking.neural_engine_prefill_mode"]},
+        {"title": "Prompt processing", "description": "How a prompt is split into pieces while the model reads it. These trade memory for speed.", "tier": "advanced", "settings": ["chunking.prompt_processing_chunk_size_tokens", "chunking.fixed_ssd_streaming_prompt_processing_chunk_size_tokens", "chunking.prefill_graph_submission_layer_interval", "chunking.full_attention_key_value_growth_tokens", "chunking.neural_engine_prefill_mode"]},
         {"title": "Prompt cache blocks", "description": "How a prompt is divided when it is stored in the prompt cache.", "tier": "advanced", "settings": ["chunking.ssd_prompt_cache_block_tokens", "chunking.ssd_prompt_cache_common_prefix_stride_blocks"]},
         {"title": "SSD streaming", "description": "Used only while part of a model is read from the SSD because it does not fit in memory.", "tier": "advanced", "settings": ["chunking.experimental_ssd_paging_generation_graph_submission_layer_interval"]},
         {"title": "Speculative decoding", "description": "Drafting more than one token at a time, with the model's own prediction head or a small helper model installed beside it.", "tier": "advanced", "settings": ["chunking.multi_token_prediction_draft_tokens", "chunking.speculative_decoding_block_length_tokens"]},
@@ -274,15 +274,6 @@
           },
           "description": "Enables pre-baked Apple Neural Engine text-prefill slices on hybrid models shipping astronomical-ane-prefill.json (#3684). \"on\" (default) automatically engages the fastest available ANE slice in the checkpoint (Concurrent Overlap with FP16 Shared Expert + GDN in_proj_z, falling back cleanly to Attention-IN or Mixer OUT on older checkpoints), delivering faster prompt prefill with cooler GPU thermals as a natural byproduct and zero decode overhead. Switch to \"off\" anytime to run all text prefill on the GPU. Ignored on GPU-only models.",
           "x-astronomical-explanation": "Uses the Apple Neural Engine alongside the GPU during prompt reading on models with pre-baked Neural Engine layers, keeping your Mac faster and cooler with no impact on reply speed. Switch to Off to run all prompt reading on the GPU.",
-          "x-astronomical-apply-mode": "model-reload"
-        },
-        "kv_cache_format": {
-          "title": "Decoder KV precision",
-          "type": "string",
-          "enum": ["auto", "unquantized", "int8", "k8v5", "kv4"],
-          "default": "auto",
-          "description": "Precision used to store full-attention keys and values in astro_decoder_state_cache. Automatic keeps native 16-bit when headroom is ample and transitions to symmetric int8 or Walsh-Hadamard k8v5 under long-context memory pressure; kv4 is opt-in for extreme contexts.",
-          "x-astronomical-explanation": "Chooses how tightly the model compresses conversation history in memory. Automatic keeps full 16-bit precision when memory is plentiful and compresses long conversations to save memory and speed up reading long history.",
           "x-astronomical-apply-mode": "model-reload"
         },
         "ssd_prompt_cache_block_tokens": {

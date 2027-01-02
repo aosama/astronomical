@@ -8,8 +8,7 @@ use ipc_protocol::WorkerDecodeAstroExpertCachePolicy;
 use runtime_integration::MlxRuntime;
 
 use crate::qwen3_5_core::model::loading_geometry::{
-    ExpertPayloadGeometry, measured_astro_decoder_state_cache_layout_with_kv_format,
-    model_memory_facts, resolve_startup_kv_cache_format,
+    ExpertPayloadGeometry, measured_astro_decoder_state_cache_layout, model_memory_facts,
 };
 use crate::qwen3_5_core::model::loading_pipeline::{
     BoundLanguageArtifact, InvariantLinearScales, ModelKernelVerdicts,
@@ -107,17 +106,13 @@ impl Qwen3_5Model {
             decode_astro_expert_cache_policy,
             performance_attribution,
         )?;
-        let (
-            astro_decoder_state_cache_layout,
-            quantized_kv_attention_kernels,
-            quantized_sparse_attention_kernels,
-            target_rope_scaling,
-        ) = prepare_decoder_state_and_rope_resources(
-            &runtime,
-            &bound_sources,
-            &chunking,
-            performance_attribution,
-        )?;
+        let (astro_decoder_state_cache_layout, target_rope_scaling) =
+            prepare_decoder_state_and_rope_resources(
+                &runtime,
+                &bound_sources,
+                &chunking,
+                performance_attribution,
+            )?;
         let astro_ssd_prompt_cache_persistence_layout =
             crate::qwen4_exp::persistence::persistence_layout_from_live_layout(
                 &bound_sources.config,
@@ -157,8 +152,6 @@ impl Qwen3_5Model {
                 ngram_table,
                 startup_kernels,
                 memory_facts,
-                quantized_kv_attention_kernels,
-                quantized_sparse_attention_kernels,
                 target_rope_scaling,
             },
         ))
@@ -213,8 +206,6 @@ impl Qwen3_5Model {
             ngram_table,
             startup_kernels,
             memory_facts,
-            quantized_kv_attention_kernels,
-            quantized_sparse_attention_kernels,
             target_rope_scaling,
         } = loaded_stages;
         let StartupKernelResources {
@@ -250,7 +241,6 @@ impl Qwen3_5Model {
                 );
                 accelerators.gated_delta_chunkwise_nax_kernels =
                     kernel_verdicts.gated_delta_chunkwise_nax_kernels;
-                accelerators.quantized_kv_attention_kernels = quantized_kv_attention_kernels;
                 accelerators.ane_prefill_sidecar = bound_sources.ane_prefill_sidecar;
                 accelerators
             },
@@ -267,11 +257,7 @@ impl Qwen3_5Model {
             key_normalization_scale_weight: invariant_linear_scales.key_normalization_scale_weight,
             target_rope_scaling,
         };
-        crate::qwen4_exp::accelerators::install_flash_next_model_resources(
-            &mut base,
-            ngram_table,
-            quantized_sparse_attention_kernels,
-        );
+        crate::qwen4_exp::accelerators::install_flash_next_model_resources(&mut base, ngram_table);
         if let Some(vision_model) = base.vision_model.as_mut() {
             vision_model.set_vision_in_flight_counter(std::sync::Arc::clone(
                 &base.optional_accelerators.vision_in_flight_count,
@@ -326,12 +312,6 @@ struct LoadedModelStages {
     ngram_table: Option<NgramTable>,
     startup_kernels: StartupKernelResources,
     memory_facts: ModelMemoryFacts,
-    quantized_kv_attention_kernels: Option<
-        crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels,
-    >,
-    quantized_sparse_attention_kernels: Option<
-        crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels,
-    >,
     target_rope_scaling: Option<crate::qwen3_5_core::model::base::PreparedTargetRopeScaling>,
 }
 
@@ -481,8 +461,6 @@ fn build_streaming_expert_budget(
 
 type PreparedDecoderStateAndRopeResources = (
     crate::qwen3_5_text::AstroDecoderStateCacheLayout,
-    Option<crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels>,
-    Option<crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels>,
     Option<crate::qwen3_5_core::model::base::PreparedTargetRopeScaling>,
 );
 
@@ -492,59 +470,17 @@ fn prepare_decoder_state_and_rope_resources(
     chunking: &crate::qwen3_5_text::model::TextModelChunkingConfiguration,
     performance_attribution: &mut PerformanceAttribution,
 ) -> Result<PreparedDecoderStateAndRopeResources, TextExecutionError> {
-    let core_weight_estimate_bytes =
-        crate::qwen3_5_core::model::loading_pipeline::model_core_payload_bytes(
-            &bound_sources.weights,
-            crate::qwen3_5_core::model_math::weights::EmbeddingResidency::Resident,
-            &bound_sources.vision_model,
-        );
-    let streamable_weight_estimate_bytes = match bound_sources.expert_pager.as_ref() {
-        Some(expert_pager) => expert_pager
-            .complete_expert_payload_byte_count()
-            .map_err(|_| TextExecutionError::InvalidInput {
-                description: "complete expert payload byte count overflowed during model load",
-            })?,
-        None => 0,
-    };
-    let active_kv_format = resolve_startup_kv_cache_format(
-        runtime,
+    let astro_decoder_state_cache_layout = measured_astro_decoder_state_cache_layout(
         &bound_sources.config,
         chunking,
-        core_weight_estimate_bytes,
-        streamable_weight_estimate_bytes,
+        &bound_sources.weights,
+        pager_layer_plans(bound_sources.expert_pager.as_ref()),
         performance_attribution,
-    );
-    let astro_decoder_state_cache_layout =
-        measured_astro_decoder_state_cache_layout_with_kv_format(
-            &bound_sources.config,
-            chunking,
-            &bound_sources.weights,
-            pager_layer_plans(bound_sources.expert_pager.as_ref()),
-            active_kv_format,
-            performance_attribution,
-        )?;
-    let quantized_kv_attention_kernels =
-        crate::qwen3_5_core::model::loading_geometry::declare_quantized_kv_kernels(
-            active_kv_format,
-        )?;
-    let quantized_sparse_attention_kernels = if active_kv_format.is_quantized()
-        && bound_sources.config.qwen4_exp_architecture().is_some()
-    {
-        Some(
-            crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels::declare()?,
-        )
-    } else {
-        None
-    };
+    )?;
     let target_rope_scaling =
         crate::qwen3_5_core::model::loading_geometry::prepare_target_rope_scaling(
             runtime,
             &bound_sources.config,
         )?;
-    Ok((
-        astro_decoder_state_cache_layout,
-        quantized_kv_attention_kernels,
-        quantized_sparse_attention_kernels,
-        target_rope_scaling,
-    ))
+    Ok((astro_decoder_state_cache_layout, target_rope_scaling))
 }

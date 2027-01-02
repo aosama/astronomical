@@ -2,7 +2,6 @@
 //! `OffloadedSparseKvSession`.
 
 use engine_core::astro_ssd_prompt_cache::paged_kv_store::{ContiguousKvBlockBatch, PagedKvStore};
-use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError, RetainedEvaluatedArray};
 use text_generation::execution_error::TextExecutionError;
@@ -21,38 +20,17 @@ pub struct OffloadedSparseKvConfig {
     pub tokens_per_block: i32,
     pub head_dim: i32,
     pub dtype: MlxDtype,
-    pub kv_format: AstroDecoderStateCacheKvFormat,
 }
 
 impl OffloadedSparseKvConfig {
-    /// Trailing tensor dimension for packed or unquantized K slabs.
-    pub fn key_slab_width(self) -> Result<i32, TextExecutionError> {
-        if self.kv_format.is_quantized() {
-            let packed_bytes = self
-                .kv_format
-                .packed_key_bytes_per_head(self.head_dim as usize, 2)
-                .ok_or(TextExecutionError::InvalidInput {
-                    description: "unsupported head_dim for quantized sparse offload key slab",
-                })?;
-            Ok(packed_bytes as i32)
-        } else {
-            Ok(self.head_dim)
-        }
+    /// Trailing tensor dimension for lossless K slabs.
+    pub const fn key_slab_width(self) -> i32 {
+        self.head_dim
     }
 
-    /// Trailing tensor dimension for packed or unquantized V slabs.
-    pub fn value_slab_width(self) -> Result<i32, TextExecutionError> {
-        if self.kv_format.is_quantized() {
-            let packed_bytes = self
-                .kv_format
-                .packed_value_bytes_per_head(self.head_dim as usize, 2)
-                .ok_or(TextExecutionError::InvalidInput {
-                    description: "unsupported head_dim for quantized sparse offload value slab",
-                })?;
-            Ok(packed_bytes as i32)
-        } else {
-            Ok(self.head_dim)
-        }
+    /// Trailing tensor dimension for lossless V slabs.
+    pub const fn value_slab_width(self) -> i32 {
+        self.head_dim
     }
 }
 
@@ -95,7 +73,7 @@ fn retain_packed_kv_block_range(
         start_block,
         block_count,
         config,
-        config.key_slab_width()?,
+        config.key_slab_width(),
     )?;
     let contiguous_values = pack_slab_block_range_row_major(
         runtime,
@@ -103,7 +81,7 @@ fn retain_packed_kv_block_range(
         start_block,
         block_count,
         config,
-        config.value_slab_width()?,
+        config.value_slab_width(),
     )?;
     runtime.evaluate_arrays(&[&contiguous_keys, &contiguous_values])?;
     Ok((
@@ -246,7 +224,7 @@ pub(super) fn slice_evaluated_tail_pair(
         start_token,
         end_token,
         config,
-        config.key_slab_width()?,
+        config.key_slab_width(),
     )?;
     let sliced_values = slice_token_range(
         runtime,
@@ -254,7 +232,7 @@ pub(super) fn slice_evaluated_tail_pair(
         start_token,
         end_token,
         config,
-        config.value_slab_width()?,
+        config.value_slab_width(),
     )?;
     runtime.evaluate_arrays(&[&sliced_keys, &sliced_values])?;
     Ok((Some(sliced_keys), Some(sliced_values)))

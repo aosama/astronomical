@@ -21,16 +21,6 @@ pub enum SparseKvSlabLayout {
         head_dim: i32,
         dtype: MlxDtype,
     },
-    /// Separate K and V slabs with distinct trailing widths (used by asymmetric
-    /// quantized `astro_decoder_state_cache` formats such as `K8V5`, where
-    /// packed K and V `UInt8` byte widths differ per token).
-    AsymmetricKeyValue {
-        kv_heads: i32,
-        tokens_per_block: i32,
-        key_width: i32,
-        value_width: i32,
-        dtype: MlxDtype,
-    },
     /// Single shared-KV slab shaped `[pool_slot_count, tokens_per_block, shared_dim]`
     /// (for Design 3 shared-KV MQA models where K and V share one payload buffer).
     SharedRoPeSplit {
@@ -71,16 +61,6 @@ impl SparseKvSlabLayout {
                 head_dim,
                 ..
             } => checked_product(&[kv_heads, tokens_per_block, head_dim], element_bytes),
-            Self::AsymmetricKeyValue {
-                kv_heads,
-                tokens_per_block,
-                key_width,
-                value_width,
-                ..
-            } => {
-                let width = if is_value { value_width } else { key_width };
-                checked_product(&[kv_heads, tokens_per_block, width], element_bytes)
-            }
             Self::SharedRoPeSplit { .. } if is_value => Ok(0),
             Self::SharedRoPeSplit {
                 tokens_per_block,
@@ -99,9 +79,7 @@ impl SparseKvSlabLayout {
     #[must_use]
     pub const fn dtype(&self) -> MlxDtype {
         match *self {
-            Self::SeparateKeyValue { dtype, .. }
-            | Self::AsymmetricKeyValue { dtype, .. }
-            | Self::SharedRoPeSplit { dtype, .. } => dtype,
+            Self::SeparateKeyValue { dtype, .. } | Self::SharedRoPeSplit { dtype, .. } => dtype,
         }
     }
 }
@@ -145,18 +123,6 @@ impl SparseKvPoolSlabs {
                 runtime,
                 [slot_count_i32, kv_heads, tokens_per_block, head_dim],
                 [slot_count_i32, kv_heads, tokens_per_block, head_dim],
-                dtype,
-            )?,
-            SparseKvSlabLayout::AsymmetricKeyValue {
-                kv_heads,
-                tokens_per_block,
-                key_width,
-                value_width,
-                dtype,
-            } => allocate_separate_kv_slabs(
-                runtime,
-                [slot_count_i32, kv_heads, tokens_per_block, key_width],
-                [slot_count_i32, kv_heads, tokens_per_block, value_width],
                 dtype,
             )?,
             SparseKvSlabLayout::SharedRoPeSplit {

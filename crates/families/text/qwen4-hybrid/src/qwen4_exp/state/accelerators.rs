@@ -13,7 +13,6 @@ use super::super::hc_decode_kernels::HcDecodeKernels;
 use super::super::lane_mixing_kernels::LaneMixingKernels;
 use super::super::ngram_table::NgramTable;
 use super::super::sparse_attention_kernels::SparseAttentionKernels;
-use super::super::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels;
 
 /// Optional Flash-Next / Qwen 4 GPU kernel bundles attached to
 /// `Qwen3_5ModelBase::optional_accelerators.flash_next_accelerators`.
@@ -22,7 +21,6 @@ pub struct FlashNextModelAccelerators {
     pub lane_mixing_kernels: Option<LaneMixingKernels>,
     pub hc_decode_kernels: Option<HcDecodeKernels>,
     pub sparse_attention_kernels: Option<SparseAttentionKernels>,
-    pub quantized_sparse_attention_kernels: Option<QuantizedSparseAttentionKernels>,
 }
 
 impl FlashNextDebugSlot for FlashNextModelAccelerators {
@@ -95,7 +93,6 @@ pub trait FlashNextModelAcceleratorsExt {
     fn lane_mixing_kernels(&self) -> Option<&LaneMixingKernels>;
     fn hc_decode_kernels(&self) -> Option<&HcDecodeKernels>;
     fn sparse_attention_kernels(&self) -> Option<&SparseAttentionKernels>;
-    fn quantized_sparse_kernels(&self) -> Option<&QuantizedSparseAttentionKernels>;
     fn ngram_table(&self) -> Option<&Arc<NgramTable>>;
     fn set_ngram_table(&mut self, table: Option<Arc<NgramTable>>);
 }
@@ -140,11 +137,6 @@ impl FlashNextModelAcceleratorsExt for Qwen3_5ModelBase {
             .and_then(|accelerators| accelerators.sparse_attention_kernels.as_ref())
     }
 
-    fn quantized_sparse_kernels(&self) -> Option<&QuantizedSparseAttentionKernels> {
-        self.flash_next_accelerators()
-            .and_then(|accelerators| accelerators.quantized_sparse_attention_kernels.as_ref())
-    }
-
     fn ngram_table(&self) -> Option<&Arc<NgramTable>> {
         self.flash_next_ngram_table
             .as_deref()
@@ -160,18 +152,14 @@ impl FlashNextModelAcceleratorsExt for Qwen3_5ModelBase {
     }
 }
 
-/// Installs Flash-Next accelerators, optional quantized sparse attention
-/// kernels, and the SSD-backed n-gram table onto an assembled [`Qwen3_5ModelBase`].
+/// Installs Flash-Next accelerators and the SSD-backed n-gram table onto an
+/// assembled [`Qwen3_5ModelBase`].
 pub fn install_flash_next_model_resources(
     base: &mut Qwen3_5ModelBase,
     ngram_table: Option<NgramTable>,
-    quantized_sparse_attention_kernels: Option<QuantizedSparseAttentionKernels>,
 ) {
     if base.config.qwen4_exp_architecture().is_some() {
-        let accelerators = base.ensure_flash_next_accelerators_mut();
-        if let Some(sparse_kernels) = quantized_sparse_attention_kernels {
-            accelerators.quantized_sparse_attention_kernels = Some(sparse_kernels);
-        }
+        let _ = base.ensure_flash_next_accelerators_mut();
     }
     if let Some(table) = ngram_table {
         base.set_ngram_table(Some(Arc::new(table)));

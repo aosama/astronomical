@@ -10,14 +10,14 @@ mod family_probes;
 #[cfg(feature = "direct-mlx")]
 pub use engine_core::kernel_capability_probes::{
     GATED_DELTA_BOUNDARY_CHECKPOINT, GATED_DELTA_SEQUENCE, GDN_DECODE_PREWORK, GDN_TREE_PREWORK,
-    GdnTreePreworkProbe, QUANTIZED_KV_ATTENTION, ROW_BATCHED_MATMUL, SORTED_EXPERT_MATMUL,
+    GdnTreePreworkProbe, ROW_BATCHED_MATMUL, SORTED_EXPERT_MATMUL,
     SORTED_EXPERT_SHARED_COMBINATION, SORTED_EXPERT_TILED_MATMUL, SORTED_EXPERT_TILED_MATMUL_2BIT,
     SORTED_EXPERT_TILED_MATMUL_5BIT, SORTED_EXPERT_TILED_MATMUL_6BIT,
     SORTED_EXPERT_TILED_MATMUL_8BIT, SORTED_EXPERT_TILED_MATMUL_FAMILIES,
     SORTED_EXPERT_WEIGHTED_SUM, SortedExpertWeightedSumProbe, gated_delta_probes,
-    gdn_tree_prework_probe, quantized_kv_attention_probe, row_batched_matmul_probe,
-    sorted_expert_matmul_probe, sorted_expert_shared_combination_probe,
-    sorted_expert_tiled_matmul_probe, sorted_expert_weighted_sum_probe,
+    gdn_tree_prework_probe, row_batched_matmul_probe, sorted_expert_matmul_probe,
+    sorted_expert_shared_combination_probe, sorted_expert_tiled_matmul_probe,
+    sorted_expert_weighted_sum_probe,
 };
 #[cfg(feature = "direct-mlx")]
 pub use engine_core::kernel_capability_registry::install_forced_worker_verdicts_for_tests;

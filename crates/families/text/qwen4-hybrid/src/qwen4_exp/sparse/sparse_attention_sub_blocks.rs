@@ -12,9 +12,7 @@ use crate::qwen4_exp::astro_decoder_state_cache::FullAttentionKeyValueState;
 
 use super::sparse_attention::{IndexerQueries, SubBlockIndexerKeys};
 use super::sparse_attention_gathered::should_use_gathered_sparse_attention;
-use super::sparse_attention_kernels::{
-    SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS, should_use_in_place_sparse_attention,
-};
+use super::sparse_attention_kernels::should_use_in_place_sparse_attention;
 
 /// Maximum sparse-attention queries per masked SDPA sub-block so earlier
 /// queries past the indexer budget do not pay masked SDPA over later keys
@@ -204,26 +202,6 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             &[1, query_heads, causal_query_count, head_dimension],
             &[1, 1, 1, 1],
         )?;
-        let kv_format = self.active_kv_cache_format();
-        if kv_format.is_quantized() {
-            let quant_kernels = self.quantized_kv_kernels().ok_or(
-                TextExecutionError::InvalidInput {
-                    description:
-                        "quantized causal prefix attention requires proven quantized KV kernels",
-                },
-            )?;
-            return Ok(quant_kernels.attend_causal_prefill(
-                runtime,
-                &crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionInputs {
-                    queries: &prefix_queries,
-                    key_slab: active_keys,
-                    value_slab: active_values,
-                    context_length: rope_offset_tokens,
-                    scale: attention_scale,
-                    kv_format,
-                },
-            )?);
-        }
         let prefix_keys = runtime.slice(
             active_keys,
             &[0, 0, 0, 0],
@@ -259,9 +237,6 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         active_keys: &MlxArray,
         architecture: &Qwen4ExpArchitecture,
     ) -> bool {
-        if self.active_kv_cache_format().is_quantized() {
-            return false;
-        }
         let query_heads = rotated_queries.shape()[1];
         let kv_heads = active_keys.shape()[1];
         let head_dimension = rotated_queries.shape()[3];
@@ -299,9 +274,8 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         let total_sparse_query_count = sparse_plan.sparse_indexer_queries.token_count;
         let nax_prefill_enabled =
             self.supports_nax_prefill_sdpa(rotated_queries, active_kv.0, architecture);
-        let query_block_tokens = if self.active_kv_cache_format().is_quantized() {
-            SPARSE_ATTENTION_QUERY_BLOCK_TOKENS
-        } else if sparse_plan.superblock_centroids.is_some() && kv_slabs.is_some() {
+        let query_block_tokens = if sparse_plan.superblock_centroids.is_some() && kv_slabs.is_some()
+        {
             IN_PLACE_SPARSE_MAX_QUERY_BLOCK_TOKENS
         } else {
             sparse_query_block_tokens(
@@ -402,8 +376,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             kept_block_count,
             compress_ratio,
             nax_prefill_enabled,
-        ) || (self.active_kv_cache_format().is_quantized()
-            && sub_block_token_count <= SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS);
+        );
         if let Some(slabs) = kv_slabs
             && use_in_place
             && let Some(in_place_attended) = self.try_in_place_sparse_attention(
@@ -447,15 +420,9 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
         let (active_keys, active_values) = active_kv;
-        let sliced_keys = slice_axis(runtime, active_keys, 2, 0, sub_block_key_count)?;
-        let sliced_values = slice_axis(runtime, active_values, 2, 0, sub_block_key_count)?;
-        let (active_sub_block_keys, active_sub_block_values) = self
-            .decode_kv_tensors_if_quantized(
-                &sliced_keys,
-                &sliced_values,
-                sub_block_queries.dtype(),
-                sub_block_queries.shape()[3],
-            )?;
+        let active_sub_block_keys = slice_axis(runtime, active_keys, 2, 0, sub_block_key_count)?;
+        let active_sub_block_values =
+            slice_axis(runtime, active_values, 2, 0, sub_block_key_count)?;
         if should_use_gathered_sparse_attention(
             sub_block_token_count,
             sub_block_key_count,

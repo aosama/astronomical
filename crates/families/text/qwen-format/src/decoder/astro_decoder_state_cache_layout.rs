@@ -1,5 +1,3 @@
-use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
-
 use engine_core::astro_decoder_state_cache::{
     AstroDecoderStateCacheLayerLayout, AstroDecoderStateCacheLayout,
     AstroDecoderStateCacheLayoutError, AstroDecoderStateCacheTensorDtype,
@@ -56,23 +54,6 @@ pub fn qwen3_5_astro_decoder_state_cache_layout(
     full_attention_key_value_growth_tokens: usize,
     astro_decoder_state_cache_layer_dtypes: &[Qwen3_5AstroDecoderStateCacheLayerDtypes],
 ) -> Result<AstroDecoderStateCacheLayout, AstroDecoderStateCacheLayoutError> {
-    qwen3_5_astro_decoder_state_cache_layout_with_kv_format(
-        qwen3_5_config,
-        full_attention_key_value_growth_tokens,
-        astro_decoder_state_cache_layer_dtypes,
-        AstroDecoderStateCacheKvFormat::Unquantized,
-    )
-}
-
-/// Like [`qwen3_5_astro_decoder_state_cache_layout`], deriving packed `UInt8`
-/// key/value geometries when a quantized [`AstroDecoderStateCacheKvFormat`] is
-/// active and binding the model's target RoPE scaling signature (issue #3176).
-pub fn qwen3_5_astro_decoder_state_cache_layout_with_kv_format(
-    qwen3_5_config: &Qwen3_5Config,
-    full_attention_key_value_growth_tokens: usize,
-    astro_decoder_state_cache_layer_dtypes: &[Qwen3_5AstroDecoderStateCacheLayerDtypes],
-    kv_format: AstroDecoderStateCacheKvFormat,
-) -> Result<AstroDecoderStateCacheLayout, AstroDecoderStateCacheLayoutError> {
     let decoder_layer_count = qwen3_5_config.layer_count() as usize;
     if astro_decoder_state_cache_layer_dtypes.len() != decoder_layer_count {
         return Err(
@@ -88,8 +69,12 @@ pub fn qwen3_5_astro_decoder_state_cache_layout_with_kv_format(
                 dimension_name: "linear convolution state",
             }
         })?;
-    let (full_attention_key_dimensions, full_attention_value_dimensions) =
-        full_attention_kv_dimensions(qwen3_5_config, kv_format)?;
+    let full_attention_dimensions = vec![
+        1,
+        qwen3_5_config.key_value_head_count() as usize,
+        0,
+        qwen3_5_config.head_dimension() as usize,
+    ];
     let linear_convolution_dimensions = vec![
         1,
         (qwen3_5_config.linear_convolution_kernel_dimension() as usize).saturating_sub(1),
@@ -109,47 +94,17 @@ pub fn qwen3_5_astro_decoder_state_cache_layout_with_kv_format(
                 qwen3_5_config.decoder_layer_is_full_attention(decoder_layer_index),
                 decoder_layer_index,
                 *layer_dtypes,
-                kv_format,
-                &full_attention_key_dimensions,
-                &full_attention_value_dimensions,
+                &full_attention_dimensions,
                 &linear_convolution_dimensions,
                 &linear_recurrent_dimensions,
                 full_attention_key_value_growth_tokens,
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    AstroDecoderStateCacheLayout::new_with_contract_metadata(
+    AstroDecoderStateCacheLayout::new_with_rope_scaling_signature(
         decoder_layer_layouts,
-        kv_format,
         qwen3_5_config.target_rope_scaling().contract_signature(),
     )
-}
-
-fn full_attention_kv_dimensions(
-    config: &Qwen3_5Config,
-    kv_format: AstroDecoderStateCacheKvFormat,
-) -> Result<(Vec<usize>, Vec<usize>), AstroDecoderStateCacheLayoutError> {
-    let head_dim = config.head_dimension() as usize;
-    let kv_heads = config.key_value_head_count() as usize;
-    let (key_last_dim, value_last_dim) = if kv_format.is_quantized() {
-        let key_bytes = kv_format.packed_key_bytes_per_head(head_dim, 2).ok_or(
-            AstroDecoderStateCacheLayoutError::ModelConfigurationDimensionOutsideUsizeRange {
-                dimension_name: "quantized full-attention key packed width",
-            },
-        )?;
-        let value_bytes = kv_format.packed_value_bytes_per_head(head_dim, 2).ok_or(
-            AstroDecoderStateCacheLayoutError::ModelConfigurationDimensionOutsideUsizeRange {
-                dimension_name: "quantized full-attention value packed width",
-            },
-        )?;
-        (key_bytes, value_bytes)
-    } else {
-        (head_dim, head_dim)
-    };
-    Ok((
-        vec![1, kv_heads, 0, key_last_dim],
-        vec![1, kv_heads, 0, value_last_dim],
-    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -157,28 +112,17 @@ fn build_decoder_layer_layout(
     is_full_attention: bool,
     decoder_layer_index: usize,
     layer_dtypes: Qwen3_5AstroDecoderStateCacheLayerDtypes,
-    kv_format: AstroDecoderStateCacheKvFormat,
-    full_attention_key_dimensions: &[usize],
-    full_attention_value_dimensions: &[usize],
+    full_attention_dimensions: &[usize],
     linear_convolution_dimensions: &[usize],
     linear_recurrent_dimensions: &[usize],
     full_attention_key_value_growth_tokens: usize,
 ) -> Result<AstroDecoderStateCacheLayerLayout, AstroDecoderStateCacheLayoutError> {
     match (is_full_attention, layer_dtypes) {
         (true, Qwen3_5AstroDecoderStateCacheLayerDtypes::FullAttention { keys, values }) => {
-            let (key_dtype, value_dtype) = if kv_format.is_quantized() {
-                (
-                    AstroDecoderStateCacheTensorDtype::UInt8,
-                    AstroDecoderStateCacheTensorDtype::UInt8,
-                )
-            } else {
-                (keys, values)
-            };
             full_attention_layer_layout(
-                key_dtype,
-                value_dtype,
-                full_attention_key_dimensions,
-                full_attention_value_dimensions,
+                keys,
+                values,
+                full_attention_dimensions,
                 full_attention_key_value_growth_tokens,
             )
         }
@@ -202,21 +146,20 @@ fn build_decoder_layer_layout(
 fn full_attention_layer_layout(
     keys: AstroDecoderStateCacheTensorDtype,
     values: AstroDecoderStateCacheTensorDtype,
-    full_attention_key_dimensions: &[usize],
-    full_attention_value_dimensions: &[usize],
+    full_attention_dimensions: &[usize],
     full_attention_key_value_growth_tokens: usize,
 ) -> Result<AstroDecoderStateCacheLayerLayout, AstroDecoderStateCacheLayoutError> {
     Ok(AstroDecoderStateCacheLayerLayout::append_only_attention(
         AstroDecoderStateCacheTensorLayout::sequence(
             ATTENTION_KEYS_TENSOR_ROLE,
             keys,
-            full_attention_key_dimensions.to_vec(),
+            full_attention_dimensions.to_vec(),
             2,
         ),
         AstroDecoderStateCacheTensorLayout::sequence(
             ATTENTION_VALUES_TENSOR_ROLE,
             values,
-            full_attention_value_dimensions.to_vec(),
+            full_attention_dimensions.to_vec(),
             2,
         ),
         full_attention_key_value_growth_tokens,

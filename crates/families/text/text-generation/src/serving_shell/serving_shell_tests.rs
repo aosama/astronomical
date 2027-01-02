@@ -77,7 +77,6 @@ fn stub_hybrid_config() -> HybridLayerConfig {
 
 fn stub_worker_chunking(chunk_tokens: Option<u32>) -> WorkerChunkingConfiguration {
     WorkerChunkingConfiguration {
-        kv_cache_format: None,
         multi_token_prediction_draft_tokens: None,
         neural_engine_prefill_mode: None,
         experimental_neural_engine_prefill_enabled: false,

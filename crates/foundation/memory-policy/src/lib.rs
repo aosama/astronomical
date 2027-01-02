@@ -42,9 +42,6 @@
 //!   the snapshot the status breakdown is composed against.
 //! - `ceiling` — may the worker raise or lower the live ceiling right now,
 //!   and what ownership must move first.
-//! - `kv_cache_format` — `astro_decoder_state_cache` quantized KV format
-//!   geometry (`Unquantized`, `Int8`, `K8V5`, opt-in `Kv4`) and headroom-based
-//!   automatic format selection.
 //! - `ledger` — the one owner of the whole limit: named accounts that always
 //!   add up, with the kept-weight capacity as the remainder (issue #2221).
 //!   Its tests include `simulation`, a scripted engine that replays whole
@@ -73,7 +70,6 @@ pub mod ceiling;
 pub mod expert_paging;
 pub mod forward_pass_utilization;
 pub mod geometry_floor;
-pub mod kv_cache_format;
 pub mod ledger;
 pub mod linux_memory_bound;
 pub mod live_memory_limit;
