@@ -4,35 +4,43 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.187</title>
-            <pubDate>Fri, 01 Jan 2027 16:22:41 -0500</pubDate>
-            <sparkle:version>3272</sparkle:version>
-            <sparkle:shortVersionString>0.2.187</sparkle:shortVersionString>
+            <title>0.2.188</title>
+            <pubDate>Sat, 02 Jan 2027 00:06:14 -0500</pubDate>
+            <sparkle:version>3281</sparkle:version>
+            <sparkle:shortVersionString>0.2.188</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.187).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.188).
 
-## What's New in Astronomical 0.2.187
+## What's New
 
-### Apple Neural Engine Multi-Image Prefill & Live Telemetry Fixes
-- **Retain `[1024, 2304, 4096]` ANE vision patch buckets (#3792, #3795):** Raised the ANE vision program residency budget to `2.75 GiB` (`2,952,790,016` bytes, matching the actual `0.55 GiB` `80`-program `FP16 + PreScaledW8A8` text-prefill sidecars inside macOS `aned`) and honored `max_resident_buckets` inside `VisionEncoderRunner`, keeping the `2,304`-patch vision bucket resident instead of padding medium-resolution (`1,025`–`2,304`-patch) images up to `4,096` patches.
-- **Continuous 8-image background ANE vision lookahead, leading-text pipelining, and ready-frontier coalescing (#3792, #3795):** Replaced the single-image lookahead slot in `PipelinedVisualPrefillState` with a continuous 8-image sliding lookahead queue with cooperative drop cancellation, started background ANE image encoding immediately whenever `>= 512` leading text tokens precede the first uncached image, and coalesced consecutive ready lookahead images at each frontier advance into wide GPU prompt-prefill spans.
-- **Immediate worker-thread ANE prefill unpause after vision encoding (#3793, #3795):** Moved `VisionInFlightPauseGuard` into `AsyncVisionEncoderRunner`'s worker-thread exit hook so Dual ANE + GPU text-prefill slices resume immediately on the vision worker thread as soon as Core ML `predict()` finishes, rather than staying paused until GPU prefill reaches the image frontier.
-- **Real-time mid-prefill `/v1/status`, menu-bar, and Observatory ANE telemetry (#3794, #3795):** Added lock-free worker-thread bucket and encode tracking, gated startup-channel `last_emitted_status` updates on active delivery, polled live ANE prefill and vision telemetry on every `PrefillProgress` chunk, and updated menu-bar popover and Observatory GPU/Vision status labels to report parallel GPU prefill + ANE vision execution instead of `"Free during vision pass"`.
+### Apple Neural Engine & Inference Performance
+- **Pipelined 40-layer Dual ANE + GPU prompt prefill for Qwen4-35B-A3B** (#3804, #3805): Pipelines Attention-IN and Shared Expert Apple Neural Engine lookahead across all 40 layers alongside GPU prompt prefill for substantially higher hybrid prompt-processing throughput.
+- **1.53x faster pure-ANE split-head vision encoding** (#3799, #3800, #3801): Adds split-head tiling for 4,096-patch ANE vision attention, prewarms vision buckets while idle, isolates bucket-load time from reported prefill tokens-per-second, and updates the Qwen4-35B-A3B hybrid MLX+ANE catalog entry to the v1.4 vision revision.
+- **Strictly lossless 16-bit decoder KV cache** (#3806, #3807): Removes quantized KV cache modes (`int8`, `k8v5`, `kv4`) so `astro_decoder_state_cache` always stays lossless 16-bit across all models.
 
-### Compatibility & Distribution
-- **macOS 14.0+ on Apple Silicon (`arm64`):** Existing settings, downloaded models, prompt cache, and chat history are preserved automatically on upgrade.
-- **Signed & notarized direct distribution:** `Astronomical-0.2.187-macOS-arm64.dmg` (bundling both `Astronomical.app` and the nested `Astronomical Agent.app`) is Developer ID signed with Hardened Runtime, notarized by Apple with zero issues, stapled, and published on the Ed25519-signed Sparkle update feed.
+### Bug Fixes & Reliability
+- **Observatory scroll stability** (#3802, #3803): Fixes scroll-position jumps on the Models page, settings drawer, and Download view during live telemetry and catalog polling.
+- **Clean config upgrade for retired KV setting** (#3810, #3811): Automatically strips legacy `chunking.kv_cache_format` keys from existing `config.json` files on load so upgrades succeed without manual edits.
 
-### Contributors
-Thanks to everyone who opened and tracked issues included in this release: #3792, #3793, and #3794.
+### Engineering & Repository Tooling
+- **Modular tooling and faster CI** (#3808, #3809): Splits `xtask` into acyclic workspace crates under `tools/` and zero-dependency tested Node.js site tooling under `scripts/site/`, with per-binary CI caching and consolidated workflow contracts.
+
+## Compatibility & User State
+
+- Requires Apple Silicon macOS 14.0 (`arm64`) or later.
+- Existing settings, model libraries, prompt caches, and conversation history are preserved across updates.
+
+## Signed & Notarized Distribution
+
+`Astronomical-0.2.188-macOS-arm64.dmg` contains the signed and notarized Astronomical application bundle (main app and nested menu-bar agent) built with Hardened Runtime, notarized with Apple Notary Service, stapled, and published with an Ed25519-signed Sparkle update feed.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.187/Astronomical-0.2.187-macOS-arm64.dmg" length="37736791" type="application/octet-stream" sparkle:edSignature="BNKxmfd/jg35PUXEjsMHaScs35XLsz5UCzcxb02u6A/7fUeYsNNLoxOakc8zfbMdL+KJ4fT6yyL5BWGo0dV4BQ=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.188/Astronomical-0.2.188-macOS-arm64.dmg" length="37762769" type="application/octet-stream" sparkle:edSignature="IV/KmV4ei62sgbESF3YU6HcVANdGONNkOf0fBZ/c/UlhUUNUcHrssrh8/zBn1DyLFhsTUYKvJuxWY3oWXWhjDA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: VXesgIwUoCXW7sAt63yqPILutpF2BOFKpQ/4KztPG2bF+mwGgm9lrMPQFnHuK8FICE5sdY24aMpT+j88+ciKAQ==
-length: 3978
+edSignature: bKWe4oZc1QMYv8OD8vGxIJJ4GORwwg9ZmLW/0hSR+KYROgoEv6uQPqXvwHqI6ChLyYQ42EGbrIWO/Vix4iGlCw==
+length: 3483
 -->
