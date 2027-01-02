@@ -45,6 +45,16 @@ pub struct LayerMajorPrefillRun {
     /// span 0; Layer 1's GPU pass on span 0 hides span 1).
     pub(in crate::qwen3_5_text::model) ngram_prefetch:
         Option<Receiver<Result<PreparedNgramHostBuffers, TextExecutionError>>>,
+    /// Pre-dispatched `100%` `Attention-IN` ANE job for the next span, launched
+    /// right before the previous span's `Routed MoE` on GPU.
+    pub(in crate::qwen3_5_text::model) pre_dispatched_attention_in:
+        Option<crate::qwen3_5_text::model::layer_major_ane_lookahead::PreDispatchedSpanAttentionIn>,
+    /// Resident layer `L` routes stashed across the `L -> L + 1` Cross-Layer
+    /// ANE Lookahead handoff so `(L + 1, 0)` queues `CB1` + `CB2` before
+    /// layer `L` drains the Metal command queue, then records these routes
+    /// immediately once `(L + 1, 0)`'s `CB1` completes.
+    pub(in crate::qwen3_5_text::model) deferred_previous_layer_routes:
+        Vec<crate::qwen3_5_text::model::deferred_expert_demand::PendingLayerRoute>,
 }
 
 impl LayerMajorPrefillRun {
@@ -129,6 +139,10 @@ pub(in crate::qwen3_5_text::model) fn rewind_to_failed_span(
     );
     layer_major_prefill_run.is_rewound_to_failed_span = false;
     layer_major_prefill_run.ngram_prefetch = None;
+    layer_major_prefill_run.pre_dispatched_attention_in = None;
+    layer_major_prefill_run
+        .deferred_previous_layer_routes
+        .clear();
     match rewind_outcome {
         Ok(Some(failed_span_index)) => {
             layer_major_prefill_run.next_span_index = failed_span_index;

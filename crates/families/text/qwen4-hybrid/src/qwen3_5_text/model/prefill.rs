@@ -3,6 +3,8 @@
 // Holds one streamed layer for every span of a layer-at-a-time prompt.
 pub mod held_prompt_expert_layer;
 #[cfg(feature = "direct-mlx")]
+pub(in crate::qwen3_5_text::model) mod layer_major_ane_lookahead;
+#[cfg(feature = "direct-mlx")]
 pub(in crate::qwen3_5_text::model) mod layer_major_checkpoint_parity;
 #[cfg(feature = "direct-mlx")]
 pub mod layer_major_prefill;

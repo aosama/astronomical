@@ -8,7 +8,9 @@
 //! the choice of engines for a chunk hang off the model base, and nothing
 //! here names an engine.
 
+mod ane_async_overlap_jobs;
 pub mod ane_sidecar_program_cache;
+mod ane_tile_conversion;
 pub mod neural_engine_attention_in_offload;
 pub mod neural_engine_dual_prefill_lifecycle;
 mod neural_engine_dual_prefill_loading;

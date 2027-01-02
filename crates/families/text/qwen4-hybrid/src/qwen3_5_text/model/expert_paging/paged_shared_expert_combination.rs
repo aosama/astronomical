@@ -36,12 +36,53 @@ use crate::qwen3_5_core::model::gated_delta_layers::gated_delta_ane_prefill::Pen
 
 impl Qwen3_5Model {
     /// Prepares channel-major fp16 tiles for `hidden_states` and flushes `CB1`
-    /// when concurrent ANE `Shared Expert` overlap is active for `hidden_states`.
+    /// when concurrent ANE `Shared Expert` overlap is active for `hidden_states`,
+    /// or adopts the zero-bubble pre-MoE batch (`QueuedPreMoeAneDispatch`) so
+    /// `CB1` is evaluated only AFTER `CB2` (`Routed MoE`) is queued in Metal.
     pub(in crate::qwen3_5_text::model) fn try_prepare_shared_expert_overlap(
         &self,
         layer_index: usize,
         hidden_states: &MlxArray,
         pre_prepared_tiles: Option<&PrePreparedAneInputTiles>,
+    ) -> Result<Option<PendingAneOverlapPlan>, TextExecutionError> {
+        let matches_queued = self
+            .optional_accelerators
+            .queued_pre_moe_ane_dispatch
+            .borrow()
+            .as_ref()
+            .and_then(|batch| {
+                (batch.layer_index() == layer_index)
+                    .then(|| batch.shared_expert_metadata())
+                    .flatten()
+            });
+        if let Some((offloaded_tokens, token_count, is_fail_closed)) = matches_queued
+            && let Some(batch) = self
+                .optional_accelerators
+                .queued_pre_moe_ane_dispatch
+                .borrow_mut()
+                .take()
+        {
+            return Ok(Some(PendingAneOverlapPlan {
+                stage: crate::qwen3_5_core::model::gated_delta_layers::gated_delta_ane_prefill::PendingAneOverlapStage::QueuedPreMoeBatch(batch),
+                offloaded_tokens,
+                token_count,
+                is_fail_closed,
+            }));
+        }
+        self.try_prepare_shared_expert_overlap_with_flush_choice(
+            layer_index,
+            hidden_states,
+            pre_prepared_tiles,
+            true,
+        )
+    }
+
+    pub(in crate::qwen3_5_text::model) fn try_prepare_shared_expert_overlap_with_flush_choice(
+        &self,
+        layer_index: usize,
+        hidden_states: &MlxArray,
+        pre_prepared_tiles: Option<&PrePreparedAneInputTiles>,
+        should_flush_cb1: bool,
     ) -> Result<Option<PendingAneOverlapPlan>, TextExecutionError> {
         let Some(engine) = self
             .optional_accelerators
@@ -56,8 +97,7 @@ impl Qwen3_5Model {
         }
         let token_count = shape[1];
         let Some((tile_count, offloaded_tokens, ane_input)) =
-            crate::qwen3_5_core::model::gated_delta_layers::gated_delta_ane_prefill::slice_ane_tiled_prefix(
-                &self.runtime,
+            crate::qwen3_5_core::model::attention::attention_in_engine::slice_or_pad_ane_tiles(
                 hidden_states,
                 engine.tile_token_count(),
             )?
@@ -70,20 +110,24 @@ impl Qwen3_5Model {
             offloaded_tokens,
             token_count,
             engine.is_fail_closed(),
-            engine.prepare_and_flush_cb1(AneOverlapTileRequest {
-                runtime: &self.runtime,
-                layer_index,
-                hidden_states: &ane_input,
-                tile_count,
-                pre_prepared_tiles,
-            }),
+            engine.prepare_tiles(
+                AneOverlapTileRequest {
+                    runtime: &self.runtime,
+                    layer_index,
+                    hidden_states: &ane_input,
+                    tile_count,
+                    pre_prepared_tiles,
+                },
+                should_flush_cb1,
+            ),
         )
     }
 
     /// Flushes `CB2` (GPU routed MoE weighted sum), dispatches ANE Shared Expert
-    /// on the background thread as soon as `CB1` finishes, joins the gated
-    /// shared expert output, appends any remainder tail on GPU, and sums with
-    /// the routed output.
+    /// on the background thread as soon as `CB1` finishes (when not already
+    /// pre-dispatched), joins the gated shared expert output, appends any
+    /// remainder tail on GPU, and fuses the routed + shared sum in one Metal
+    /// pass whenever all tokens were offloaded.
     pub(in crate::qwen3_5_text::model) fn finish_moe_with_shared_expert_overlap(
         &self,
         layer_index: usize,
@@ -96,26 +140,13 @@ impl Qwen3_5Model {
         let sparse_expert_output =
             self.reduced_routed_assignment_outputs(routed_assignment_outputs, selected_scores)?;
         self.runtime.async_eval_arrays(&[&sparse_expert_output])?;
-        let ane_shared = match plan
-            .prepared
-            .dispatch_after_gpu_enqueue(&self.runtime)
-            .and_then(|pending| pending.join_output(&self.runtime, hidden_states.dtype()))
-        {
-            Ok(gated_shared) => gated_shared,
-            Err(error) if plan.is_fail_closed => {
-                return Err(TextExecutionError::TextModelForward {
-                    description: format!(
-                        "fail-closed ANE Shared Expert overlap failed at layer {layer_index}: {error}"
-                    ),
-                });
-            }
-            Err(error) => {
-                tracing::warn!(
+        let resolved = match plan.into_pending_output(&self.runtime) {
+            Ok(resolved) => resolved,
+            Err(failure) => {
+                return self.handle_shared_expert_overlap_failure(
                     layer_index,
-                    error = %error,
-                    "ANE Shared Expert overlap failed; falling back to GPU shared expert"
-                );
-                return self.combine_paged_sparse_and_shared_outputs(
+                    failure.is_fail_closed,
+                    &failure.error,
                     hidden_states,
                     mixture_of_experts_weights,
                     &sparse_expert_output,
@@ -123,26 +154,103 @@ impl Qwen3_5Model {
                 );
             }
         };
-        let gated_shared = if plan.offloaded_tokens == plan.token_count {
-            ane_shared
-        } else {
-            let tail_hidden =
-                crate::qwen3_5_core::model::gated_delta_layers::gated_delta_ane_prefill::slice_trailing_tokens(
-                    &self.runtime,
+
+        if resolved.offloaded_tokens == resolved.token_count {
+            return match resolved.pending.join_output_adding_residual(
+                &self.runtime,
+                &sparse_expert_output,
+                hidden_states.dtype(),
+            ) {
+                Ok(combined_output) => Ok(combined_output),
+                Err(error) => self.handle_shared_expert_overlap_failure(
+                    layer_index,
+                    resolved.is_fail_closed,
+                    &error,
                     hidden_states,
-                    plan.offloaded_tokens,
-                    plan.token_count,
-                )?;
-            let tail_shared =
-                self.shared_expert_outputs(&tail_hidden, mixture_of_experts_weights)?;
-            let tail_gated = self.runtime.multiply(
-                &self.runtime.sigmoid(&tail_shared.gate_logits)?,
-                &tail_shared.output,
-            )?;
-            self.runtime
-                .concatenate_axis(&[&ane_shared, &tail_gated], 1)?
+                    mixture_of_experts_weights,
+                    &sparse_expert_output,
+                    should_use_compiled_elementwise_graphs,
+                ),
+            };
+        }
+
+        let ane_shared = match resolved
+            .pending
+            .join_output(&self.runtime, hidden_states.dtype())
+        {
+            Ok(gated_shared) => gated_shared,
+            Err(error) => {
+                return self.handle_shared_expert_overlap_failure(
+                    layer_index,
+                    resolved.is_fail_closed,
+                    &error,
+                    hidden_states,
+                    mixture_of_experts_weights,
+                    &sparse_expert_output,
+                    should_use_compiled_elementwise_graphs,
+                );
+            }
         };
-        Ok(self.runtime.add(&sparse_expert_output, &gated_shared)?)
+        self.combine_ane_and_trailing_shared_expert(
+            &ane_shared,
+            hidden_states,
+            mixture_of_experts_weights,
+            &sparse_expert_output,
+            resolved.offloaded_tokens,
+            resolved.token_count,
+        )
+    }
+
+    fn combine_ane_and_trailing_shared_expert(
+        &self,
+        ane_shared: &MlxArray,
+        hidden_states: &MlxArray,
+        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
+        sparse_expert_output: &MlxArray,
+        offloaded_tokens: i32,
+        token_count: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let tail_hidden =
+            crate::qwen3_5_core::model::gated_delta_layers::gated_delta_ane_prefill::slice_trailing_tokens(
+                &self.runtime,
+                hidden_states,
+                offloaded_tokens,
+                token_count,
+            )?;
+        let tail_shared = self.shared_expert_outputs(&tail_hidden, mixture_of_experts_weights)?;
+        let tail_gated = self.runtime.multiply(
+            &self.runtime.sigmoid(&tail_shared.gate_logits)?,
+            &tail_shared.output,
+        )?;
+        let gated_shared = self
+            .runtime
+            .concatenate_axis(&[ane_shared, &tail_gated], 1)?;
+        Ok(self.runtime.add(sparse_expert_output, &gated_shared)?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_shared_expert_overlap_failure(
+        &self,
+        layer_index: usize,
+        is_fail_closed: bool,
+        error: &str,
+        hidden_states: &MlxArray,
+        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
+        sparse_expert_output: &MlxArray,
+        should_use_compiled_elementwise_graphs: bool,
+    ) -> Result<MlxArray, TextExecutionError> {
+        crate::qwen3_5_core::model::gated_delta_layers::gated_delta_ane_prefill::handle_ane_prefill_error(
+            "ANE Shared Expert overlap",
+            layer_index,
+            is_fail_closed,
+            error,
+        )?;
+        self.combine_paged_sparse_and_shared_outputs(
+            hidden_states,
+            mixture_of_experts_weights,
+            sparse_expert_output,
+            should_use_compiled_elementwise_graphs,
+        )
     }
 
     /// Joins `(routed rows, router scores)` with the shared expert.

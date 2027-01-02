@@ -49,6 +49,8 @@ pub struct SparseAttentionIndexerForwardOptions<'collector> {
     pub pre_prepared_ane_tiles: Option<
         &'collector crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
     >,
+    pub pre_dispatched_ane_attention_in:
+        Option<crate::qwen3_5_core::model::attention::mixer_out_engine::InFlightAneOverlapJob>,
 }
 
 impl SparseAttentionIndexerForwardOptions<'_> {
@@ -61,6 +63,7 @@ impl SparseAttentionIndexerForwardOptions<'_> {
             retain_tail_for_rewind: false,
             boundary_checkpoint_collector: None,
             pre_prepared_ane_tiles: None,
+            pre_dispatched_ane_attention_in: None,
         }
     }
 }
@@ -142,7 +145,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             super::super::sparse_kv_offload::PrefillTailWarmupTracker,
             u32,
         )>,
-        forward_options: SparseAttentionIndexerForwardOptions<'_>,
+        mut forward_options: SparseAttentionIndexerForwardOptions<'_>,
     ) -> Result<MlxArray, TextExecutionError> {
         let retain_tail_for_rewind = forward_options.retain_tail_for_rewind;
         let mut projected = self.project_fused_qkv_and_indexer(
@@ -151,6 +154,7 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             attention_weights,
             Some(indexer),
             forward_options.pre_prepared_ane_tiles,
+            forward_options.pre_dispatched_ane_attention_in.take(),
         )?;
         let async_output_gate = projected.async_output_gate.take();
         let inputs = self.rotated_full_attention_inputs_with_gate(

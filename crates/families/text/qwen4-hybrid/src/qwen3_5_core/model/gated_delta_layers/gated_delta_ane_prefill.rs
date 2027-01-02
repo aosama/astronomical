@@ -6,21 +6,47 @@ use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::model::attention::attention_in_engine::{
-    AneOverlapTileRequest, FullAttentionInRequest, PrePreparedAneInputTiles,
-    PreparedLinearOutputGateTiles,
+    AneOverlapTileRequest, PrePreparedAneInputTiles, PreparedLinearOutputGateTiles,
+};
+use crate::qwen3_5_core::model::attention::mixer_out_engine::{
+    InFlightAneOverlapJob, PendingAneOverlapOutput,
 };
 use crate::qwen3_5_core::model::base::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model::gated_delta_layers::gated_delta::ProjectedLinearAttentionInputs;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5LinearAttentionWeights;
 use crate::qwen3_5_core::model_math::tensor_slicing;
 
-/// Prepared `CB1` handle shared by concurrent ANE overlap paths (`Shared Expert`
-/// and GDN `in_proj_z`, issue #3662).
+/// Lifecycle state of one concurrent ANE overlap job (`Shared Expert` or
+/// `in_proj_z`): prepared for `CB1` wait + dispatch, deferred via zero-bubble
+/// `QueuedPreMoeAneDispatch`, or already dispatched onto the ANE worker.
+pub enum PendingAneOverlapStage {
+    Prepared(Box<dyn PreparedLinearOutputGateTiles>),
+    QueuedPreMoeBatch(
+        Box<
+            dyn crate::qwen3_5_core::model::loading::optional_accelerators::QueuedPreMoeAneDispatch,
+        >,
+    ),
+    Dispatched(Box<dyn PendingAneOverlapOutput>),
+}
+
+/// Prepared or already-dispatched ANE handle shared by concurrent ANE overlap
+/// paths (`Shared Expert` and GDN `in_proj_z`, issue #3662).
 pub struct PendingAneOverlapPlan {
-    pub prepared: Box<dyn PreparedLinearOutputGateTiles>,
+    pub stage: PendingAneOverlapStage,
     pub offloaded_tokens: i32,
     pub token_count: i32,
     pub is_fail_closed: bool,
+}
+
+impl std::fmt::Debug for PendingAneOverlapPlan {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingAneOverlapPlan")
+            .field("offloaded_tokens", &self.offloaded_tokens)
+            .field("token_count", &self.token_count)
+            .field("is_fail_closed", &self.is_fail_closed)
+            .finish()
+    }
 }
 
 impl PendingAneOverlapPlan {
@@ -36,7 +62,7 @@ impl PendingAneOverlapPlan {
     ) -> Result<Option<Self>, TextExecutionError> {
         match prepare_result {
             Ok(prepared) => Ok(Some(Self {
-                prepared,
+                stage: PendingAneOverlapStage::Prepared(prepared),
                 offloaded_tokens,
                 token_count,
                 is_fail_closed,
@@ -47,7 +73,76 @@ impl PendingAneOverlapPlan {
             }
         }
     }
+
+    #[must_use]
+    pub fn from_in_flight(job: InFlightAneOverlapJob) -> Self {
+        Self {
+            stage: PendingAneOverlapStage::Dispatched(job.pending),
+            offloaded_tokens: job.offloaded_tokens,
+            token_count: job.token_count,
+            is_fail_closed: job.is_fail_closed,
+        }
+    }
 }
+
+/// Resolved in-flight ANE overlap handle paired with its offloaded token span.
+pub struct ResolvedPendingAneOverlap {
+    pub pending: Box<dyn PendingAneOverlapOutput>,
+    pub offloaded_tokens: i32,
+    pub token_count: i32,
+    pub is_fail_closed: bool,
+}
+
+/// Failure details returned when dispatching a prepared ANE overlap batch fails.
+pub struct PendingAneOverlapError {
+    pub error: String,
+    pub offloaded_tokens: i32,
+    pub token_count: i32,
+    pub is_fail_closed: bool,
+}
+
+impl PendingAneOverlapPlan {
+    pub fn into_pending_output(
+        self,
+        runtime: &runtime_integration::MlxRuntime,
+    ) -> Result<ResolvedPendingAneOverlap, PendingAneOverlapError> {
+        let offloaded_tokens = self.offloaded_tokens;
+        let token_count = self.token_count;
+        let is_fail_closed = self.is_fail_closed;
+        let make_ok = |pending| ResolvedPendingAneOverlap {
+            pending,
+            offloaded_tokens,
+            token_count,
+            is_fail_closed,
+        };
+        let make_err = |error| PendingAneOverlapError {
+            error,
+            offloaded_tokens,
+            token_count,
+            is_fail_closed,
+        };
+        match self.stage {
+            PendingAneOverlapStage::Prepared(prepared) => prepared
+                .dispatch_after_gpu_enqueue(runtime)
+                .map(make_ok)
+                .map_err(make_err),
+            PendingAneOverlapStage::QueuedPreMoeBatch(batch) => {
+                match batch.evaluate_cb1_and_dispatch(runtime) {
+                    Ok(Some(pending)) => Ok(make_ok(pending)),
+                    Ok(None) => Err(make_err(
+                        "queued pre-MoE batch contained no Shared Expert job".to_owned(),
+                    )),
+                    Err(err) => Err(make_err(err)),
+                }
+            }
+            PendingAneOverlapStage::Dispatched(pending) => Ok(make_ok(pending)),
+        }
+    }
+}
+
+pub(in crate::qwen3_5_core::model) use super::gated_delta_ane_attention_in::active_attention_in_tiled_prefix;
+pub(crate) use super::gated_delta_ane_attention_in::dispatch_prepared_ane_overlap;
+pub use super::gated_delta_ane_attention_in::handle_ane_prefill_result;
 
 /// Enforces fail-closed error propagation for parity contracts while logging
 /// and allowing clean GPU fallback during live serving.
@@ -80,6 +175,8 @@ pub(in crate::qwen3_5_core::model) struct LinearAttentionProjectionInputs<'a> {
     pub(in crate::qwen3_5_core::model) token_count: i32,
     pub(in crate::qwen3_5_core::model) decoder_layer_index: usize,
     pub(in crate::qwen3_5_core::model) pre_prepared_ane_tiles: Option<&'a PrePreparedAneInputTiles>,
+    pub(in crate::qwen3_5_core::model) pre_dispatched_ane_attention_in:
+        Option<InFlightAneOverlapJob>,
 }
 
 /// GPU-projected `[qkv; b; a]` outputs when `in_proj_z` is running on ANE.
@@ -106,9 +203,28 @@ impl Qwen3_5ModelBase {
     /// overlap when active or falling back to synchronous full-projection paths.
     pub(in crate::qwen3_5_core::model) fn prepare_linear_attention_front_half(
         &self,
-        inputs: LinearAttentionProjectionInputs<'_>,
+        mut inputs: LinearAttentionProjectionInputs<'_>,
         performance_attribution: &mut crate::qwen3_5_core::performance_attribution::PerformanceAttribution,
     ) -> Result<LinearAttentionFrontHalf, TextExecutionError> {
+        if let Some(in_flight) = inputs.pre_dispatched_ane_attention_in.take()
+            && let Some(projected) = self.finish_in_flight_linear_attention_in(
+                in_flight,
+                inputs.hidden_states,
+                inputs.weights,
+                inputs.decoder_layer_index,
+            )?
+        {
+            return Ok(Self::front_half_from_projected(projected));
+        }
+        if let Some(projected) = self.try_overlap_async_full_linear_attention_in(
+            inputs.hidden_states,
+            inputs.weights,
+            inputs.token_count,
+            inputs.decoder_layer_index,
+            inputs.pre_prepared_ane_tiles,
+        )? {
+            return Ok(Self::front_half_from_projected(projected));
+        }
         if let Some(async_gate) = self.try_prepare_async_output_gate_with_tiles(
             inputs.hidden_states,
             inputs.token_count,
@@ -135,102 +251,20 @@ impl Qwen3_5ModelBase {
             inputs.decoder_layer_index,
             performance_attribution,
         )?;
-        Ok(LinearAttentionFrontHalf {
+        Ok(Self::front_half_from_projected(projected))
+    }
+
+    fn front_half_from_projected(
+        projected: ProjectedLinearAttentionInputs,
+    ) -> LinearAttentionFrontHalf {
+        LinearAttentionFrontHalf {
             mixed_queries_keys_values: projected.mixed_queries_keys_values,
             fused_combined_source: projected.fused_combined_source,
             precomputed_output_gate: Some(projected.output_gate),
             async_output_gate: None,
             update_logits: projected.update_logits,
             decay_inputs: projected.decay_inputs,
-        })
-    }
-
-    /// Offloads the full GDN `Attention-IN` (`[qkv; b; a; z]`) projection onto
-    /// ANE in Thermal Offload Mode when active for `(decoder_layer_index, token_count)`.
-    pub(in crate::qwen3_5_core::model) fn try_project_full_linear_attention_in_on_ane(
-        &self,
-        hidden_states: &MlxArray,
-        linear_attention_weights: &Qwen3_5LinearAttentionWeights,
-        token_count: i32,
-        decoder_layer_index: usize,
-    ) -> Result<Option<ProjectedLinearAttentionInputs>, TextExecutionError> {
-        let Some(engine) = self.optional_accelerators.attention_in_engine.as_deref() else {
-            return Ok(None);
-        };
-        if !engine.handles_full_attention_in(decoder_layer_index, token_count) {
-            return Ok(None);
         }
-        let Some((tile_count, offloaded_tokens, ane_input)) =
-            slice_ane_tiled_prefix(&self.runtime, hidden_states, engine.tile_token_count())?
-        else {
-            return Ok(None);
-        };
-        let (qkv_width, update_width, decay_width, gate_width) =
-            self.linear_attention_projection_widths(linear_attention_weights);
-        let expected_total = (qkv_width + update_width + decay_width + gate_width) as usize;
-        let ane_combined = match engine.project_full_attention_in(FullAttentionInRequest {
-            runtime: &self.runtime,
-            layer_index: decoder_layer_index,
-            hidden_states: &ane_input,
-            tile_count,
-            expected_output_channels: expected_total,
-            result_dtype: hidden_states.dtype(),
-        }) {
-            Ok(projected) => projected,
-            Err(error) => {
-                handle_ane_prefill_error(
-                    "ANE Attention-IN (GDN)",
-                    decoder_layer_index,
-                    engine.is_fail_closed(),
-                    &error,
-                )?;
-                return Ok(None);
-            }
-        };
-        let combined = if offloaded_tokens == token_count {
-            ane_combined
-        } else {
-            let tail_hidden =
-                slice_trailing_tokens(&self.runtime, hidden_states, offloaded_tokens, token_count)?;
-            let tail_combined = self.project_linear_attention_all_four_in_qkv_b_a_z_order(
-                &tail_hidden,
-                linear_attention_weights,
-            )?;
-            self.runtime
-                .concatenate_axis(&[&ane_combined, &tail_combined], 1)?
-        };
-        Ok(Some(self.split_qkv_b_a_z_combined_tensor(
-            combined,
-            (qkv_width, update_width, decay_width, gate_width),
-        )?))
-    }
-
-    fn split_qkv_b_a_z_combined_tensor(
-        &self,
-        combined: MlxArray,
-        (qkv_width, update_width, decay_width, gate_width): (i32, i32, i32, i32),
-    ) -> Result<ProjectedLinearAttentionInputs, TextExecutionError> {
-        let rt = &self.runtime;
-        let update_end = qkv_width + update_width;
-        let decay_end = update_end + decay_width;
-        Ok(ProjectedLinearAttentionInputs {
-            mixed_queries_keys_values: tensor_slicing::slice_last_dimension(
-                rt, &combined, 0, qkv_width,
-            )?,
-            output_gate: tensor_slicing::slice_last_dimension(
-                rt,
-                &combined,
-                decay_end,
-                decay_end + gate_width,
-            )?,
-            update_logits: tensor_slicing::slice_last_dimension(
-                rt, &combined, qkv_width, update_end,
-            )?,
-            decay_inputs: tensor_slicing::slice_last_dimension(
-                rt, &combined, update_end, decay_end,
-            )?,
-            fused_combined_source: Some((combined, decay_end)),
-        })
     }
 
     /// Prepares and flushes `CB1` for concurrent ANE output-gate overlap
@@ -257,30 +291,27 @@ impl Qwen3_5ModelBase {
         decoder_layer_index: usize,
         pre_prepared_tiles: Option<&PrePreparedAneInputTiles>,
     ) -> Result<Option<PendingAneOverlapPlan>, TextExecutionError> {
-        let Some(engine) = self.optional_accelerators.attention_in_engine.as_deref() else {
-            return Ok(None);
-        };
-        if !engine.handles_async_linear_output_gate(decoder_layer_index, token_count) {
-            return Ok(None);
-        }
-        let Some((tile_count, offloaded_tokens, ane_input)) =
-            slice_ane_tiled_prefix(&self.runtime, hidden_states, engine.tile_token_count())?
+        let Some(active) = active_attention_in_tiled_prefix(self, hidden_states, |engine| {
+            engine.handles_async_linear_output_gate(decoder_layer_index, token_count)
+        })?
         else {
             return Ok(None);
         };
         PendingAneOverlapPlan::from_prepare_result(
             "ANE output-gate CB1 prepare",
             decoder_layer_index,
-            offloaded_tokens,
+            active.offloaded_tokens,
             token_count,
-            engine.is_fail_closed(),
-            engine.prepare_linear_gate_cb1(AneOverlapTileRequest {
-                runtime: &self.runtime,
-                layer_index: decoder_layer_index,
-                hidden_states: &ane_input,
-                tile_count,
-                pre_prepared_tiles,
-            }),
+            active.engine.is_fail_closed(),
+            active
+                .engine
+                .prepare_linear_gate_cb1(AneOverlapTileRequest {
+                    runtime: &self.runtime,
+                    layer_index: decoder_layer_index,
+                    hidden_states: &active.ane_input,
+                    tile_count: active.tile_count,
+                    pre_prepared_tiles,
+                }),
         )
     }
 
@@ -410,50 +441,6 @@ impl Qwen3_5ModelBase {
                 linear_head_dimension,
             ],
         )?)
-    }
-
-    fn linear_attention_projection_widths(
-        &self,
-        linear_attention_weights: &Qwen3_5LinearAttentionWeights,
-    ) -> (i32, i32, i32, i32) {
-        if let Some(fused) = &linear_attention_weights.fused_input_projections {
-            return (
-                fused.qkv_width,
-                fused.update_rate_width,
-                fused.decay_interval_width,
-                fused.output_gate_width,
-            );
-        }
-        let linear_key_dim =
-            (self.config.linear_key_head_count() * self.config.linear_key_head_dimension()) as i32;
-        let linear_value_dim = self.config.linear_value_dimension() as i32;
-        let rate_width = self.config.linear_value_head_count() as i32;
-        (
-            2 * linear_key_dim + linear_value_dim,
-            rate_width,
-            rate_width,
-            linear_value_dim,
-        )
-    }
-
-    fn project_linear_attention_all_four_in_qkv_b_a_z_order(
-        &self,
-        hidden_states: &MlxArray,
-        linear_attention_weights: &Qwen3_5LinearAttentionWeights,
-    ) -> Result<MlxArray, TextExecutionError> {
-        if let Some(fused) = &linear_attention_weights.fused_input_projections
-            && fused.is_all_four_combined()
-        {
-            return self.quantized_linear(hidden_states, &fused.combined);
-        }
-        let shared = self.shared_projection_source(hidden_states);
-        let qkv = shared.project(&linear_attention_weights.input_queries_keys_values_projection)?;
-        let rate_b = shared.project(&linear_attention_weights.update_rate_projection)?;
-        let rate_a = shared.project(&linear_attention_weights.decay_interval_projection)?;
-        let gate_z = shared.project(&linear_attention_weights.output_gate_projection)?;
-        Ok(self
-            .runtime
-            .concatenate_axis(&[&qkv, &rate_b, &rate_a, &gate_z], 2)?)
     }
 
     fn project_linear_output_gate_gpu_fallback(
@@ -631,31 +618,38 @@ where
     GpuFallbackFn: FnOnce(&MlxArray) -> Result<MlxArray, TextExecutionError>,
 {
     runtime.async_eval_arrays(cb2_roots)?;
-    let ane_gate = match plan
-        .prepared
-        .dispatch_after_gpu_enqueue(runtime)
-        .and_then(|pending| pending.join_output(runtime, hidden_states.dtype()))
-    {
-        Ok(output_gate) => Some(output_gate),
-        Err(error) => {
+    let (ane_gate, offloaded_tokens, token_count) = match plan.into_pending_output(runtime) {
+        Ok(resolved) => match resolved.pending.join_output(runtime, hidden_states.dtype()) {
+            Ok(output_gate) => (
+                Some(output_gate),
+                resolved.offloaded_tokens,
+                resolved.token_count,
+            ),
+            Err(error) => {
+                handle_ane_prefill_error(
+                    stage_label,
+                    decoder_layer_index,
+                    resolved.is_fail_closed,
+                    &error,
+                )?;
+                (None, resolved.offloaded_tokens, resolved.token_count)
+            }
+        },
+        Err(failure) => {
             handle_ane_prefill_error(
                 stage_label,
                 decoder_layer_index,
-                plan.is_fail_closed,
-                &error,
+                failure.is_fail_closed,
+                &failure.error,
             )?;
-            None
+            (None, failure.offloaded_tokens, failure.token_count)
         }
     };
     match ane_gate {
-        Some(ane_gate) if plan.offloaded_tokens == plan.token_count => Ok(ane_gate),
+        Some(ane_gate) if offloaded_tokens == token_count => Ok(ane_gate),
         Some(ane_gate) => {
-            let tail_hidden = slice_trailing_tokens(
-                runtime,
-                hidden_states,
-                plan.offloaded_tokens,
-                plan.token_count,
-            )?;
+            let tail_hidden =
+                slice_trailing_tokens(runtime, hidden_states, offloaded_tokens, token_count)?;
             let tail_gate = gpu_fallback(&tail_hidden)?;
             Ok(runtime.concatenate_axis(&[&ane_gate, &tail_gate], 1)?)
         }

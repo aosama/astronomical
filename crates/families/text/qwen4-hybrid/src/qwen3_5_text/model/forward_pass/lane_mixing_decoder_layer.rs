@@ -13,6 +13,9 @@ use text_generation::execution_error::{TextExecutionError, invalid_request_decod
 use crate::qwen3_5_text::Qwen4ExpModelBaseExt as _;
 
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
+use crate::qwen3_5_core::model::attention::mixer_out_engine::{
+    InFlightAneOverlapJob, PrePreparedAneInputTiles,
+};
 use crate::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights, Qwen3_5DecoderLayerWeights,
 };
@@ -402,9 +405,34 @@ impl Qwen3_5TextModel {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn prepare_flash_next_feed_forward_read(
+    pub(in crate::qwen3_5_text::model) fn prepare_flash_next_feed_forward_read(
         &self,
         lane_state: FlashNextLaneState,
+        layer_weights: &Qwen3_5DecoderLayerWeights,
+        flash_next_weights: &FlashNextLayerWeights,
+        cache_state: &mut AstroDecoderStateCacheState,
+        layer_inputs: LaneMixingLayerInputs<'_>,
+        attribution: &mut PerformanceAttribution,
+    ) -> Result<LaneRead, TextExecutionError> {
+        self.prepare_flash_next_feed_forward_read_with_pre_dispatched_attention(
+            lane_state,
+            None,
+            layer_weights,
+            flash_next_weights,
+            cache_state,
+            layer_inputs,
+            attribution,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::qwen3_5_text::model) fn prepare_flash_next_feed_forward_read_with_pre_dispatched_attention(
+        &self,
+        lane_state: FlashNextLaneState,
+        pre_dispatched_attention: Option<(
+            LaneRead,
+            crate::qwen3_5_core::model::attention::mixer_out_engine::InFlightAneOverlapJob,
+        )>,
         decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
         flash_next: &FlashNextLayerWeights,
         layer_model_state: &mut AstroDecoderStateCacheState,
@@ -424,21 +452,14 @@ impl Qwen3_5TextModel {
                 .ok_or(TextExecutionError::InvalidInput {
                     description: "a Flash-Next layer needs the request's Flash-Next state",
                 })?;
-        let attention_ane_spec = self
-            .optional_accelerators
-            .attention_in_engine
-            .as_deref()
-            .and_then(|engine| {
-                engine.async_linear_gate_tile_emission_spec(inputs.layer_index, inputs.token_count)
-            });
-        let attention_read = self.read_attention_lanes_for_layer(
+        let (attention_read, pre_dispatched_job) = self.resolve_attention_read_for_layer(
             lane_state,
+            pre_dispatched_attention,
             decoder_layer_weights,
             flash_next,
             request_state,
             &architecture,
-            inputs.boundary_checkpoint_collector.as_deref_mut(),
-            attention_ane_spec,
+            &mut inputs,
         )?;
         // Multi-lane capture indices map directly to this layer's attention
         // hyper-connection single-stream output (`attention_read.block_input`):
@@ -464,6 +485,7 @@ impl Qwen3_5TextModel {
         let attention_output = self.lane_mixing_attention(
             &attention_read.block_input,
             attention_read.pre_prepared_ane_tiles.as_ref(),
+            pre_dispatched_job,
             decoder_layer_weights,
             flash_next,
             layer_model_state,
@@ -489,7 +511,7 @@ impl Qwen3_5TextModel {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn read_attention_lanes_for_layer(
+    pub(in crate::qwen3_5_text::model) fn read_attention_lanes_for_layer(
         &self,
         lane_state: FlashNextLaneState,
         decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
@@ -534,9 +556,8 @@ impl Qwen3_5TextModel {
     fn lane_mixing_attention(
         &self,
         block_input: &MlxArray,
-        pre_prepared_ane_tiles: Option<
-            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
-        >,
+        pre_prepared_ane_tiles: Option<&PrePreparedAneInputTiles>,
+        pre_dispatched_ane_attention_in: Option<InFlightAneOverlapJob>,
         decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
         flash_next: &FlashNextLayerWeights,
         layer_model_state: &mut AstroDecoderStateCacheState,
@@ -552,7 +573,7 @@ impl Qwen3_5TextModel {
                     convolution,
                     recurrent,
                 },
-            ) => self.forward_linear_attention_with_ane_tiles(
+            ) => self.forward_linear_attention_with_ane_overlap(
                 block_input,
                 inputs.token_count,
                 inputs.layer_index,
@@ -561,6 +582,7 @@ impl Qwen3_5TextModel {
                 recurrent,
                 inputs.boundary_checkpoint_collector.as_deref_mut(),
                 pre_prepared_ane_tiles,
+                pre_dispatched_ane_attention_in,
                 performance_attribution,
             ),
             (
@@ -601,6 +623,7 @@ impl Qwen3_5TextModel {
                             .boundary_checkpoint_collector
                             .as_deref_mut(),
                         pre_prepared_ane_tiles,
+                        pre_dispatched_ane_attention_in,
                     },
                 )
             }

@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 
 use super::mixer_out_runner::{
     MixerOutTileTimings, TiledFp16LayerRunner, TiledFp16Run, count_loaded_program_slots,
-    execute_tiled_fp16_pair, impl_multifunction_layer_loading, load_multifunction_layer_program,
-    load_multifunction_layer_slot, new_empty_program_slots, release_program_slots,
-    validate_tiled_fp16_buffers, verify_program_placement,
+    execute_tiled_fp16_pair, impl_multifunction_layer_loading, impl_tiled_fp16_layer_runner,
+    load_multifunction_layer_program, load_multifunction_layer_slot, new_empty_program_slots,
+    release_program_slots, validate_tiled_fp16_buffers, verify_program_placement,
 };
 use super::parallel_layer_loading::{
     DEFAULT_PARALLEL_LAYER_LOAD_CONCURRENCY, load_layer_slots_parallel,
@@ -226,14 +226,9 @@ impl AttentionInRunner {
 
 impl_multifunction_layer_loading!(AttentionInRunner);
 
-impl TiledFp16LayerRunner for AttentionInRunner {
-    fn run_tiled_fp16(
-        &mut self,
-        run: TiledFp16Run<'_>,
-    ) -> Result<MixerOutTileTimings, DecoderRunError> {
-        self.project_heterogeneous_layer_tiles_into(run)
-    }
-}
+impl_tiled_fp16_layer_runner!(AttentionInRunner, |runner, run| {
+    runner.project_heterogeneous_layer_tiles_into(run)
+});
 
 #[cfg(test)]
 #[path = "attention_in_runner_tests.rs"]

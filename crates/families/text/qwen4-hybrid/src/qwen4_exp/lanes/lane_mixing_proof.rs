@@ -289,12 +289,6 @@ fn read_lanes_with_ane_tiles_matches_composed(
     )?;
     let expected_block_input =
         composed_lane_read(runtime, &raw_weights, &normalized, lane_count, hidden_width)?;
-    let leading_expected = runtime.slice(
-        &expected_block_input,
-        &[0, 0, 0],
-        &[1, tile_width as i32, hidden_width],
-        &[1, 1, 1],
-    )?;
     let transpose_kernels =
         crate::qwen3_5_core::model_math::mixer_out_channel_major_kernels::MixerOutChannelMajorKernels::declare(runtime)?;
     for compute_unit_scale in [false, true] {
@@ -303,7 +297,7 @@ fn read_lanes_with_ane_tiles_matches_composed(
             kernels,
             &transpose_kernels,
             (&raw_weights, &normalized),
-            (&expected_block_input, &leading_expected),
+            &expected_block_input,
             (lane_count, hidden_width, tile_width, compute_unit_scale),
         )?;
         if !mode_matches {
@@ -318,7 +312,7 @@ fn ane_tile_emission_mode_matches_composed(
     kernels: &LaneMixingKernels,
     transpose_kernels: &crate::qwen3_5_core::model_math::mixer_out_channel_major_kernels::MixerOutChannelMajorKernels,
     (raw_weights, normalized): (&MlxArray, &MlxArray),
-    (expected_block_input, leading_expected): (&MlxArray, &MlxArray),
+    expected_block_input: &MlxArray,
     (lane_count, hidden_width, tile_width, compute_unit_scale): (i32, i32, usize, bool),
 ) -> Result<bool, TextExecutionError> {
     let Some((fused_block_input, pre_tiles)) = kernels.read_lanes_with_ane_tiles(
@@ -338,7 +332,7 @@ fn ane_tile_emission_mode_matches_composed(
     let Some((expected_tiles, expected_peaks)) = transpose_kernels
         .try_token_major_to_channel_major_fp16(
             runtime,
-            leading_expected,
+            expected_block_input,
             tile_width as i32,
             compute_unit_scale,
         )?

@@ -50,6 +50,8 @@ pub(crate) fn package_hybrid_qwen_ane_prefill(
     );
     if !args.in_place {
         clone_source_directory_intact(&args.source_directory, &args.output_directory, started)?;
+    } else {
+        prune_unselected_prefill_sidecars_in_place(args)?;
     }
 
     let mil_encoding = to_mil_encoding(args.weight_encoding);
@@ -155,6 +157,46 @@ fn package_mixer_out_slice(
         minimum_apple_silicon_generation: args.weight_encoding.minimum_apple_silicon_generation(),
     };
     Ok((slice_manifest, extracted.layer_count, digest, blob_bytes))
+}
+
+fn prune_unselected_prefill_sidecars_in_place(
+    args: &PackageQwenAnePrefillArguments,
+) -> Result<(), String> {
+    let candidates = [
+        (
+            args.slices.mixer_out,
+            [MIXER_OUT_PACKAGE_FILE_NAME, MIXER_OUT_COMPILED_FILE_NAME],
+        ),
+        (
+            args.slices.shared_expert,
+            [SHARED_EXPERT_PACKAGE_FILE, SHARED_EXPERT_COMPILED_FILE],
+        ),
+        (
+            args.slices.attn_gate,
+            [ATTN_GATE_PACKAGE_FILE, ATTN_GATE_COMPILED_FILE],
+        ),
+        (
+            args.slices.attn_in,
+            [ATTN_IN_PACKAGE_FILE, ATTN_IN_COMPILED_FILE],
+        ),
+    ];
+    for (is_selected, bundle_names) in candidates {
+        if is_selected {
+            continue;
+        }
+        for name in bundle_names {
+            let bundle_path = args.output_directory.join(name);
+            if bundle_path.exists() {
+                fs::remove_dir_all(&bundle_path).map_err(|error| {
+                    format!(
+                        "failed to remove superseded ANE sidecar {}: {error}",
+                        bundle_path.display()
+                    )
+                })?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn combine_slice_digests(digests: &[String]) -> String {

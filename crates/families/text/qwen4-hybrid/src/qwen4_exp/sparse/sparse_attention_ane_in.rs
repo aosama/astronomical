@@ -8,7 +8,13 @@
 //!   only the zero-copy `[0..5,760]` prefix (`[q_queries; k; v; index_qk]`) and
 //!   runs QK-Norm/RoPE (`GATE_COL_OFFSET = -1`) + indexer + SDPA (`CB2`).
 
+use crate::qwen3_5_core::model::attention::mixer_out_engine::{
+    InFlightAneOverlapJob, PrePreparedAneInputTiles,
+};
 use crate::qwen3_5_core::model::gated_delta_layers::gated_delta_ane_prefill::PendingAneOverlapPlan;
+use crate::qwen3_5_core::model::gated_delta_layers::gated_delta_ane_prefill::{
+    dispatch_prepared_ane_overlap, handle_ane_prefill_result,
+};
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 use crate::qwen3_5_core::model_math::fused_norm_rope_and_gate::FusedQkvGateLayout;
 use crate::qwen3_5_core::model_math::fused_projections::FusedFullAttentionQkv;
@@ -144,6 +150,235 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
             indexer_qk: Some(indexer_qk),
             async_output_gate: None,
         })
+    }
+
+    /// Tries all Apple Neural Engine projection paths for a sparse full-attention
+    /// layer in priority order: pre-dispatched lookahead `Attention-IN`,
+    /// intra-span async `Attention-IN`, synchronous `Attention-IN`, and async
+    /// `q_gate` overlap.
+    pub(super) fn try_project_sparse_attention_qkv_on_ane(
+        &self,
+        layer_index: Option<usize>,
+        block_input: &MlxArray,
+        attention_weights: &Qwen3_5FullAttentionWeights,
+        indexer: Option<&SparseAttentionIndexerWeights>,
+        pre_prepared_ane_tiles: Option<&PrePreparedAneInputTiles>,
+        pre_dispatched_ane_attention_in: Option<InFlightAneOverlapJob>,
+    ) -> Result<Option<SparseProjectedQkv>, TextExecutionError> {
+        if let Some(in_flight) = pre_dispatched_ane_attention_in
+            && let Some(projected) = self.finish_in_flight_full_attention_in(
+                layer_index.unwrap_or(0),
+                in_flight,
+                block_input,
+                attention_weights,
+                indexer,
+            )?
+        {
+            return Ok(Some(projected));
+        }
+        if let Some(projected) = self.try_overlap_async_full_attention_in(
+            layer_index,
+            block_input,
+            attention_weights,
+            indexer,
+            pre_prepared_ane_tiles,
+        )? {
+            return Ok(Some(projected));
+        }
+        if let Some(projected) = self.try_project_full_attention_in_on_ane(
+            layer_index,
+            block_input,
+            attention_weights,
+            indexer,
+        )? {
+            return Ok(Some(projected));
+        }
+        self.try_prepare_async_full_attention_gate_and_prefix(
+            layer_index,
+            block_input,
+            attention_weights,
+            pre_prepared_ane_tiles,
+        )
+    }
+
+    /// Launches Intra-Span Roofline Token-Split full `Attention-IN` (`[q; k; v]`,
+    /// `9,216` rows) on a sparse full-attention layer concurrently with GPU
+    /// `index_qk_proj` (`640` rows) and trailing-token `[q; k; v]`.
+    pub(super) fn try_overlap_async_full_attention_in(
+        &self,
+        layer_index: Option<usize>,
+        block_input: &MlxArray,
+        attention_weights: &Qwen3_5FullAttentionWeights,
+        indexer: Option<&SparseAttentionIndexerWeights>,
+        pre_prepared_ane_tiles: Option<
+            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+        >,
+    ) -> Result<Option<SparseProjectedQkv>, TextExecutionError> {
+        let Some(layer_index) = layer_index else {
+            return Ok(None);
+        };
+        let Some(engine) = self.optional_accelerators.attention_in_engine.as_deref() else {
+            return Ok(None);
+        };
+        let shape = block_input.shape();
+        if shape.len() != 3 || shape[0] != 1 {
+            return Ok(None);
+        }
+        let token_count = shape[1];
+        if !engine.handles_async_full_attention_in(layer_index, token_count) {
+            return Ok(None);
+        }
+        let ane_tiles = engine.roofline_split_ane_tile_count(layer_index, token_count);
+        if ane_tiles == 0 {
+            return Ok(None);
+        }
+        let offloaded_tokens = ((ane_tiles * engine.tile_token_count()) as i32).min(token_count);
+        let ane_input =
+            crate::qwen3_5_core::model::attention::attention_in_engine::slice_leading_tokens(
+                &self.runtime,
+                block_input,
+                offloaded_tokens,
+            )?;
+        let qkv_width = full_attention_interleaved_qkv_width(self, attention_weights);
+        let is_fail_closed = engine.is_fail_closed();
+        let Some(prepared) = prepare_async_full_attention_in_tiles(
+            engine,
+            &self.runtime,
+            layer_index,
+            &ane_input,
+            ane_tiles,
+            qkv_width as usize,
+            pre_prepared_ane_tiles,
+        )?
+        else {
+            return Ok(None);
+        };
+        let (indexer_qk, gpu_tail_qkv) = self.enqueue_full_attention_gpu_companion(
+            block_input,
+            offloaded_tokens,
+            token_count,
+            qkv_width,
+            attention_weights,
+            indexer,
+        )?;
+        let Some(pending) = dispatch_prepared_ane_overlap(
+            &self.runtime,
+            "ANE async Attention-IN dispatch (Full-Attn)",
+            layer_index,
+            is_fail_closed,
+            prepared,
+        )?
+        else {
+            return Ok(None);
+        };
+        self.join_in_flight_full_attention_in(
+            layer_index,
+            InFlightAneOverlapJob {
+                pending,
+                offloaded_tokens,
+                token_count,
+                is_fail_closed,
+            },
+            block_input,
+            indexer_qk,
+            gpu_tail_qkv,
+        )
+    }
+
+    pub(super) fn finish_in_flight_full_attention_in(
+        &self,
+        layer_index: usize,
+        in_flight: crate::qwen3_5_core::model::attention::mixer_out_engine::InFlightAneOverlapJob,
+        block_input: &MlxArray,
+        attention_weights: &Qwen3_5FullAttentionWeights,
+        indexer: Option<&SparseAttentionIndexerWeights>,
+    ) -> Result<Option<SparseProjectedQkv>, TextExecutionError> {
+        let qkv_width = full_attention_interleaved_qkv_width(self, attention_weights);
+        let (indexer_qk, gpu_tail_qkv) = self.enqueue_full_attention_gpu_companion(
+            block_input,
+            in_flight.offloaded_tokens,
+            in_flight.token_count,
+            qkv_width,
+            attention_weights,
+            indexer,
+        )?;
+        self.join_in_flight_full_attention_in(
+            layer_index,
+            in_flight,
+            block_input,
+            indexer_qk,
+            gpu_tail_qkv,
+        )
+    }
+
+    fn enqueue_full_attention_gpu_companion(
+        &self,
+        block_input: &MlxArray,
+        offloaded_tokens: i32,
+        token_count: i32,
+        qkv_width: i32,
+        attention_weights: &Qwen3_5FullAttentionWeights,
+        indexer: Option<&SparseAttentionIndexerWeights>,
+    ) -> Result<(Option<MlxArray>, Option<MlxArray>), TextExecutionError> {
+        let shape = block_input.shape();
+        let indexer_qk =
+            self.project_indexer_qk_only_on_gpu(block_input, attention_weights, indexer)?;
+        let gpu_tail_qkv = if offloaded_tokens < token_count {
+            let tail_input = self.runtime.slice(
+                block_input,
+                &[0, offloaded_tokens, 0],
+                &[1, token_count, shape[2]],
+                &[1, 1, 1],
+            )?;
+            Some(self.project_interleaved_qkv_tail_on_gpu(
+                &tail_input,
+                attention_weights,
+                qkv_width,
+            )?)
+        } else {
+            None
+        };
+        match (&gpu_tail_qkv, &indexer_qk) {
+            (Some(tail), Some(idx)) => self.runtime.async_eval_arrays(&[tail, idx])?,
+            (Some(tail), None) => self.runtime.async_eval_arrays(&[tail])?,
+            (None, Some(idx)) => self.runtime.async_eval_arrays(&[idx])?,
+            (None, None) => {}
+        }
+        Ok((indexer_qk, gpu_tail_qkv))
+    }
+
+    fn join_in_flight_full_attention_in(
+        &self,
+        layer_index: usize,
+        in_flight: crate::qwen3_5_core::model::attention::mixer_out_engine::InFlightAneOverlapJob,
+        block_input: &MlxArray,
+        indexer_qk: Option<MlxArray>,
+        gpu_tail_qkv: Option<MlxArray>,
+    ) -> Result<Option<SparseProjectedQkv>, TextExecutionError> {
+        let ane_qkv = match in_flight
+            .pending
+            .join_output(&self.runtime, block_input.dtype())
+        {
+            Ok(projected) => projected,
+            Err(error) => {
+                crate::qwen3_5_core::model::gated_delta_layers::gated_delta_ane_prefill::handle_ane_prefill_error(
+                    "ANE async Attention-IN join (Full-Attn)",
+                    layer_index,
+                    in_flight.is_fail_closed,
+                    &error,
+                )?;
+                return Ok(None);
+            }
+        };
+        let combined_qkv = match gpu_tail_qkv {
+            Some(tail_qkv) => self.runtime.concatenate_axis(&[&ane_qkv, &tail_qkv], 1)?,
+            None => ane_qkv,
+        };
+        Ok(Some(SparseProjectedQkv {
+            combined_qkv: Some((combined_qkv, FusedQkvGateLayout::Interleaved)),
+            indexer_qk,
+            async_output_gate: None,
+        }))
     }
 
     /// Attempts to offload `[q; k; v]` onto ANE while computing `index_qk_proj`
@@ -366,4 +601,36 @@ fn full_attention_interleaved_qkv_width(
     let kv_heads = model.config.key_value_head_count() as i32;
     let head_dim = model.config.head_dimension() as i32;
     query_heads * (head_dim * 2) + 2 * kv_heads * head_dim
+}
+
+fn prepare_async_full_attention_in_tiles(
+    engine: &dyn crate::qwen3_5_core::model::attention::attention_in_engine::AttentionInEngine,
+    runtime: &runtime_integration::MlxRuntime,
+    layer_index: usize,
+    ane_input: &MlxArray,
+    ane_tiles: usize,
+    expected_output_channels: usize,
+    pre_prepared_tiles: Option<
+        &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
+    >,
+) -> Result<
+    Option<Box<dyn crate::qwen3_5_core::model::attention::attention_in_engine::PreparedLinearOutputGateTiles>>,
+    TextExecutionError,
+>{
+    handle_ane_prefill_result(
+        "ANE async Attention-IN prepare (Full-Attn)",
+        layer_index,
+        engine.is_fail_closed(),
+        engine.prepare_async_full_attention_in(
+            crate::qwen3_5_core::model::attention::attention_in_engine::FullAttentionInOverlapRequest {
+                runtime,
+                layer_index,
+                hidden_states: ane_input,
+                tile_count: ane_tiles,
+                expected_output_channels,
+                pre_prepared_tiles,
+                should_flush_cb1: true,
+            },
+        ),
+    )
 }

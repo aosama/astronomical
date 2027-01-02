@@ -55,6 +55,18 @@ pub trait SharedExpertOverlapEngine: std::fmt::Debug {
         request: AneOverlapTileRequest<'_>,
     ) -> Result<Box<dyn PreparedSharedExpertTiles>, String>;
 
+    /// Like [`Self::prepare_and_flush_cb1`], skipping the immediate `async_eval`
+    /// flush when `should_flush_cb1` is `false` so callers co-scheduling
+    /// lookahead `Attention-IN` can evaluate both tile sets in a single barrier.
+    fn prepare_tiles(
+        &self,
+        request: AneOverlapTileRequest<'_>,
+        should_flush_cb1: bool,
+    ) -> Result<Box<dyn PreparedSharedExpertTiles>, String> {
+        let _ = should_flush_cb1;
+        self.prepare_and_flush_cb1(request)
+    }
+
     /// Releases resident Core ML layer handles immediately.
     fn release_loaded_layers(&self) -> usize;
 

@@ -36,14 +36,30 @@ pub struct TiledFp16Run<'a> {
     pub output_tiles_fp16: &'a mut [u16],
 }
 
-/// Shared multi-tile channel-major fp16 execution interface implemented by
-/// uniform ([`MixerOutRunner`]) and heterogeneous ([`super::attention_in_runner::AttentionInRunner`])
-/// Apple Neural Engine prefill runners.
+/// Shared multi-tile channel-major fp16 execution and lifecycle interface
+/// implemented by uniform ([`MixerOutRunner`]) and heterogeneous
+/// ([`super::attention_in_runner::AttentionInRunner`]) Apple Neural Engine
+/// prefill runners.
 pub trait TiledFp16LayerRunner {
     fn run_tiled_fp16(
         &mut self,
         run: TiledFp16Run<'_>,
     ) -> Result<MixerOutTileTimings, DecoderRunError>;
+
+    fn load_all_layers_parallel_boxed(
+        &mut self,
+        max_concurrency: usize,
+        on_layer_loaded: &mut dyn FnMut(usize, usize),
+    ) -> Result<(), DecoderRunError>;
+
+    fn verify_layer_placement_slot(
+        &mut self,
+        layer_index: usize,
+    ) -> Result<(usize, bool), DecoderRunError>;
+
+    fn release_loaded_layer_slots(&mut self) -> usize;
+
+    fn current_loaded_layer_count(&self) -> usize;
 }
 
 /// Shares `loaded_layer_count`, `load_layer`, `load_all_layers`, and
@@ -328,19 +344,54 @@ impl MixerOutRunner {
     }
 }
 
-impl TiledFp16LayerRunner for MixerOutRunner {
-    fn run_tiled_fp16(
-        &mut self,
-        run: TiledFp16Run<'_>,
-    ) -> Result<MixerOutTileTimings, DecoderRunError> {
-        self.project_layer_fp16_tiles_into(
-            run.layer_index,
-            run.input_tiles_fp16,
-            run.tile_count,
-            run.output_tiles_fp16,
-        )
-    }
+macro_rules! impl_tiled_fp16_layer_runner {
+    ($runner:ty, |$self_arg:ident, $run_arg:ident| $run_body:expr) => {
+        impl TiledFp16LayerRunner for $runner {
+            fn run_tiled_fp16(
+                &mut self,
+                $run_arg: TiledFp16Run<'_>,
+            ) -> Result<MixerOutTileTimings, DecoderRunError> {
+                let $self_arg = self;
+                $run_body
+            }
+
+            fn load_all_layers_parallel_boxed(
+                &mut self,
+                max_concurrency: usize,
+                on_layer_loaded: &mut dyn FnMut(usize, usize),
+            ) -> Result<(), DecoderRunError> {
+                self.load_all_layers_parallel_with_progress(max_concurrency, |done, total| {
+                    on_layer_loaded(done, total);
+                })
+            }
+
+            fn verify_layer_placement_slot(
+                &mut self,
+                layer_index: usize,
+            ) -> Result<(usize, bool), DecoderRunError> {
+                self.verify_layer_placement(layer_index)
+            }
+
+            fn release_loaded_layer_slots(&mut self) -> usize {
+                self.release_loaded_layers()
+            }
+
+            fn current_loaded_layer_count(&self) -> usize {
+                self.loaded_layer_count()
+            }
+        }
+    };
 }
+pub(super) use impl_tiled_fp16_layer_runner;
+
+impl_tiled_fp16_layer_runner!(MixerOutRunner, |runner, run| {
+    runner.project_layer_fp16_tiles_into(
+        run.layer_index,
+        run.input_tiles_fp16,
+        run.tile_count,
+        run.output_tiles_fp16,
+    )
+});
 
 pub(super) fn new_empty_program_slots(layer_count: usize) -> Vec<Option<CoreMlGraphProgram>> {
     std::iter::repeat_with(|| None).take(layer_count).collect()

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use neural_engine::core_ml::{compile_model_to, system_wired_bytes};
+use neural_engine::decoder_run::async_tile_runner::AneExecutionTicketQueue;
 use neural_engine::documents::mixer_out::MixerOutShape;
 use neural_engine::documents::package_layout::write_named_ml_package;
 use qwen4_hybrid::Qwen3_5TextModel;
@@ -27,7 +28,7 @@ use qwen4_hybrid::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
 };
 use qwen4_hybrid::qwen3_5_core::neural_engine::neural_engine_attention_in_offload::{
-    NeuralEngineAttentionInOffload, NeuralEngineAttnGateOverlap,
+    NeuralEngineAttentionInOffload, NeuralEngineAttentionInOverlap, NeuralEngineAttnGateOverlap,
 };
 use qwen4_hybrid::qwen3_5_core::neural_engine::neural_engine_mixer_out_offload::NeuralEngineMixerOutOffload;
 use qwen4_hybrid::qwen3_5_core::neural_engine::neural_engine_shared_expert_overlap::NeuralEngineSharedExpertOverlap;
@@ -36,19 +37,19 @@ use super::qwen4_phase0_model::{
     dequantize_affine_f32, dequantize_projection_f32, encode_coding_fixture_tokens,
     load_qwen4_audit_model,
 };
-use super::qwen4_phase2_mixer_out::{
-    assert_chained_parity_and_report, run_full_40_layer_forward_with_sync,
-};
+use super::qwen4_phase2_mixer_out::run_full_40_layer_forward_with_sync;
 use super::qwen4_phase3_checks::{
     benchmark_all_modes_aba, build_all_phase3_mlpackages, verify_isolated_layer_cosines,
     verify_zero_decode_overhead,
 };
+use super::qwen4_phase3_parity::verify_mode_chained_parity;
 
 pub(super) const BYTES_PER_GIB: f64 = 1_073_741_824.0;
 pub(super) const TILE_TOKENS: usize = 512;
 const PARITY_TOKEN_COUNT: usize = 512;
 const CHUNK_BENCH_TOKEN_COUNT: usize = 4_096;
-const TAIL_LOGIT_POSITIONS: usize = 32;
+const MULTI_SPAN_BENCH_TOKEN_COUNT: usize = 8_192;
+pub(super) const TAIL_LOGIT_POSITIONS: usize = 32;
 
 pub(super) struct CompiledPhase3Packages {
     pub(super) hidden_size: usize,
@@ -75,6 +76,7 @@ pub(super) enum Phase3Mode {
     SharedExpertOnly,
     ConcurrentOverlap,
     ConcurrentOverlap40L,
+    PipelinedAttentionInOverlap,
     MixerOutOnly,
     AttentionInOnly,
     ThermalOffloadDeep,
@@ -82,10 +84,11 @@ pub(super) enum Phase3Mode {
 }
 
 impl Phase3Mode {
-    pub(super) const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 8] = [
         Self::SharedExpertOnly,
         Self::ConcurrentOverlap,
         Self::ConcurrentOverlap40L,
+        Self::PipelinedAttentionInOverlap,
         Self::MixerOutOnly,
         Self::AttentionInOnly,
         Self::ThermalOffloadDeep,
@@ -97,6 +100,7 @@ impl Phase3Mode {
             Self::SharedExpertOnly => "SharedExpert (40L FP16)",
             Self::ConcurrentOverlap => "ConcurrentOverlap (40L SE + 30L Z)",
             Self::ConcurrentOverlap40L => "ConcurrentOverlap40L (40L SE + 40L Z+q)",
+            Self::PipelinedAttentionInOverlap => "PipelinedOverlap (40L SE + 40L AttnIN)",
             Self::MixerOutOnly => "MixerOUT (40L PreW8)",
             Self::AttentionInOnly => "AttentionIN (40L PreW8)",
             Self::ThermalOffloadDeep => "ThermalDeep (40L AttnIN + 40L MixOUT)",
@@ -109,6 +113,7 @@ impl Phase3Mode {
             Self::SharedExpertOnly | Self::MixerOutOnly | Self::AttentionInOnly => layer_count,
             Self::ConcurrentOverlap => layer_count + gdn_count,
             Self::ConcurrentOverlap40L
+            | Self::PipelinedAttentionInOverlap
             | Self::ThermalOffloadDeep
             | Self::AttentionInPlusSharedExpert => layer_count * 2,
         }
@@ -148,7 +153,8 @@ pub(super) fn run_qwen4_phase3_dual_engine_proof(scratch_directory: &Path) {
         );
     }
     let _ = loaded.model.fuse_shared_input_projections();
-    // Re-verify 40-layer de-interleaved zero-copy prefix + GATE_COL_OFFSET=-1 parity after fusion.
+    // Re-verify 40-layer de-interleaved zero-copy prefix + GATE_COL_OFFSET=-1
+    // and pipelined Attention-IN + Shared Expert parity after fusion.
     verify_mode_chained_parity(
         &mut loaded.model,
         &packages,
@@ -159,9 +165,25 @@ pub(super) fn run_qwen4_phase3_dual_engine_proof(scratch_directory: &Path) {
         vocab_size,
         false,
     );
-    let bench_tokens = encode_coding_fixture_tokens(&loaded.tokenizer, CHUNK_BENCH_TOKEN_COUNT);
-    benchmark_all_modes_aba(&mut loaded.model, &packages, &bench_tokens);
-    verify_zero_decode_overhead(&mut loaded.model, &packages, &bench_tokens[..64]);
+    verify_mode_chained_parity(
+        &mut loaded.model,
+        &packages,
+        Phase3Mode::PipelinedAttentionInOverlap,
+        &parity_tokens,
+        &gpu_hidden,
+        &gpu_logits,
+        vocab_size,
+        false,
+    );
+    let multi_span_tokens =
+        encode_coding_fixture_tokens(&loaded.tokenizer, MULTI_SPAN_BENCH_TOKEN_COUNT);
+    benchmark_all_modes_aba(
+        &mut loaded.model,
+        &packages,
+        &multi_span_tokens[..CHUNK_BENCH_TOKEN_COUNT],
+        &multi_span_tokens,
+    );
+    verify_zero_decode_overhead(&mut loaded.model, &packages, &multi_span_tokens[..64]);
 }
 
 pub(super) struct ExtractedPhase3Weights {
@@ -349,59 +371,8 @@ pub(super) fn attach_mode(
         expected_slots < 90,
         "slot budget violated: {expected_slots} >= 90"
     );
-    let (total_off_ane, total_gpu_layers);
-
-    match mode {
-        Phase3Mode::SharedExpertOnly => {
-            let (se, off, gpu) = load_shared_expert(model, packages, verify_placement);
-            (total_off_ane, total_gpu_layers) = (off, gpu);
-            model
-                .base
-                .optional_accelerators
-                .shared_expert_overlap_engine = Some(Box::new(se));
-        }
-        Phase3Mode::ConcurrentOverlap | Phase3Mode::ConcurrentOverlap40L => {
-            let (se, off_se, gpu_se) = load_shared_expert(model, packages, false);
-            let (z, off_z, gpu_z) = if matches!(mode, Phase3Mode::ConcurrentOverlap40L) {
-                load_in_proj_z_40l(model, packages, verify_placement)
-            } else {
-                load_in_proj_z(model, packages, verify_placement)
-            };
-            (total_off_ane, total_gpu_layers) = (off_se + off_z, gpu_se + gpu_z);
-            model
-                .base
-                .optional_accelerators
-                .shared_expert_overlap_engine = Some(Box::new(se));
-            model.base.optional_accelerators.attention_in_engine = Some(Box::new(z));
-        }
-        Phase3Mode::MixerOutOnly => {
-            let (mix, off, gpu) = load_mixer_out(model, packages, verify_placement);
-            (total_off_ane, total_gpu_layers) = (off, gpu);
-            model.base.optional_accelerators.mixer_out_engine = Some(Box::new(mix));
-        }
-        Phase3Mode::AttentionInOnly => {
-            let (attn, off, gpu) = load_attn_in(model, packages, verify_placement);
-            (total_off_ane, total_gpu_layers) = (off, gpu);
-            model.base.optional_accelerators.attention_in_engine = Some(Box::new(attn));
-        }
-        Phase3Mode::ThermalOffloadDeep => {
-            let (attn, off_a, gpu_a) = load_attn_in(model, packages, false);
-            let (mix, off_m, gpu_m) = load_mixer_out(model, packages, false);
-            (total_off_ane, total_gpu_layers) = (off_a + off_m, gpu_a + gpu_m);
-            model.base.optional_accelerators.attention_in_engine = Some(Box::new(attn));
-            model.base.optional_accelerators.mixer_out_engine = Some(Box::new(mix));
-        }
-        Phase3Mode::AttentionInPlusSharedExpert => {
-            let (attn, off_a, gpu_a) = load_attn_in(model, packages, false);
-            let (se, off_se, gpu_se) = load_shared_expert(model, packages, false);
-            (total_off_ane, total_gpu_layers) = (off_a + off_se, gpu_a + gpu_se);
-            model.base.optional_accelerators.attention_in_engine = Some(Box::new(attn));
-            model
-                .base
-                .optional_accelerators
-                .shared_expert_overlap_engine = Some(Box::new(se));
-        }
-    }
+    let (total_off_ane, total_gpu_layers) =
+        attach_mode_engines(model, packages, mode, verify_placement);
     let load_seconds = started.elapsed().as_secs_f64();
     let wired_delta = system_wired_bytes() as i64 - wired_before;
     eprintln!(
@@ -412,6 +383,82 @@ pub(super) fn attach_mode(
     assert_eq!(total_off_ane, 0, "fail-closed: all ops must run on ANE");
     assert_eq!(total_gpu_layers, 0, "fail-closed: zero GPU ops allowed");
     load_seconds
+}
+
+fn attach_mode_engines(
+    model: &mut Qwen3_5TextModel,
+    packages: &CompiledPhase3Packages,
+    mode: Phase3Mode,
+    verify_placement: bool,
+) -> (usize, usize) {
+    match mode {
+        Phase3Mode::SharedExpertOnly => {
+            let (se, off, gpu) = load_shared_expert(model, packages, verify_placement);
+            model
+                .base
+                .optional_accelerators
+                .shared_expert_overlap_engine = Some(Box::new(se));
+            (off, gpu)
+        }
+        Phase3Mode::ConcurrentOverlap | Phase3Mode::ConcurrentOverlap40L => {
+            let (se, off_se, gpu_se) = load_shared_expert(model, packages, false);
+            let (z, off_z, gpu_z) = if matches!(mode, Phase3Mode::ConcurrentOverlap40L) {
+                load_in_proj_z_40l(model, packages, verify_placement)
+            } else {
+                load_in_proj_z(model, packages, verify_placement)
+            };
+            model
+                .base
+                .optional_accelerators
+                .shared_expert_overlap_engine = Some(Box::new(se));
+            model.base.optional_accelerators.attention_in_engine = Some(Box::new(z));
+            (off_se + off_z, gpu_se + gpu_z)
+        }
+        Phase3Mode::MixerOutOnly => {
+            let (mix, off, gpu) = load_mixer_out(model, packages, verify_placement);
+            model.base.optional_accelerators.mixer_out_engine = Some(Box::new(mix));
+            (off, gpu)
+        }
+        Phase3Mode::AttentionInOnly => {
+            let (attn, off, gpu) = load_attn_in(model, packages, verify_placement);
+            model.base.optional_accelerators.attention_in_engine = Some(Box::new(attn));
+            (off, gpu)
+        }
+        Phase3Mode::ThermalOffloadDeep => {
+            let (attn, off_a, gpu_a) = load_attn_in(model, packages, false);
+            let (mix, off_m, gpu_m) = load_mixer_out(model, packages, false);
+            model.base.optional_accelerators.attention_in_engine = Some(Box::new(attn));
+            model.base.optional_accelerators.mixer_out_engine = Some(Box::new(mix));
+            (off_a + off_m, gpu_a + gpu_m)
+        }
+        Phase3Mode::PipelinedAttentionInOverlap => {
+            let ticket_queue = AneExecutionTicketQueue::new();
+            let (se, off_se, gpu_se) = load_shared_expert_with_ticket_queue(
+                model,
+                packages,
+                false,
+                Some(std::sync::Arc::clone(&ticket_queue)),
+            );
+            let (attn, off_a, gpu_a) =
+                load_attn_in_overlap(model, packages, verify_placement, Some(ticket_queue));
+            model
+                .base
+                .optional_accelerators
+                .shared_expert_overlap_engine = Some(Box::new(se));
+            model.base.optional_accelerators.attention_in_engine = Some(Box::new(attn));
+            (off_se + off_a, gpu_se + gpu_a)
+        }
+        Phase3Mode::AttentionInPlusSharedExpert => {
+            let (attn, off_a, gpu_a) = load_attn_in(model, packages, false);
+            let (se, off_se, gpu_se) = load_shared_expert(model, packages, false);
+            model.base.optional_accelerators.attention_in_engine = Some(Box::new(attn));
+            model
+                .base
+                .optional_accelerators
+                .shared_expert_overlap_engine = Some(Box::new(se));
+            (off_a + off_se, gpu_a + gpu_se)
+        }
+    }
 }
 
 fn verify_slot_range<F>(count: usize, verify_placement: bool, mut check: F) -> (usize, usize)
@@ -435,20 +482,62 @@ pub(super) fn load_shared_expert(
     packages: &CompiledPhase3Packages,
     verify_placement: bool,
 ) -> (NeuralEngineSharedExpertOverlap, usize, usize) {
-    let se = NeuralEngineSharedExpertOverlap::open_compiled(
-        model.runtime(),
+    load_shared_expert_with_ticket_queue(model, packages, verify_placement, None)
+}
+
+fn load_shared_expert_with_ticket_queue(
+    model: &Qwen3_5TextModel,
+    packages: &CompiledPhase3Packages,
+    verify_placement: bool,
+    ticket_queue: Option<std::sync::Arc<AneExecutionTicketQueue>>,
+) -> (NeuralEngineSharedExpertOverlap, usize, usize) {
+    let runner = neural_engine::decoder_run::mixer_out_runner::MixerOutRunner::open_ane(
         packages.shared_expert_compiled.clone(),
-        packages.hidden_size,
-        TILE_TOKENS,
+        MixerOutShape::new(packages.hidden_size, packages.hidden_size, TILE_TOKENS),
         packages.layer_count,
-        true,
     )
-    .expect("open shared_expert");
+    .expect("open shared_expert runner");
+    let se = NeuralEngineSharedExpertOverlap::from_runner_with_ticket_queue(
+        model.runtime(),
+        runner,
+        true,
+        ticket_queue,
+    )
+    .expect("wrap shared_expert");
     se.load_all_layers().expect("load shared_expert");
     let (off, gpu) = verify_slot_range(packages.layer_count, verify_placement, |idx| {
         se.verify_layer_placement(idx)
     });
     (se, off, gpu)
+}
+
+fn load_attn_in_overlap(
+    model: &Qwen3_5TextModel,
+    packages: &CompiledPhase3Packages,
+    verify_placement: bool,
+    ticket_queue: Option<std::sync::Arc<AneExecutionTicketQueue>>,
+) -> (NeuralEngineAttentionInOverlap, usize, usize) {
+    let runner = neural_engine::decoder_run::attention_in_runner::AttentionInRunner::open(
+        packages.attn_in_compiled.clone(),
+        packages.hidden_size,
+        TILE_TOKENS,
+        packages.attn_in_output_channels.clone(),
+        neural_engine::core_ml::CoreMlComputeUnits::CpuAndNeuralEngine,
+    )
+    .expect("open async attn_in runner");
+    let attn = NeuralEngineAttentionInOverlap::from_runner_with_ticket_queue(
+        model.runtime(),
+        runner,
+        true,
+        true,
+        ticket_queue,
+    )
+    .expect("open async attn_in");
+    attn.load_all_layers().expect("load async attn_in");
+    let (off, gpu) = verify_slot_range(packages.layer_count, verify_placement, |idx| {
+        attn.verify_layer_placement(idx)
+    });
+    (attn, off, gpu)
 }
 
 pub(super) fn load_in_proj_z(
@@ -559,95 +648,4 @@ pub(super) fn detach_all_ane_prefill_engines(model: &mut Qwen3_5TextModel) {
         .optional_accelerators
         .shared_expert_overlap_engine = None;
     model.base.optional_accelerators.attention_in_engine = None;
-}
-
-#[allow(clippy::too_many_arguments)]
-fn verify_mode_chained_parity(
-    model: &mut Qwen3_5TextModel,
-    packages: &CompiledPhase3Packages,
-    mode: Phase3Mode,
-    parity_tokens: &[u32],
-    gpu_hidden: &[f32],
-    gpu_logits: &[f32],
-    vocab_size: usize,
-    verify_placement: bool,
-) {
-    let load_seconds = attach_mode(model, packages, mode, verify_placement);
-    let (ane_hidden, ane_logits, _, wall_ms) =
-        run_full_40_layer_forward_with_sync(model, parity_tokens, TAIL_LOGIT_POSITIONS, false);
-    let (ane_predict_ms, invocations) = summarize_and_assert_invocations(model, packages, mode);
-    detach_all_ane_prefill_engines(model);
-
-    eprintln!(
-        "[qwen4-phase3] PARITY {}: wall={wall_ms:.1} ms | invocations={invocations} | ane_predict={ane_predict_ms:.2} ms",
-        mode.label(),
-    );
-    assert_chained_parity_and_report(
-        gpu_hidden,
-        gpu_logits,
-        &ane_hidden,
-        &ane_logits,
-        vocab_size,
-        ane_predict_ms,
-        load_seconds,
-    );
-}
-
-fn summarize_and_assert_invocations(
-    model: &Qwen3_5TextModel,
-    packages: &CompiledPhase3Packages,
-    mode: Phase3Mode,
-) -> (f64, u64) {
-    let se_t = model
-        .base
-        .optional_accelerators
-        .shared_expert_overlap_engine
-        .as_ref()
-        .map(|e| e.telemetry_snapshot());
-    let attn_t = model
-        .base
-        .optional_accelerators
-        .attention_in_engine
-        .as_ref()
-        .map(|e| e.telemetry_snapshot());
-    let mix_t = model
-        .base
-        .optional_accelerators
-        .mixer_out_engine
-        .as_ref()
-        .map(|e| e.telemetry_snapshot());
-    let gdn_count = packages
-        .gdn_slot_by_decoder_layer
-        .iter()
-        .filter(|s| s.is_some())
-        .count() as u64;
-    let l = packages.layer_count as u64;
-    match mode {
-        Phase3Mode::SharedExpertOnly => assert_eq!(se_t.unwrap().offloaded_layer_invocations, l),
-        Phase3Mode::ConcurrentOverlap => {
-            assert_eq!(se_t.unwrap().offloaded_layer_invocations, l);
-            assert_eq!(attn_t.unwrap().offloaded_layer_invocations, gdn_count);
-        }
-        Phase3Mode::ConcurrentOverlap40L => {
-            assert_eq!(se_t.unwrap().offloaded_layer_invocations, l);
-            assert_eq!(attn_t.unwrap().offloaded_layer_invocations, l);
-        }
-        Phase3Mode::MixerOutOnly => assert_eq!(mix_t.unwrap().offloaded_layer_invocations, l),
-        Phase3Mode::AttentionInOnly => assert_eq!(attn_t.unwrap().offloaded_layer_invocations, l),
-        Phase3Mode::ThermalOffloadDeep => {
-            assert_eq!(attn_t.unwrap().offloaded_layer_invocations, l);
-            assert_eq!(mix_t.unwrap().offloaded_layer_invocations, l);
-        }
-        Phase3Mode::AttentionInPlusSharedExpert => {
-            assert_eq!(attn_t.unwrap().offloaded_layer_invocations, l);
-            assert_eq!(se_t.unwrap().offloaded_layer_invocations, l);
-        }
-    }
-    let predict_us = se_t.map_or(0, |t| t.total_ane_predict_microseconds)
-        + attn_t.map_or(0, |t| t.total_ane_predict_microseconds)
-        + mix_t.map_or(0, |t| t.total_ane_predict_microseconds);
-    let invocations = se_t.map_or(0, |t| t.offloaded_layer_invocations)
-        + attn_t.map_or(0, |t| t.offloaded_layer_invocations)
-        + mix_t.map_or(0, |t| t.offloaded_layer_invocations);
-    (predict_us as f64 / 1_000.0, invocations)
 }

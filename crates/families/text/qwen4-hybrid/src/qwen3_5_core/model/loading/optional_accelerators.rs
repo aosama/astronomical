@@ -14,6 +14,24 @@ pub trait NeuralEngineProgramSetReclaimer: std::fmt::Debug + Send + Sync {
     ) -> Result<u64, String>;
 }
 
+/// Deferred zero-bubble pre-MoE `CB1` barrier + dual-ticket ANE dispatcher:
+/// `CB1` (`Attention + Mixer-OUT + FFN HC Norm + Lookahead tiles`) is flushed
+/// via non-blocking `async_eval_arrays` before `Routed MoE` builds its graph,
+/// and [`Self::evaluate_cb1_and_dispatch`] is invoked ONLY AFTER `Routed MoE`
+/// (`CB2`) has already been queued via `async_eval_arrays`, keeping the Metal
+/// hardware command queue 100% saturated across `CB1 -> CB2` transitions.
+pub trait QueuedPreMoeAneDispatch: std::fmt::Debug {
+    fn layer_index(&self) -> usize;
+    fn shared_expert_metadata(&self) -> Option<(i32, i32, bool)>;
+    fn evaluate_cb1_and_dispatch(
+        self: Box<Self>,
+        runtime: &runtime_integration::MlxRuntime,
+    ) -> Result<
+        Option<Box<dyn crate::qwen3_5_core::model::attention::mixer_out_engine::PendingAneOverlapOutput>>,
+        String,
+    >;
+}
+
 /// Faster paths a model turns on only after proving them on this machine.
 /// The resident loader turns on the fused expert combination when its
 /// capability probe passes; every other path starts off and runs MLX's own
@@ -70,10 +88,17 @@ pub struct Qwen3_5OptionalAccelerators {
     pub shared_expert_overlap_engine:
         Option<Box<dyn crate::qwen3_5_core::model::attention::shared_expert_engine::SharedExpertOverlapEngine>>,
     /// Opt-in Apple Neural Engine engine for Qwen4 `Attention-IN` Thermal
-    /// Offload (`40` layers) or concurrent `in_proj_z` overlap (`30` GDN
-    /// layers) during prefill (#3662).
+    /// Offload (`40` layers), pipelined asynchronous `Attention-IN` overlap
+    /// (`40` layers), or concurrent `in_proj_z` overlap (`30–40` layers) during
+    /// prefill (#3662).
     pub attention_in_engine:
         Option<Box<dyn crate::qwen3_5_core::model::attention::attention_in_engine::AttentionInEngine>>,
+    /// Zero-bubble queued pre-MoE `CB1` evaluation + dual-ticket ANE dispatcher
+    /// (`Ticket 0: Shared Expert` + `Ticket 1: Lookahead Attention-IN`), run
+    /// inside `finish_moe_with_shared_expert_overlap` right after `CB2`
+    /// (`Routed MoE`) is enqueued via `async_eval_arrays`.
+    pub queued_pre_moe_ane_dispatch:
+        std::cell::RefCell<Option<Box<dyn QueuedPreMoeAneDispatch>>>,
     /// Validated pre-baked Apple Neural Engine text-prefill sidecar discovered
     /// in the model folder (`astronomical-ane-prefill.json`, issue #3661).
     pub ane_prefill_sidecar: Option<crate::qwen3_5_core::artifacts::ValidatedQwenAnePrefillSidecar>,

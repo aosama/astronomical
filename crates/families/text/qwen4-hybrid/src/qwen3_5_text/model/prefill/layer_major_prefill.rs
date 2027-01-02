@@ -13,7 +13,6 @@
 
 use mlx_bridge::MlxArray;
 
-use crate::qwen3_5_text::Qwen4ExpModelBaseExt as _;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::qwen3_5_text::model::forward_layer_weights::ForwardLayerWeights;
 use crate::qwen3_5_text::model::lane_mixing_decoder_layer::FlashNextLaneState;
@@ -198,6 +197,8 @@ impl Qwen3_5Model {
             is_rewound_to_failed_span: false,
             span_to_fail_once: None,
             ngram_prefetch: None,
+            pre_dispatched_attention_in: None,
+            deferred_previous_layer_routes: Vec::new(),
         })
     }
 
@@ -315,6 +316,9 @@ impl Qwen3_5Model {
         // records any route still pending, so none is left for the first
         // reply token to record as reply demand.
         self.evaluate_arrays_resolving_paged_routes(&evaluation_roots, performance_attribution)?;
+        let trailing_deferred_routes =
+            std::mem::take(&mut layer_major_prefill_run.deferred_previous_layer_routes);
+        self.record_pending_layer_routes(trailing_deferred_routes, performance_attribution);
         Ok(LayerMajorPrefillOutcome {
             consumed_visual_embedding_count: layer_major_prefill_run
                 .consumed_visual_embedding_count,
@@ -364,6 +368,11 @@ impl Qwen3_5Model {
     /// would count a discarded forward as demand, and reading it would
     /// evaluate a graph that already failed.
     pub fn discard_expert_state_of_an_unfinished_prompt(&self) {
+        let _ = self
+            .optional_accelerators
+            .queued_pre_moe_ane_dispatch
+            .borrow_mut()
+            .take();
         self.end_prompt_layer_measurement();
         self.release_held_prompt_expert_layer();
         self.reset_layer_operation_local_streamed_bytes();
@@ -418,13 +427,14 @@ impl Qwen3_5Model {
                 layer_major_prefill_run,
                 request_decoder_state,
             )?;
-            self.run_and_submit_span(
+            self.run_and_submit_span_in_run(
                 layer_pass,
                 &forward_layer_weights,
-                &layer_major_prefill_run.spans[span_index],
-                &mut layer_major_prefill_run.span_states[span_index],
+                span_index,
+                first_span_index,
+                span_count,
+                layer_major_prefill_run,
                 request_decoder_state,
-                &mut layer_major_prefill_run.previous_layer_output,
                 performance_attribution,
             )?;
             layer_major_prefill_run.fail_marked_span_once(layer_pass.layer_index, span_index)?;
@@ -442,8 +452,9 @@ impl Qwen3_5Model {
         }
         let pages_in_hand = self.expert_pages_in_hand_bytes();
         self.release_held_prompt_expert_layer();
-        self.record_finished_expert_layer_routes(
-            &mut layer_major_prefill_run.previous_layer_output,
+        self.finish_completed_layer_routes(
+            pages_in_hand,
+            layer_major_prefill_run,
             performance_attribution,
         )?;
         layer_major_prefill_run.unconfirmed_spans.confirm_all();
@@ -484,27 +495,53 @@ impl Qwen3_5Model {
             )
     }
 
-    /// Runs one span through one layer and submits it with the state and
-    /// astro SSD prompt cache snapshots it leaves.
+    /// Runs one span through one layer (with Cross-Span / Cross-Layer ANE
+    /// `Attention-IN` lookahead + unified pre-MoE single-barrier dispatch when
+    /// active) and submits it with the state and astro SSD prompt cache snapshots
+    /// it leaves.
     #[allow(clippy::too_many_arguments)]
-    fn run_and_submit_span(
+    fn run_and_submit_span_in_run(
         &self,
         layer_pass: LayerPass,
         forward_layer_weights: &ForwardLayerWeights<'_>,
-        span: &LayerMajorSpan,
-        span_state: &mut SpanState,
+        span_index: usize,
+        first_span_index: usize,
+        span_count: usize,
+        layer_major_prefill_run: &mut LayerMajorPrefillRun,
         request_decoder_state: &mut RequestDecoderStateStack,
-        previous_layer_output: &mut Option<MlxArray>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(), TextExecutionError> {
-        let span_output = self.run_span_through_layer(
-            layer_pass,
-            forward_layer_weights,
-            span,
-            span_state,
+        let span_output = self.run_layer_major_span_with_ane_pipeline(
+            crate::qwen3_5_text::model::layer_major_ane_lookahead::SpanPassContext {
+                layer_index: layer_pass.layer_index,
+                starting_position_tokens: layer_pass.starting_position_tokens,
+                span_index,
+                first_span_index,
+                span_count,
+                decoder_layer_weights: forward_layer_weights.decoder_layer_weights(),
+            },
+            &layer_major_prefill_run.spans,
+            &mut layer_major_prefill_run.span_states,
+            &mut layer_major_prefill_run.pre_dispatched_attention_in,
+            &mut layer_major_prefill_run.previous_layer_output,
             request_decoder_state,
             performance_attribution,
         )?;
+        // Once `CB1` of `(L + 1, 0)` completed (clearing `previous_layer_output`),
+        // every GPU command buffer from layer `L` has finished, so layer `L`'s
+        // stashed route arrays are ready to read without blocking the GPU.
+        if layer_major_prefill_run.previous_layer_output.is_none()
+            && !layer_major_prefill_run
+                .deferred_previous_layer_routes
+                .is_empty()
+        {
+            let completed_routes =
+                std::mem::take(&mut layer_major_prefill_run.deferred_previous_layer_routes);
+            self.record_pending_layer_routes(completed_routes, performance_attribution);
+        }
+        let span = &layer_major_prefill_run.spans[span_index];
+        let span_state = &mut layer_major_prefill_run.span_states[span_index];
+        let previous_layer_output = &mut layer_major_prefill_run.previous_layer_output;
         let layer_state = request_decoder_state.layer(layer_pass.layer_index);
         if let (Some(end_state_snapshot), Some(layer_state)) =
             (span_state.end_state_snapshot.as_mut(), layer_state)
@@ -526,9 +563,6 @@ impl Qwen3_5Model {
             .as_ref()
             .map(|collector| collector.layer_evaluation_arrays(layer_pass.layer_index))
             .unwrap_or_default();
-        // The end-state snapshot holds the layer's own state arrays, which
-        // this submission evaluates anyway; naming them keeps that true if
-        // the state ever stops being reachable from the output.
         boundary_checkpoint_states.extend(
             span_state
                 .end_state_snapshot
@@ -605,48 +639,6 @@ impl Qwen3_5Model {
             pending_final_mixer_tap.as_ref(),
         );
         Ok(())
-    }
-
-    /// Builds one span's pass through one layer from that span's hidden
-    /// states, at the span's own position.
-    fn run_span_through_layer(
-        &self,
-        layer_pass: LayerPass,
-        forward_layer_weights: &ForwardLayerWeights<'_>,
-        span: &LayerMajorSpan,
-        span_state: &mut SpanState,
-        request_decoder_state: &mut RequestDecoderStateStack,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<FlashNextLaneState, TextExecutionError> {
-        let layer_index = layer_pass.layer_index;
-        let span_input = span_state
-            .lane_state
-            .take()
-            .ok_or(TextExecutionError::InvalidInput {
-                description: "a layer-major span lost its hidden states",
-            })?;
-        let rope_offset_tokens =
-            i32::try_from(u64::from(layer_pass.starting_position_tokens) + span.start_token as u64)
-                .map_err(|_| TextExecutionError::InvalidInput {
-                    description: "a layer-major span starts beyond the MLX int32 range",
-                })?;
-        let token_count = i32::try_from(span.token_count()).unwrap_or(i32::MAX);
-        let (layer_model_state, qwen4_exp_state) = self.flash_next().layer_states_for_tokens(
-            request_decoder_state,
-            layer_index,
-            &span_state.token_ids,
-        )?;
-        self.forward_layer_major_span_lane_state(
-            span_input,
-            token_count,
-            rope_offset_tokens,
-            layer_index,
-            forward_layer_weights.decoder_layer_weights(),
-            layer_model_state,
-            qwen4_exp_state,
-            span_state.collector.as_mut(),
-            performance_attribution,
-        )
     }
 }
 

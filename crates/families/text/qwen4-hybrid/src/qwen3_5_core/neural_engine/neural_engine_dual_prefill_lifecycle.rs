@@ -12,7 +12,7 @@ use neural_engine_runtime::host_description::apple_silicon_generation;
 
 use super::neural_engine_dual_prefill_loading::{
     SliceLoadProgress, load_attention_in_and_optional_shared_expert,
-    load_concurrent_overlap_engines,
+    load_concurrent_overlap_engines, load_pipelined_shared_expert_and_attention_in,
 };
 use super::neural_engine_mixer_out_lifecycle::{
     check_apple_silicon_generation_gate, check_thermal_offload_memory_admission,
@@ -39,6 +39,12 @@ const CONCURRENT_OVERLAP_ALL_LAYERS_FLOPS_PERCENT: u32 = 17;
 const ATTN_IN_FLOPS_PERCENT: u32 = 33;
 const ATTN_IN_PLUS_SHARED_EXPERT_FLOPS_PERCENT: u32 = 37;
 
+enum ConcurrentCompanionSlice<'a> {
+    FullAttentionIn(&'a QwenAneAttentionInSliceManifest),
+    AttnGate(&'a QwenAneAttnGateSliceManifest),
+    None,
+}
+
 fn admit_concurrent_overlap_slices<'a>(
     model: &Qwen3_5ModelBase,
     model_payload_bytes_in_memory: u64,
@@ -46,7 +52,7 @@ fn admit_concurrent_overlap_slices<'a>(
 ) -> Result<
     (
         &'a QwenAneSharedExpertSliceManifest,
-        Option<&'a QwenAneAttnGateSliceManifest>,
+        ConcurrentCompanionSlice<'a>,
         usize,
     ),
     String,
@@ -62,34 +68,57 @@ fn admit_concurrent_overlap_slices<'a>(
         detected_gen,
         shared_expert.minimum_apple_silicon_generation,
     )?;
-    // On Apple M1, W8A8 `in_proj_z` is skipped automatically so FP16 Shared
-    // Expert still delivers a universal 1.05x speedup in 40 ANE slots.
-    let usable_attn_gate = sidecar.manifest.attn_gate.as_ref().filter(|gate| {
-        check_apple_silicon_generation_gate(detected_gen, gate.minimum_apple_silicon_generation)
+    // Prefer full 40-layer heterogeneous `attn_in.mlpackage` (`37%` prefill
+    // FLOPs via Cross-Span Lookahead + Roofline Token-Split in 80 slots) on M2+,
+    // falling back to `in_proj_z.mlpackage` on legacy v1.3/v1.4 sidecars or
+    // FP16 `Shared Expert`-only (`40` slots) on Apple M1.
+    let usable_attn_in = sidecar.manifest.attn_in.as_ref().filter(|attn_in| {
+        sidecar.manifest.layer_count.saturating_mul(2) <= MAXIMUM_PREFILL_ANE_SLOTS
+            && check_apple_silicon_generation_gate(
+                detected_gen,
+                attn_in.minimum_apple_silicon_generation,
+            )
             .is_ok()
     });
-    let total_slots = sidecar
-        .manifest
-        .layer_count
-        .saturating_add(usable_attn_gate.map_or(0, |gate| gate.layer_indices.len()));
+    let companion = if let Some(attn_in) = usable_attn_in {
+        ConcurrentCompanionSlice::FullAttentionIn(attn_in)
+    } else if let Some(gate) = sidecar.manifest.attn_gate.as_ref().filter(|gate| {
+        check_apple_silicon_generation_gate(detected_gen, gate.minimum_apple_silicon_generation)
+            .is_ok()
+    }) {
+        ConcurrentCompanionSlice::AttnGate(gate)
+    } else {
+        ConcurrentCompanionSlice::None
+    };
+    let companion_slots = match companion {
+        ConcurrentCompanionSlice::FullAttentionIn(_) => sidecar.manifest.layer_count,
+        ConcurrentCompanionSlice::AttnGate(gate) => gate.layer_indices.len(),
+        ConcurrentCompanionSlice::None => 0,
+    };
+    let total_slots = sidecar.manifest.layer_count.saturating_add(companion_slots);
     if total_slots > MAXIMUM_PREFILL_ANE_SLOTS {
         return Err(format!(
             "Concurrent Overlap requires {total_slots} ANE slots, exceeding safe budget ({MAXIMUM_PREFILL_ANE_SLOTS})"
         ));
     }
-    let surface_bytes =
-        SHARED_EXPERT_SURFACE_BYTES + usable_attn_gate.map_or(0, |_| ATTN_GATE_SURFACE_BYTES);
+    let companion_surface_bytes = match companion {
+        ConcurrentCompanionSlice::FullAttentionIn(_) => ATTN_IN_SURFACE_BYTES,
+        ConcurrentCompanionSlice::AttnGate(_) => ATTN_GATE_SURFACE_BYTES,
+        ConcurrentCompanionSlice::None => 0,
+    };
+    let surface_bytes = SHARED_EXPERT_SURFACE_BYTES + companion_surface_bytes;
     check_thermal_offload_memory_admission(
         model_payload_bytes_in_memory,
         sidecar.sidecar_payload_bytes.saturating_add(surface_bytes),
         model.mlx_active_memory_ceiling_bytes(),
     )?;
-    Ok((shared_expert, usable_attn_gate, total_slots))
+    Ok((shared_expert, companion, total_slots))
 }
 
-/// Attaches `concurrent_overlap` (`Shared Expert` FP16 + optional GDN `in_proj_z`
-/// `PreScaledW8A8`, `<= 70` ANE slots) onto `model`, compiling both packages
-/// concurrently and warm-loading layer functions in parallel (#3662, #3691).
+/// Attaches `concurrent_overlap` (`Shared Expert` FP16 + pipelined full
+/// `Attention-IN` `PreScaledW8A8` in `80` slots, or legacy `in_proj_z`
+/// `PreScaledW8A8`) onto `model`, compiling both packages concurrently and
+/// warm-loading layer functions in parallel (#3662, #3691).
 pub(crate) fn attach_concurrent_overlap_mode(
     model: &mut Qwen3_5ModelBase,
     model_payload_bytes_in_memory: u64,
@@ -97,38 +126,27 @@ pub(crate) fn attach_concurrent_overlap_mode(
     cache_directory: Option<&Path>,
     progress_reporter: &LoadProgressReporter,
 ) -> Result<NeuralEnginePrefillStatus, String> {
-    let (shared_expert, usable_attn_gate, total_slots) =
+    let (shared_expert, companion, total_slots) =
         admit_concurrent_overlap_slices(model, model_payload_bytes_in_memory, sidecar)?;
     let load_progress = SliceLoadProgress::start(progress_reporter, total_slots);
-    let (se_engine, gate_engine) = load_concurrent_overlap_engines(
-        model,
-        sidecar,
-        shared_expert,
-        usable_attn_gate,
-        cache_directory,
-        &load_progress,
-    )?;
-    let mut loaded_layers = se_engine.telemetry_snapshot().loaded_layer_count;
-    let mut slice_name = "shared_expert".to_owned();
-    let mut weight_encoding = shared_expert.weight_encoding.wire_label().to_owned();
-    let mut flops_percent = SHARED_EXPERT_FLOPS_PERCENT;
-    if let (Some(attn_gate), Some(gate_engine)) = (usable_attn_gate, gate_engine) {
-        loaded_layers =
-            loaded_layers.saturating_add(gate_engine.telemetry_snapshot().loaded_layer_count);
-        slice_name = "shared_expert+in_proj_z".to_owned();
-        weight_encoding = format!(
-            "{}+{}",
-            shared_expert.weight_encoding.wire_label(),
-            attn_gate.weight_encoding.wire_label()
-        );
-        flops_percent = if attn_gate.layer_indices.len() >= sidecar.manifest.layer_count {
-            CONCURRENT_OVERLAP_ALL_LAYERS_FLOPS_PERCENT
-        } else {
-            CONCURRENT_OVERLAP_FLOPS_PERCENT
-        };
-        model.optional_accelerators.attention_in_engine = Some(Box::new(gate_engine));
-    }
-    model.optional_accelerators.shared_expert_overlap_engine = Some(Box::new(se_engine));
+    let (loaded_layers, slice_name, weight_encoding, flops_percent) = match companion {
+        ConcurrentCompanionSlice::FullAttentionIn(attn_in) => attach_pipelined_full_attention_in(
+            model,
+            sidecar,
+            shared_expert,
+            attn_in,
+            cache_directory,
+            &load_progress,
+        )?,
+        other_companion => attach_shared_expert_and_optional_gate(
+            model,
+            sidecar,
+            shared_expert,
+            other_companion,
+            cache_directory,
+            &load_progress,
+        )?,
+    };
     tracing::info!(
         slices = %slice_name,
         loaded_layers,
@@ -147,6 +165,83 @@ pub(crate) fn attach_concurrent_overlap_mode(
         offloaded_tokens_count: 0,
         total_ane_predict_ms: 0,
     })
+}
+
+fn attach_pipelined_full_attention_in(
+    model: &mut Qwen3_5ModelBase,
+    sidecar: &ValidatedQwenAnePrefillSidecar,
+    shared_expert: &artifact_validation::qwen_ane_manifests::QwenAneSharedExpertSliceManifest,
+    attn_in: &artifact_validation::qwen_ane_manifests::QwenAneAttentionInSliceManifest,
+    cache_directory: Option<&Path>,
+    load_progress: &SliceLoadProgress<'_>,
+) -> Result<(usize, String, String, u32), String> {
+    let (se_engine, attn_engine) = load_pipelined_shared_expert_and_attention_in(
+        model,
+        sidecar,
+        shared_expert,
+        attn_in,
+        cache_directory,
+        load_progress,
+    )?;
+    let loaded = se_engine
+        .telemetry_snapshot()
+        .loaded_layer_count
+        .saturating_add(attn_engine.telemetry_snapshot().loaded_layer_count);
+    model.optional_accelerators.attention_in_engine = Some(Box::new(attn_engine));
+    model.optional_accelerators.shared_expert_overlap_engine = Some(Box::new(se_engine));
+    Ok((
+        loaded,
+        "shared_expert+attn_in".to_owned(),
+        format!(
+            "{}+{}",
+            shared_expert.weight_encoding.wire_label(),
+            attn_in.weight_encoding.wire_label()
+        ),
+        ATTN_IN_PLUS_SHARED_EXPERT_FLOPS_PERCENT,
+    ))
+}
+
+fn attach_shared_expert_and_optional_gate(
+    model: &mut Qwen3_5ModelBase,
+    sidecar: &ValidatedQwenAnePrefillSidecar,
+    shared_expert: &artifact_validation::qwen_ane_manifests::QwenAneSharedExpertSliceManifest,
+    companion: ConcurrentCompanionSlice<'_>,
+    cache_directory: Option<&Path>,
+    load_progress: &SliceLoadProgress<'_>,
+) -> Result<(usize, String, String, u32), String> {
+    let usable_attn_gate = match companion {
+        ConcurrentCompanionSlice::AttnGate(gate) => Some(gate),
+        _ => None,
+    };
+    let (se_engine, gate_engine) = load_concurrent_overlap_engines(
+        model,
+        sidecar,
+        shared_expert,
+        usable_attn_gate,
+        cache_directory,
+        load_progress,
+    )?;
+    let mut loaded = se_engine.telemetry_snapshot().loaded_layer_count;
+    let mut name = "shared_expert".to_owned();
+    let mut encoding = shared_expert.weight_encoding.wire_label().to_owned();
+    let mut flops = SHARED_EXPERT_FLOPS_PERCENT;
+    if let (Some(attn_gate), Some(gate_engine)) = (usable_attn_gate, gate_engine) {
+        loaded = loaded.saturating_add(gate_engine.telemetry_snapshot().loaded_layer_count);
+        name = "shared_expert+in_proj_z".to_owned();
+        encoding = format!(
+            "{}+{}",
+            shared_expert.weight_encoding.wire_label(),
+            attn_gate.weight_encoding.wire_label()
+        );
+        flops = if attn_gate.layer_indices.len() >= sidecar.manifest.layer_count {
+            CONCURRENT_OVERLAP_ALL_LAYERS_FLOPS_PERCENT
+        } else {
+            CONCURRENT_OVERLAP_FLOPS_PERCENT
+        };
+        model.optional_accelerators.attention_in_engine = Some(Box::new(gate_engine));
+    }
+    model.optional_accelerators.shared_expert_overlap_engine = Some(Box::new(se_engine));
+    Ok((loaded, name, encoding, flops))
 }
 
 /// Attaches Phase 3 deep `thermal_offload` (`Attention-IN` 40L + optional

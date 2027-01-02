@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use engine_core::inference_engine::LoadProgressReporter;
 use neural_engine::core_ml::CoreMlComputeUnits;
+use neural_engine::decoder_run::async_tile_runner::AneExecutionTicketQueue;
 use neural_engine::decoder_run::attention_in_runner::AttentionInRunner;
 use neural_engine::decoder_run::mixer_out_runner::MixerOutRunner;
 use neural_engine::decoder_run::parallel_layer_loading::DEFAULT_PARALLEL_LAYER_LOAD_CONCURRENCY;
@@ -14,7 +15,7 @@ use neural_engine::documents::mixer_out::MixerOutShape;
 
 use super::ane_sidecar_program_cache::load_compiled_sidecar_with_retry;
 use super::neural_engine_attention_in_offload::{
-    NeuralEngineAttentionInOffload, NeuralEngineAttnGateOverlap,
+    NeuralEngineAttentionInOffload, NeuralEngineAttentionInOverlap, NeuralEngineAttnGateOverlap,
 };
 use super::neural_engine_mixer_out_lifecycle::{
     report_ane_prefill_compile_progress, resolve_or_compile_sidecar_package,
@@ -100,18 +101,12 @@ pub(super) fn load_concurrent_overlap_engines(
     ),
     String,
 > {
-    let se_shape = MixerOutShape::new(
-        shared_expert.hidden_channels,
-        shared_expert.hidden_channels,
-        shared_expert.tile_token_count,
-    );
     let resolve_se = || resolve_shared_expert_slice(sidecar, shared_expert, cache_directory);
     let warm_se = |path: PathBuf| {
-        open_and_warm_mixer_out_runner(
+        warm_shared_expert_runner(
             path,
-            se_shape,
+            shared_expert,
             sidecar.manifest.layer_count,
-            "Shared Expert",
             load_progress,
         )
     };
@@ -212,6 +207,62 @@ fn resolve_attn_gate_slice(
     )
 }
 
+/// Compiles and warm-loads `shared_expert.mlpackage` (`40` FP16 slots) and
+/// `attn_in.mlpackage` (`40` `PreScaledW8A8` slots) concurrently, binding both
+/// asynchronous runners to one shared [`AneExecutionTicketQueue`] so
+/// `Shared Expert` and Cross-Span Lookahead `Attention-IN` execute in strict
+/// FIFO order without ANE tile interleaving.
+pub(super) fn load_pipelined_shared_expert_and_attention_in(
+    model: &Qwen3_5ModelBase,
+    sidecar: &ValidatedQwenAnePrefillSidecar,
+    shared_expert: &QwenAneSharedExpertSliceManifest,
+    attn_in: &QwenAneAttentionInSliceManifest,
+    cache_directory: Option<&Path>,
+    load_progress: &SliceLoadProgress<'_>,
+) -> Result<
+    (
+        NeuralEngineSharedExpertOverlap,
+        NeuralEngineAttentionInOverlap,
+    ),
+    String,
+> {
+    let is_pre_scaled_w8a8 = attn_in.weight_encoding == QwenAnePrefillWeightEncoding::PreScaledW8A8;
+    let (warmed_se, warmed_attn) = compile_and_warm_slice_pair(
+        || resolve_shared_expert_slice(sidecar, shared_expert, cache_directory),
+        || resolve_attn_in_slice(sidecar, attn_in, cache_directory),
+        |path| {
+            warm_shared_expert_runner(
+                path,
+                shared_expert,
+                sidecar.manifest.layer_count,
+                load_progress,
+            )
+        },
+        |path| open_and_warm_attn_in_runner(path, attn_in, load_progress),
+        "ANE Shared Expert compile thread panicked",
+    )?;
+    let ticket_queue = AneExecutionTicketQueue::new();
+    let vision_counter = std::sync::Arc::clone(&model.optional_accelerators.vision_in_flight_count);
+    let se_engine = NeuralEngineSharedExpertOverlap::from_runner_with_ticket_queue(
+        &model.runtime,
+        warmed_se.runner,
+        false,
+        Some(std::sync::Arc::clone(&ticket_queue)),
+    )?
+    .with_ephemeral_compile_directory(warmed_se.ephemeral_directory)
+    .with_vision_in_flight_counter(std::sync::Arc::clone(&vision_counter));
+    let attn_engine = NeuralEngineAttentionInOverlap::from_runner_with_ticket_queue(
+        &model.runtime,
+        warmed_attn.runner,
+        is_pre_scaled_w8a8,
+        false,
+        Some(ticket_queue),
+    )?
+    .with_ephemeral_compile_directory(warmed_attn.ephemeral_directory)
+    .with_vision_in_flight_counter(vision_counter);
+    Ok((se_engine, attn_engine))
+}
+
 pub(super) fn load_attention_in_and_optional_shared_expert(
     model: &Qwen3_5ModelBase,
     sidecar: &ValidatedQwenAnePrefillSidecar,
@@ -227,17 +278,7 @@ pub(super) fn load_attention_in_and_optional_shared_expert(
     String,
 > {
     let is_pre_scaled_w8a8 = attn_in.weight_encoding == QwenAnePrefillWeightEncoding::PreScaledW8A8;
-    let resolve_attn = || {
-        let slice_digest = sidecar.slice_cache_digest("attn_in", &attn_in.package_file, attn_in);
-        resolve_slice_package(
-            sidecar,
-            &slice_digest,
-            &attn_in.package_file,
-            attn_in.compiled_package_file.as_deref(),
-            "attn_in.mlmodelc",
-            cache_directory,
-        )
-    };
+    let resolve_attn = || resolve_attn_in_slice(sidecar, attn_in, cache_directory);
     let warm_attn = |path: PathBuf| open_and_warm_attn_in_runner(path, attn_in, load_progress);
 
     let vision_counter = std::sync::Arc::clone(&model.optional_accelerators.vision_in_flight_count);
@@ -254,21 +295,15 @@ pub(super) fn load_attention_in_and_optional_shared_expert(
         return Ok((attn_engine, None));
     };
 
-    let se_shape = MixerOutShape::new(
-        shared_expert.hidden_channels,
-        shared_expert.hidden_channels,
-        shared_expert.tile_token_count,
-    );
     let (warmed_attn, warmed_se) = compile_and_warm_slice_pair(
         resolve_attn,
         || resolve_shared_expert_slice(sidecar, shared_expert, cache_directory),
         warm_attn,
         |path| {
-            open_and_warm_mixer_out_runner(
+            warm_shared_expert_runner(
                 path,
-                se_shape,
+                shared_expert,
                 sidecar.manifest.layer_count,
-                "Shared Expert",
                 load_progress,
             )
         },
@@ -287,6 +322,42 @@ pub(super) fn load_attention_in_and_optional_shared_expert(
             .with_ephemeral_compile_directory(warmed_se.ephemeral_directory)
             .with_vision_in_flight_counter(vision_counter);
     Ok((attn_engine, Some(se_engine)))
+}
+
+fn resolve_attn_in_slice(
+    sidecar: &ValidatedQwenAnePrefillSidecar,
+    attn_in: &QwenAneAttentionInSliceManifest,
+    cache_directory: Option<&Path>,
+) -> Result<CompiledSlicePackage, String> {
+    let slice_digest = sidecar.slice_cache_digest("attn_in", &attn_in.package_file, attn_in);
+    resolve_slice_package(
+        sidecar,
+        &slice_digest,
+        &attn_in.package_file,
+        attn_in.compiled_package_file.as_deref(),
+        "attn_in.mlmodelc",
+        cache_directory,
+    )
+}
+
+fn warm_shared_expert_runner(
+    compiled_path: PathBuf,
+    shared_expert: &QwenAneSharedExpertSliceManifest,
+    layer_count: usize,
+    load_progress: &SliceLoadProgress<'_>,
+) -> Result<MixerOutRunner, String> {
+    let se_shape = MixerOutShape::new(
+        shared_expert.hidden_channels,
+        shared_expert.hidden_channels,
+        shared_expert.tile_token_count,
+    );
+    open_and_warm_mixer_out_runner(
+        compiled_path,
+        se_shape,
+        layer_count,
+        "Shared Expert",
+        load_progress,
+    )
 }
 
 fn resolve_slice_package(

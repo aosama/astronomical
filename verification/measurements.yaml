@@ -434,6 +434,12 @@ measurements:
     filter: "should_profile_and_confirm_qwen4_hybrid_prefill_and_decode"
     case_budget_seconds: 720
     builds_workspace_binaries: false
+  - name: qwen4-dual-ane-prefill-profiler
+    description: "Paired 12-round mlx-performance-profiler Dual ANE+GPU prefill verdicts (4K 2x2048 lookahead and 8K 2x4096 lookahead) plus served 50K A1-B1-B2-A2 confirmation on an installed Qwen4 ANE model. Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_profile_qwen4_dual_ane_prefill_procedures"
+    case_budget_seconds: 720
+    builds_workspace_binaries: false
   - name: bonsai-ane-profiler-audit
     description: "Pure-ANE (0.0 GB GPU) served coding prefill, T=0.7 decode, and code-refactoring ContextCopyProposer + DFlash2 confirmation on an installed bonsai-ane bundle (#3765). Needs --configuration."
     test: "installed_model_contracts"

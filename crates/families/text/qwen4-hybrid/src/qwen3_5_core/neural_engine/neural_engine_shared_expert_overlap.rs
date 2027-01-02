@@ -1,8 +1,8 @@
 //! Concurrent Apple Neural Engine `Shared Expert` overlap implementation
 //! backed by a compiled 40-layer multifunction FP16 `shared_expert.mlmodelc`
 //! package and a persistent [`AsyncTileRunner`] worker thread, plus the shared
-//! [`AsyncOverlapCore`] machinery reused by concurrent GDN `in_proj_z` overlap
-//! (issue #3662).
+//! [`AsyncOverlapCore`] machinery reused by concurrent GDN `in_proj_z` and
+//! pipelined full `Attention-IN` overlap (issue #3662).
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -10,20 +10,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use mlx_bridge::{MlxArray, MlxDtype};
-use neural_engine::decoder_run::async_tile_runner::{AsyncTileRunner, PendingAsyncTileJob};
-use neural_engine::decoder_run::mixer_out_runner::MixerOutRunner;
+use mlx_bridge::MlxArray;
+use neural_engine::decoder_run::async_tile_runner::{AneExecutionTicketQueue, AsyncTileRunner};
+use neural_engine::decoder_run::mixer_out_runner::{MixerOutRunner, TiledFp16LayerRunner};
 use neural_engine::documents::mixer_out::MixerOutShape;
-use neural_engine::page_aligned_fp16_pool::{CheckedOutFp16Slab, PageAlignedFp16Pool};
+use neural_engine::page_aligned_fp16_pool::PageAlignedFp16Pool;
 use runtime_integration::MlxRuntime;
 
+pub(crate) use super::ane_async_overlap_jobs::PreparedAsyncOverlap;
 use super::neural_engine_mixer_out_offload::{
-    convert_channel_major_tiles_to_token_major, evaluate_prepared_tiles_and_peaks,
     offloaded_prompt_tokens_from_layer_tokens, prepare_channel_major_tiles_and_peaks,
 };
 use crate::qwen3_5_core::model::attention::mixer_out_engine::{
-    AneOverlapTileRequest, AnePrefillEngineTelemetry, PendingAneOverlapOutput,
-    PrePreparedAneInputTiles, PreparedAneOverlapTiles,
+    AneOverlapTileRequest, AnePrefillEngineTelemetry, PrePreparedAneInputTiles,
 };
 use crate::qwen3_5_core::model::attention::shared_expert_engine::{
     PreparedSharedExpertTiles, SharedExpertOverlapEngine, SharedExpertOverlapTelemetry,
@@ -31,27 +30,29 @@ use crate::qwen3_5_core::model::attention::shared_expert_engine::{
 use crate::qwen3_5_core::model_math::mixer_out_channel_major_kernels::MixerOutChannelMajorKernels;
 
 #[derive(Debug, Default)]
-struct AsyncOverlapCounters {
-    has_failed: AtomicBool,
-    offloaded_layer_invocations: AtomicU64,
-    offloaded_layer_tokens: AtomicU64,
-    total_cb1_wait_microseconds: AtomicU64,
-    total_write_input_microseconds: AtomicU64,
-    total_ane_predict_microseconds: AtomicU64,
-    total_read_output_microseconds: AtomicU64,
-    total_join_wait_microseconds: AtomicU64,
-    total_handoff_microseconds: AtomicU64,
+pub(super) struct AsyncOverlapCounters {
+    pub(super) has_failed: AtomicBool,
+    pub(super) offloaded_layer_invocations: AtomicU64,
+    pub(super) offloaded_layer_tokens: AtomicU64,
+    pub(super) total_cb1_wait_microseconds: AtomicU64,
+    pub(super) total_write_input_microseconds: AtomicU64,
+    pub(super) total_ane_predict_microseconds: AtomicU64,
+    pub(super) total_read_output_microseconds: AtomicU64,
+    pub(super) total_join_wait_microseconds: AtomicU64,
+    pub(super) total_handoff_microseconds: AtomicU64,
 }
 
 /// Shared concurrent CB1 -> background ANE worker -> CB2 overlap engine core
-/// used by both `Shared Expert` FP16 (`40L`) and GDN `in_proj_z` (`30L`).
+/// used by `Shared Expert` FP16 (`40L`), `in_proj_z` (`30–40L`), and
+/// heterogeneous `Attention-IN` (`40L` `12,352` / `9,216`).
 #[derive(Debug)]
-pub(crate) struct AsyncOverlapCore {
-    async_runner: Arc<AsyncTileRunner>,
+pub(crate) struct AsyncOverlapCore<R: TiledFp16LayerRunner + Send + 'static = MixerOutRunner> {
+    async_runner: Arc<AsyncTileRunner<R>>,
     output_slab_pool: Arc<PageAlignedFp16Pool>,
     output_transpose_kernels: Option<Rc<MixerOutChannelMajorKernels>>,
-    shape: MixerOutShape,
-    layer_count: usize,
+    input_channels: usize,
+    tile_token_count: usize,
+    output_channels_by_slot: Arc<[usize]>,
     is_pre_scaled_w8a8: bool,
     ephemeral_compile_directory: Option<PathBuf>,
     is_paused: AtomicBool,
@@ -60,7 +61,7 @@ pub(crate) struct AsyncOverlapCore {
     counters: Arc<AsyncOverlapCounters>,
 }
 
-impl AsyncOverlapCore {
+impl AsyncOverlapCore<MixerOutRunner> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_compiled(
         runtime: &MlxRuntime,
@@ -91,10 +92,56 @@ impl AsyncOverlapCore {
         is_pre_scaled_w8a8: bool,
         fail_closed: bool,
     ) -> Result<Self, String> {
+        Self::from_runner_with_ticket_queue(
+            runtime,
+            runner,
+            thread_name,
+            is_pre_scaled_w8a8,
+            fail_closed,
+            None,
+        )
+    }
+
+    pub(crate) fn from_runner_with_ticket_queue(
+        runtime: &MlxRuntime,
+        runner: MixerOutRunner,
+        thread_name: &str,
+        is_pre_scaled_w8a8: bool,
+        fail_closed: bool,
+        ticket_queue: Option<Arc<AneExecutionTicketQueue>>,
+    ) -> Result<Self, String> {
         let shape = runner.shape();
         let layer_count = runner.layer_count();
+        Self::from_heterogeneous_runner_with_ticket_queue(
+            runtime,
+            runner,
+            shape.input_channels,
+            shape.token_count,
+            vec![shape.output_channels; layer_count],
+            thread_name,
+            is_pre_scaled_w8a8,
+            fail_closed,
+            ticket_queue,
+        )
+    }
+}
+
+impl<R: TiledFp16LayerRunner + Send + 'static> AsyncOverlapCore<R> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_heterogeneous_runner_with_ticket_queue(
+        runtime: &MlxRuntime,
+        runner: R,
+        input_channels: usize,
+        tile_token_count: usize,
+        output_channels_by_slot: Vec<usize>,
+        thread_name: &str,
+        is_pre_scaled_w8a8: bool,
+        fail_closed: bool,
+        ticket_queue: Option<Arc<AneExecutionTicketQueue>>,
+    ) -> Result<Self, String> {
         let async_runner =
-            AsyncTileRunner::spawn(runner, thread_name).map_err(|error| error.to_string())?;
+            AsyncTileRunner::spawn_with_ticket_queue(runner, thread_name, ticket_queue)
+                .map_err(|error| error.to_string())?;
         let output_transpose_kernels = MixerOutChannelMajorKernels::declare(runtime)
             .ok()
             .map(Rc::new);
@@ -102,8 +149,9 @@ impl AsyncOverlapCore {
             async_runner: Arc::new(async_runner),
             output_slab_pool: PageAlignedFp16Pool::new(),
             output_transpose_kernels,
-            shape,
-            layer_count,
+            input_channels,
+            tile_token_count,
+            output_channels_by_slot: output_channels_by_slot.into(),
             is_pre_scaled_w8a8,
             ephemeral_compile_directory: None,
             is_paused: AtomicBool::new(false),
@@ -146,7 +194,15 @@ impl AsyncOverlapCore {
     }
 
     pub(crate) fn tile_token_count(&self) -> usize {
-        self.shape.token_count
+        self.tile_token_count
+    }
+
+    pub(crate) fn layer_count(&self) -> usize {
+        self.output_channels_by_slot.len()
+    }
+
+    pub(crate) fn slot_output_channels(&self, slot_index: usize) -> Option<usize> {
+        self.output_channels_by_slot.get(slot_index).copied()
     }
 
     pub(crate) fn is_fail_closed(&self) -> bool {
@@ -154,10 +210,11 @@ impl AsyncOverlapCore {
     }
 
     pub(crate) fn can_accept_tokens(&self, token_count: i32) -> bool {
+        let minimum_tokens = (self.tile_token_count / 2).max(32);
         !self.counters.has_failed.load(Ordering::Relaxed)
             && !self.is_paused.load(Ordering::Relaxed)
             && self.vision_in_flight_count.load(Ordering::Acquire) == 0
-            && usize::try_from(token_count).is_ok_and(|tokens| tokens >= self.shape.token_count)
+            && usize::try_from(token_count).is_ok_and(|tokens| tokens >= minimum_tokens)
     }
 
     pub(crate) fn release_loaded_layers(&self) -> usize {
@@ -181,11 +238,6 @@ impl AsyncOverlapCore {
         self.counters.has_failed.load(Ordering::Relaxed)
     }
 
-    /// Formats `hidden_states` into channel-major fp16 tiles (+ optional
-    /// `PreScaledW8A8` per-token peaks) and flushes `CB1` via `async_eval`
-    /// before the caller enqueues concurrent GPU work (`CB2`). When
-    /// `pre_prepared_tiles` already matches this engine's tile width and
-    /// scaling mode (#3688), skips the standalone Metal transpose dispatch.
     pub(crate) fn prepare_and_flush_cb1(
         &self,
         runtime: &MlxRuntime,
@@ -193,11 +245,45 @@ impl AsyncOverlapCore {
         hidden_states: &MlxArray,
         tile_count: usize,
         pre_prepared_tiles: Option<&PrePreparedAneInputTiles>,
-    ) -> Result<PreparedAsyncOverlap, String> {
+    ) -> Result<PreparedAsyncOverlap<R>, String> {
+        self.prepare_tiles(
+            runtime,
+            slot_index,
+            hidden_states,
+            tile_count,
+            pre_prepared_tiles,
+            true,
+        )
+    }
+
+    /// Formats `hidden_states` into channel-major fp16 tiles (+ optional
+    /// `PreScaledW8A8` per-token peaks) and optionally flushes `CB1` via
+    /// `async_eval`. Reuses `pre_prepared_tiles` directly whenever `pre.tile_count >= tile_count`
+    /// (`#3688`), enabling zero-copy Roofline Token-Split prefix dispatches.
+    pub(crate) fn prepare_tiles(
+        &self,
+        runtime: &MlxRuntime,
+        slot_index: usize,
+        hidden_states: &MlxArray,
+        tile_count: usize,
+        pre_prepared_tiles: Option<&PrePreparedAneInputTiles>,
+        should_flush_cb1: bool,
+    ) -> Result<PreparedAsyncOverlap<R>, String> {
         let handoff_started = Instant::now();
+        let output_channels = self
+            .slot_output_channels(slot_index)
+            .ok_or_else(|| format!("ANE slot {slot_index} out of bounds"))?;
+        let shape = MixerOutShape::new(self.input_channels, output_channels, self.tile_token_count);
+        let padded_tokens = tile_count.saturating_mul(self.tile_token_count);
+        let valid_token_count = hidden_states
+            .shape()
+            .get(1)
+            .and_then(|&tokens| usize::try_from(tokens).ok())
+            .filter(|&tokens| tokens > 0 && tokens <= padded_tokens)
+            .unwrap_or(padded_tokens);
         let (prepared_tiles, token_peaks) = if let Some(pre) = pre_prepared_tiles
-            && pre.tile_count == tile_count
-            && pre.tile_token_count == self.shape.token_count
+            && pre.tile_count >= tile_count
+            && pre.tile_token_count == self.tile_token_count
             && pre.compute_unit_scale == self.is_pre_scaled_w8a8
             && pre.token_peaks.is_some() == self.is_pre_scaled_w8a8
         {
@@ -216,27 +302,30 @@ impl AsyncOverlapCore {
                 runtime,
                 self.output_transpose_kernels.as_deref(),
                 hidden_states,
-                self.shape.token_count,
+                self.tile_token_count,
                 false,
                 self.is_pre_scaled_w8a8,
             )?
         };
-        match token_peaks.as_ref() {
-            Some(peaks) => runtime
-                .async_eval_arrays(&[&prepared_tiles, peaks])
-                .map_err(|error| error.to_string())?,
-            None => runtime
-                .async_eval_arrays(&[&prepared_tiles])
-                .map_err(|error| error.to_string())?,
+        if should_flush_cb1 {
+            match token_peaks.as_ref() {
+                Some(peaks) => runtime
+                    .async_eval_arrays(&[&prepared_tiles, peaks])
+                    .map_err(|error| error.to_string())?,
+                None => runtime
+                    .async_eval_arrays(&[&prepared_tiles])
+                    .map_err(|error| error.to_string())?,
+            }
         }
         Ok(PreparedAsyncOverlap {
             async_runner: Arc::clone(&self.async_runner),
             output_slab_pool: Arc::clone(&self.output_slab_pool),
             output_transpose_kernels: self.output_transpose_kernels.clone(),
             counters: Arc::clone(&self.counters),
-            shape: self.shape,
+            shape,
             slot_index,
             tile_count,
+            valid_token_count,
             prepared_tiles,
             token_peaks,
             handoff_started,
@@ -248,9 +337,10 @@ impl AsyncOverlapCore {
             .counters
             .total_cb1_wait_microseconds
             .load(Ordering::Relaxed);
+        let layer_count = self.layer_count();
         AnePrefillEngineTelemetry {
-            tile_token_count: self.shape.token_count,
-            layer_count: self.layer_count,
+            tile_token_count: self.tile_token_count,
+            layer_count,
             loaded_layer_count: self.async_runner.loaded_layer_count(),
             offloaded_layer_invocations: self
                 .counters
@@ -258,7 +348,7 @@ impl AsyncOverlapCore {
                 .load(Ordering::Relaxed),
             offloaded_tokens: offloaded_prompt_tokens_from_layer_tokens(
                 self.counters.offloaded_layer_tokens.load(Ordering::Relaxed),
-                self.layer_count,
+                layer_count,
             ),
             total_gpu_eval_microseconds: cb1_wait,
             total_cb1_wait_microseconds: cb1_wait,
@@ -286,138 +376,13 @@ impl AsyncOverlapCore {
     }
 }
 
-impl Drop for AsyncOverlapCore {
+impl<R: TiledFp16LayerRunner + Send + 'static> Drop for AsyncOverlapCore<R> {
     fn drop(&mut self) {
         self.output_slab_pool.clear();
         let _ = self.async_runner.release_loaded_layers();
         if let Some(ephemeral_dir) = self.ephemeral_compile_directory.take() {
             let _ = std::fs::remove_dir_all(ephemeral_dir);
         }
-    }
-}
-
-pub(crate) struct PreparedAsyncOverlap {
-    async_runner: Arc<AsyncTileRunner>,
-    output_slab_pool: Arc<PageAlignedFp16Pool>,
-    output_transpose_kernels: Option<Rc<MixerOutChannelMajorKernels>>,
-    counters: Arc<AsyncOverlapCounters>,
-    shape: MixerOutShape,
-    slot_index: usize,
-    tile_count: usize,
-    prepared_tiles: MlxArray,
-    token_peaks: Option<MlxArray>,
-    handoff_started: Instant,
-}
-
-impl PreparedAsyncOverlap {
-    pub(crate) fn dispatch_after_gpu_enqueue(
-        self,
-        runtime: &MlxRuntime,
-    ) -> Result<PendingAsyncOverlap, String> {
-        let cb1_wait_us = evaluate_prepared_tiles_and_peaks(
-            runtime,
-            &self.prepared_tiles,
-            self.token_peaks.as_ref(),
-        )?;
-        self.counters
-            .total_cb1_wait_microseconds
-            .fetch_add(cb1_wait_us, Ordering::Relaxed);
-        let output_elements = self
-            .tile_count
-            .saturating_mul(self.shape.output_channels)
-            .saturating_mul(self.shape.token_count);
-        let output_slab = self.output_slab_pool.checkout(output_elements);
-        let pending = self
-            .async_runner
-            .submit_evaluated_mlx_tiles(
-                self.slot_index,
-                self.prepared_tiles,
-                self.shape.input_channels,
-                self.shape.token_count,
-                self.tile_count,
-                output_slab,
-            )
-            .map_err(|error| {
-                self.counters.has_failed.store(true, Ordering::Relaxed);
-                error.to_string()
-            })?;
-        Ok(PendingAsyncOverlap {
-            pending,
-            output_transpose_kernels: self.output_transpose_kernels,
-            counters: self.counters,
-            shape: self.shape,
-            tile_count: self.tile_count,
-            token_peaks: self.token_peaks,
-            handoff_started: self.handoff_started,
-        })
-    }
-}
-
-pub(crate) struct PendingAsyncOverlap {
-    pending: PendingAsyncTileJob<MlxArray, CheckedOutFp16Slab>,
-    output_transpose_kernels: Option<Rc<MixerOutChannelMajorKernels>>,
-    counters: Arc<AsyncOverlapCounters>,
-    shape: MixerOutShape,
-    tile_count: usize,
-    token_peaks: Option<MlxArray>,
-    handoff_started: Instant,
-}
-
-impl PendingAsyncOverlap {
-    pub(crate) fn join_output(
-        self,
-        runtime: &MlxRuntime,
-        result_dtype: MlxDtype,
-    ) -> Result<MlxArray, String> {
-        let join_started = Instant::now();
-        let (output_slab, timings) = self.pending.wait().map_err(|error| {
-            self.counters.has_failed.store(true, Ordering::Relaxed);
-            error.to_string()
-        })?;
-        let join_wait_us = u64::try_from(join_started.elapsed().as_micros()).unwrap_or(u64::MAX);
-        let output_shape = [
-            self.tile_count as i32,
-            self.shape.output_channels as i32,
-            self.shape.token_count as i32,
-        ];
-        let channel_major_fp16 = output_slab
-            .into_mlx_array(&output_shape)
-            .map_err(|error| error.to_string())?;
-        let token_major = convert_channel_major_tiles_to_token_major(
-            runtime,
-            self.output_transpose_kernels.as_deref(),
-            &channel_major_fp16,
-            self.token_peaks.as_ref(),
-            self.shape.output_channels,
-            self.tile_count,
-            self.shape.token_count,
-            result_dtype,
-        )?;
-        let total_handoff_us =
-            u64::try_from(self.handoff_started.elapsed().as_micros()).unwrap_or(u64::MAX);
-        self.counters
-            .offloaded_layer_invocations
-            .fetch_add(1, Ordering::Relaxed);
-        self.counters.offloaded_layer_tokens.fetch_add(
-            (self.tile_count * self.shape.token_count) as u64,
-            Ordering::Relaxed,
-        );
-        self.counters
-            .total_write_input_microseconds
-            .fetch_add(timings.write_input_microseconds, Ordering::Relaxed);
-        self.counters
-            .total_ane_predict_microseconds
-            .fetch_add(timings.predict_microseconds, Ordering::Relaxed);
-        self.counters
-            .total_read_output_microseconds
-            .fetch_add(timings.read_output_microseconds, Ordering::Relaxed);
-        self.counters
-            .total_join_wait_microseconds
-            .fetch_add(join_wait_us, Ordering::Relaxed);
-        self.counters
-            .total_handoff_microseconds
-            .fetch_add(total_handoff_us, Ordering::Relaxed);
-        Ok(token_major)
     }
 }
 
@@ -517,12 +482,22 @@ impl NeuralEngineSharedExpertOverlap {
         runner: MixerOutRunner,
         fail_closed: bool,
     ) -> Result<Self, String> {
-        let core = AsyncOverlapCore::from_runner(
+        Self::from_runner_with_ticket_queue(runtime, runner, fail_closed, None)
+    }
+
+    pub fn from_runner_with_ticket_queue(
+        runtime: &MlxRuntime,
+        runner: MixerOutRunner,
+        fail_closed: bool,
+        ticket_queue: Option<Arc<AneExecutionTicketQueue>>,
+    ) -> Result<Self, String> {
+        let core = AsyncOverlapCore::from_runner_with_ticket_queue(
             runtime,
             runner,
             "ane-shared-expert",
             false,
             fail_closed,
+            ticket_queue,
         )?;
         Ok(Self { core })
     }
@@ -541,31 +516,33 @@ impl SharedExpertOverlapEngine for NeuralEngineSharedExpertOverlap {
         &self,
         request: AneOverlapTileRequest<'_>,
     ) -> Result<Box<dyn PreparedSharedExpertTiles>, String> {
-        Ok(Box::new(self.core.prepare_and_flush_cb1(
+        self.prepare_tiles(request, true)
+    }
+
+    fn prepare_tiles(
+        &self,
+        request: AneOverlapTileRequest<'_>,
+        should_flush_cb1: bool,
+    ) -> Result<Box<dyn PreparedSharedExpertTiles>, String> {
+        Ok(Box::new(
+            self.core.prepare_request_tiles(request, should_flush_cb1)?,
+        ))
+    }
+}
+
+impl<R: TiledFp16LayerRunner + Send + 'static> AsyncOverlapCore<R> {
+    pub(crate) fn prepare_request_tiles(
+        &self,
+        request: AneOverlapTileRequest<'_>,
+        should_flush_cb1: bool,
+    ) -> Result<PreparedAsyncOverlap<R>, String> {
+        self.prepare_tiles(
             request.runtime,
             request.layer_index,
             request.hidden_states,
             request.tile_count,
             request.pre_prepared_tiles,
-        )?))
-    }
-}
-
-impl PreparedAneOverlapTiles for PreparedAsyncOverlap {
-    fn dispatch_after_gpu_enqueue(
-        self: Box<Self>,
-        runtime: &MlxRuntime,
-    ) -> Result<Box<dyn PendingAneOverlapOutput>, String> {
-        Ok(Box::new((*self).dispatch_after_gpu_enqueue(runtime)?))
-    }
-}
-
-impl PendingAneOverlapOutput for PendingAsyncOverlap {
-    fn join_output(
-        self: Box<Self>,
-        runtime: &MlxRuntime,
-        result_dtype: MlxDtype,
-    ) -> Result<MlxArray, String> {
-        (*self).join_output(runtime, result_dtype)
+            should_flush_cb1,
+        )
     }
 }

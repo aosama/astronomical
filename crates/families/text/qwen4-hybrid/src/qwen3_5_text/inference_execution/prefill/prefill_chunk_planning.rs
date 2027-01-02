@@ -77,12 +77,47 @@ impl Qwen3_5EngineState {
                     whole_stretch_plan,
                     prefill_start,
                 );
-            self.bound_layer_major_span_plan_to_memory_budget(
+            let memory_bounded_plan = self.bound_layer_major_span_plan_to_memory_budget(
                 neural_engine_bounded_plan,
                 prefill_start,
                 capture_block_token_count.is_some(),
+            );
+            self.split_single_span_when_ane_lookahead_active(
+                memory_bounded_plan,
+                prefill_start,
+                capture_block_token_count,
             )
         })
+    }
+
+    /// Splits a single `>= 2 * tile_token_count` span into two ANE-tile-aligned
+    /// sub-spans when pipelined `Attention-IN` lookahead is active so `~2K–4K`
+    /// prompts unlock Cross-Span + Cross-Layer `100%` ANE lookahead without
+    /// changing multi-span (`>= 8K`) full-chunk spans.
+    fn split_single_span_when_ane_lookahead_active(
+        &self,
+        span_plan: LayerMajorSpanPlan,
+        prefill_start: usize,
+        capture_block_token_count: Option<usize>,
+    ) -> LayerMajorSpanPlan {
+        if span_plan.spans.len() != 1 {
+            return span_plan;
+        }
+        let Some(model) = self.core.model.as_ref() else {
+            return span_plan;
+        };
+        let Some(attn_engine) = model.optional_accelerators.attention_in_engine.as_deref() else {
+            return span_plan;
+        };
+        let span_tokens = i32::try_from(span_plan.largest_span_token_count()).unwrap_or(0);
+        if !attn_engine.handles_async_full_attention_in(0, span_tokens) {
+            return span_plan;
+        }
+        span_plan.split_single_span_for_ane_lookahead(
+            prefill_start,
+            attn_engine.tile_token_count(),
+            capture_block_token_count,
+        )
     }
 
     /// Cuts a multi-span layer-major group to the longest prefix whose peak

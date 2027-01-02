@@ -5,6 +5,9 @@ use mlx_bridge::{MlxArray, MlxDtype};
 use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
+use crate::qwen3_5_core::model::attention::mixer_out_engine::{
+    InFlightAneOverlapJob, PrePreparedAneInputTiles,
+};
 use crate::qwen4_exp::astro_decoder_state_cache::FullAttentionKeyValueState;
 
 use super::sparse_attention::{IndexerQueries, SubBlockIndexerKeys};
@@ -76,25 +79,18 @@ impl crate::qwen4_exp::state::model_base_ext::Qwen4ModelRef<'_> {
         block_input: &MlxArray,
         attention_weights: &crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights,
         indexer: Option<&crate::qwen4_exp::state::layer_weights::SparseAttentionIndexerWeights>,
-        pre_prepared_ane_tiles: Option<
-            &crate::qwen3_5_core::model::attention::mixer_out_engine::PrePreparedAneInputTiles,
-        >,
+        pre_prepared_ane_tiles: Option<&PrePreparedAneInputTiles>,
+        pre_dispatched_ane_attention_in: Option<InFlightAneOverlapJob>,
     ) -> Result<super::sparse_attention_ane_in::SparseProjectedQkv, TextExecutionError> {
-        if let Some(ane_projected) = self.try_project_full_attention_in_on_ane(
+        if let Some(ane_projected) = self.try_project_sparse_attention_qkv_on_ane(
             layer_index,
             block_input,
             attention_weights,
             indexer,
+            pre_prepared_ane_tiles,
+            pre_dispatched_ane_attention_in,
         )? {
             return Ok(ane_projected);
-        }
-        if let Some(async_gate_projected) = self.try_prepare_async_full_attention_gate_and_prefix(
-            layer_index,
-            block_input,
-            attention_weights,
-            pre_prepared_ane_tiles,
-        )? {
-            return Ok(async_gate_projected);
         }
         self.project_standard_fused_qkv_and_indexer(block_input, attention_weights)
     }
